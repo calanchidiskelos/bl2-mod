@@ -2,6 +2,6 @@
     "id": "bottino",
     "name": "Bottino",
     "kind": "loot",
-    "version": "0.1.0",
+    "version": "0.1.1",
     "description": "Livello fisso, loot casuale dal blu in su e raccolta delle risorse."
 }

@@ -43,6 +43,18 @@ class LibraryTests(unittest.TestCase):
         self.write("basta-uno", dict(self.sample, kind="other"))
         self.assertEqual(controls.discover(self.folder), ((), 1))
 
+    def test_all_shipped_manifests_including_updated_loot(self):
+        self.assertEqual(controls.INVALID, 0)
+        versions = {pack.key: pack.version for pack in controls.PACKS}
+        self.assertTrue({"basta-uno", "deathtrap", "sblocco", "bottino", "nemici"} <= versions.keys())
+        self.assertEqual(versions["bottino"], "0.1.1")
+
+    def test_reject_invalid_builtin_versions(self):
+        for version in (None, 42, "not-a-version", "0.1.1\n", "a.3.2"):
+            self.write("bottino", dict(kind="loot", id="bottino", name="Bottino",
+                                       version=version, description="Prova"))
+            self.assertEqual(controls.discover(self.folder), ((), 1))
+
     def test_invalid_key_or_duplicate(self):
         for key in ["../path", self.sample["profiles"][1]["key"]]:
             self.sample["profiles"][0]["key"] = key

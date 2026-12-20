@@ -1,4 +1,6 @@
 """BL2 Mod - Bottino. Hooks only act on newly produced loot, not on saves."""
+from time import monotonic
+
 import unrealsdk as sdk
 from mods_base import ENGINE, Game, CoopSupport, build_mod, get_pc, hook
 from unrealsdk.hooks import Type
@@ -10,6 +12,7 @@ from .loot_runtime import Drops
 _config = mod_config.Config("loot", Settings)
 _collector = Collector()
 _failures = set()
+_last_player_tick = 0.
 
 
 def _context():
@@ -42,14 +45,39 @@ def _register(target, phase, handler):
     _hooks.append(hook(target, phase, hook_identifier=name)(run))
 
 
-def _tick(_caller, _args):
+def _update(caller=None):
     settings = _config.tick()
+    chests = settings.applies("chest")
+    if not chests:
+        _drops.forget_pickups()
     if not settings.enabled or not settings.collect:
         _collector.close()
-        return
+        if not chests:
+            return
     local = mod_config.solo(ENGINE, get_pc)
-    if local:
+    if not local:
+        _drops.forget_pickups()
+        return
+    if caller is not None and caller != local[0]:
+        return
+    _drops.roller.report("Partita in singolo riconosciuta")
+    if settings.collect:
         _collector.tick(*local)
+    if chests and not _drops.stack and not _drops.roller.busy:
+        _drops.scan_attached(*local)
+
+
+def _player_tick(caller, _args):
+    global _last_player_tick
+    _last_player_tick = monotonic()
+    _update(caller)
+
+
+def _tick(_caller, _args):
+    # Keep the panel responsive at the menu and while the player is paused.
+    _config.tick()
+    if monotonic() - _last_player_tick > 1:
+        _update()
 
 
 def _scope(target, mode):
@@ -85,6 +113,10 @@ def _after_pickup(caller, args):
     _drops.finish_pickup(caller, args.InInv)
 
 
+def _attached(caller, _args):
+    _drops.attached(caller)
+
+
 def _disable():
     _collector.close()
     _config.close()
@@ -93,22 +125,25 @@ def _disable():
 
 
 _register("WillowGame.WillowGameViewportClient:Tick", Type.POST, _tick)
+_register("WillowGame.WillowPlayerController:PlayerTick", Type.POST, _player_tick)
 for _key in ("WillowAIPawn:Died", "WillowPawn:DropLootOnDeath"):
     _scope(_key, "enemy")
 for _key in ("WillowInteractiveObject:GetDroppedLoot", "WillowInteractiveObject:GetAttachedLoot"):
     _scope(_key, "chest")
-for _key in ("Behavior_SpawnItems", "Behavior_SpawnLoot", "Behavior_DropItems"):
+for _key in ("Behavior_AttachItems", "Behavior_SpawnItems", "Behavior_SpawnLoot", "Behavior_DropItems"):
     _scope(_key + ":ApplyBehaviorToContext", "behavior")
 for _key in ("Behavior_SpawnLoot", "Behavior_SpawnLootAroundPoint", "Behavior_SpawnLootAtPoints"):
     _scope(_key + ":PlaceSpawnedItems", "place")
-for _key in ("Engine.WillowInventory:GetPickup", "WillowGame.WillowGrenadeMod:GetPickup",
+for _key in ("Engine.WillowInventory:CreatePickup", "Engine.WillowInventory:GetPickup",
+             "WillowGame.WillowGrenadeMod:GetPickup",
              "WillowGame.WillowWeapon:DropFrom", "WillowGame.WillowItem:DropFrom"):
     _register(_key, Type.PRE, _drop_item)
 _register("WillowGame.WillowPickup:InitializeFromInventory", Type.PRE, _pickup)
 _register("WillowGame.WillowPickup:InitializeFromInventory", Type.POST, _after_pickup)
+_register("WillowGame.WillowPickup:AttachPickupToWorldBody", Type.POST, _attached)
 
 mod = build_mod(
-    name="BL2 Mod - Bottino", author="BL2 Mod", version="0.1.0",
+    name="BL2 Mod - Bottino", author="BL2 Mod", version="0.1.1",
     description="Livello, bottino casuale e raccolta risorse. Impostazioni dal pannello BL2 Mod.",
     supported_games=Game.BL2, coop_support=CoopSupport.HostOnly,
     hooks=_hooks, on_disable=_disable, auto_enable=True,

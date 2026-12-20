@@ -38,7 +38,9 @@ class CollectorTests(unittest.TestCase):
     def add(self, name=_CASH, x=10, **attrs):
         inventory = Obj(Class=Obj(Name="WillowUsableItem"), MissionDenyPickup=lambda: False,
                         DefinitionData=Obj(ItemDefinition=Obj(_path_name=lambda: name)))
+        number = len(self.live)
         pickup = Obj(
+            _path_name=lambda: f"World.WillowPickup_{number}",
             WorldInfo=self.world, bDeleteMe=False, bHidden=False, bPickupable=True,
             PickedUpByActor=None, bIsMissionItem=False, bIsMissionDirector=False,
             bCostsToPickUp=False, Location=_point(x), Inventory=inventory,
@@ -96,6 +98,46 @@ class CollectorTests(unittest.TestCase):
         self.pc.HasRoomInInventoryFor.return_value = True
         self.pawn.FastTrace.return_value = False
         self.clock.return_value += .3
+        self.tick()
+        self.pc.PickupPickupable.assert_not_called()
+
+    def test_eridium_uses_native_currency_capacity_not_backpack(self):
+        self.pc.HasRoomInInventoryFor.return_value = False
+        stick = self.add("GD_Currency.A_Item.EridiumStick")
+        bar = self.add("GD_Currency.A_Item.EridiumBar")
+        ammo = self.add("GD_Ammodrops.Pickups.AmmoDrop_Shotgun_Shells")
+        self.tick()
+        self.assertEqual(self.live, [ammo])
+        self.pc.HasRoomInInventoryFor.assert_called_once_with(ammo)
+        self.assertEqual([c.args[0] for c in self.pc.PickupPickupable.call_args_list], [stick, bar])
+
+    def test_eridium_visible_above_chest_edge_and_blocked_behind_wall(self):
+        self.pc.CalcViewActorLocation = _point(4)
+        self.add("GD_Currency.A_Item.EridiumStick")
+        self.pawn.FastTrace.side_effect = [False,False,False,True]
+        self.tick()
+        self.pc.PickupPickupable.assert_not_called()
+        self.clock.return_value += .3
+        self.tick()
+        self.assertEqual(self.live, [])
+
+    def test_eridium_denied_by_game_stays_on_ground_without_request_spam(self):
+        stick = self.add("GD_Currency.A_Item.EridiumStick")
+        self.pc.PickupPickupable.side_effect = None
+        self.tick()
+        self.clock.return_value += .4
+        self.tick()
+        self.pc.PickupPickupable.assert_called_once_with(stick, False)
+        self.assertEqual(self.live, [stick])
+        self.clock.return_value += 2
+        self.tick()
+        self.assertEqual(self.pc.PickupPickupable.call_count, 2)
+
+    def test_eridium_ignores_paid_hidden_mission_and_taken_items(self):
+        for kw in [dict(bIsMissionItem=True), dict(bIsMissionDirector=True), dict(bHidden=True),
+                   dict(bCostsToPickUp=True), dict(PickedUpByActor=object()), dict(x=320)]:
+            self.add("GD_Currency.A_Item.EridiumStick", **kw)
+        self.add("GD_Currency.A_Item.EridiumBar").Inventory.MissionDenyPickup = lambda: True
         self.tick()
         self.pc.PickupPickupable.assert_not_called()
 

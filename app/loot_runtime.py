@@ -12,7 +12,7 @@ else:  # standalone tests
 
 _KINDS = {"WillowWeapon": "weapon", "WillowArtifact": "relic", "WillowShield": "shield",
           "WillowGrenadeMod": "grenade", "WillowClassMod": "classmod"}
-_RARE = frozenset((3, 4, 5, 6, 7, 8, 9, 10, 500, 501, 503, 504, 506))
+_RARE = frozenset((3, 4, 5, 6, 7, 8, 9, 10, 500, 501, 503, 504, *range(506, 517)))
 _WEAPON = ("WeaponTypeDefinition", "BodyPartDefinition", "GripPartDefinition", "BarrelPartDefinition",
            "SightPartDefinition", "StockPartDefinition", "ElementalPartDefinition",
            "Accessory1PartDefinition", "Accessory2PartDefinition", "MaterialPartDefinition",
@@ -24,8 +24,9 @@ _ITEM = ("ItemDefinition", "AlphaItemPartDefinition", "BetaItemPartDefinition",
 _COMMON = ("BalanceDefinition", "ManufacturerDefinition", "ManufacturerGradeIndex",
            "GameStage", "UniqueId")
 _CHEST = ("chest", "locker", "lootable", "treasure", "safe_", "_safe", "strongbox",
-          "weaponcrate", "weaponbox", "itembox", "hyperionbox", "banditbox", "cardboardbox")
-_EXCLUDED = ("vendor", "vendin", "slotmachine", "mission", "quest", "reward", "goldenchest",
+          "weaponcrate", "weaponbox", "itembox", "hyperionbox", "banditbox", "cardboardbox",
+          "toilet", "outhouse", "cooler", "metalcrate", "militarycrate", "minifridge", "dumpster")
+_EXCLUDED = ("vendor", "vendin", "slotmachine", "mission", "quest", "reward", "golden",
              "goldenkey", "seraphvendor", "blackmarket", "mailbox", "bank", "stash")
 _ERRORS = (ValueError, KeyError, LookupError, TypeError, ReferenceError, RuntimeError,
            AttributeError, OverflowError)
@@ -47,7 +48,9 @@ def source(obj, pc):
         path = definition._path_name().casefold()
         if any(word in path for word in _EXCLUDED):
             return None
-        if any(word in path for word in _CHEST) or len(obj.Loot) > 0:
+        # GD_Balance_Treasure is shared with unrelated interactive objects.
+        item = path.rsplit(".", 1)[-1]
+        if any(word in item for word in _CHEST) or len(getattr(obj, "Loot", ())) > 0:
             return "chest"
     return None
 
@@ -91,7 +94,8 @@ def _usable(balance, pc):
 
 
 def _quality(inv):
-    return int(inv.GetRarityLevel())
+    # Native getter can still return 0 while a weapon is being attached.
+    return int(getattr(inv, "RarityLevel", 0) or inv.GetRarityLevel())
 
 
 def _level(inv):
@@ -104,6 +108,12 @@ class Roller:
         self.rng = random.Random()
         self.cache = {}
         self.busy = False
+        self.failures = set()
+
+    def report(self, event):
+        if event not in self.failures:
+            self.failures.add(event)
+            print("[Bottino] " + event)
 
     def close(self):
         # The cache only holds catalogue entries and timestamps, no UE objects.
@@ -145,6 +155,7 @@ class Roller:
 
     def _replacement(self, kind, level, pc, original):
         options = self._available(kind, pc)
+        api_failure = None
         for _ in range(10):
             entry = draw(options, self.rng)
             if entry is None:
@@ -163,7 +174,9 @@ class Roller:
                             or not _usable(temp.DefinitionData.BalanceDefinition, pc)):
                         continue
                     return _clone(self.sdk, temp.DefinitionData, kind, level)
-            except _ERRORS:
+            except _ERRORS as exc:
+                api_failure = exc
+                self.report("Generazione " + entry.cls + " · " + type(exc).__name__)
                 continue
             finally:
                 # The pool call creates transient inventory actors, never pickups.
@@ -175,6 +188,8 @@ class Roller:
                             temp.Destroy()
                     except _ERRORS:
                         pass
+        if api_failure is not None:
+            raise RuntimeError("Generazione non riuscita") from api_failure
         return None
 
     def apply(self, inv, pc, settings, origin, pickup=None):
@@ -196,7 +211,10 @@ class Roller:
             original = _clone(self.sdk, inv.DefinitionData, kind)
             chosen = None
             if settings.randomize:
-                chosen = self._replacement(kind, level, pc, inv)
+                try:
+                    chosen = self._replacement(kind, level, pc, inv)
+                except _ERRORS:
+                    return "skip"
                 if chosen is None and quality in (1, 2):
                     return "low"
             if chosen is None:
@@ -208,9 +226,10 @@ class Roller:
                 if (_level(inv) != level or (settings.randomize and _quality(inv) not in _RARE)
                         or not inv.IsDLCRequirementMet(pc)):
                     raise ValueError("Unconfirmed equipment")
-            except _ERRORS:
+            except _ERRORS as exc:
+                self.report("Ripristino equipaggiamento · " + type(exc).__name__)
                 inv.InitializeFromDefinitionData(original, pc, False)
-                return "low" if settings.randomize and quality in (1, 2) else "skip"
+                return "skip"
             return "changed"
         finally:
             self.busy = False
@@ -223,11 +242,22 @@ class Drops:
         self.context = context
         self.stack = []
         self.seen = {}
+        self.previous = None
+        self.recent = {}
+        self.next_scan = 0.
+        self.world = None
 
     def reset(self):
         self.stack.clear()
         self.seen.clear()
         self.roller.close()
+        self.forget_pickups()
+
+    def forget_pickups(self):
+        self.previous = None
+        self.recent.clear()
+        self.next_scan = 0.
+        self.world = None
 
     def enter(self, actor):
         origin = self.stack[-1] if self.stack else None
@@ -258,12 +288,92 @@ class Drops:
                 origin = source(instigator, pc)
         if not settings.applies(origin):
             return
-        if not self.stack:
-            self.roller.apply(inv, pc, settings, origin, pickup)
+        key = inv._path_name()
+        if self.seen.get(key) in ("changed", "same", "low"):
+            return
+        if self.recent.get(key, 0) > time.monotonic():
+            return
+        result = self.roller.apply(inv, pc, settings, origin, pickup)
+        if self.stack:
+            self.seen[key] = result
+        if result in ("changed", "same"):
+            self._remember(key)
+
+    def _remember(self, key):
+        if len(self.recent) >= 512:
+            self.recent.pop(next(iter(self.recent)))
+        self.recent[key] = time.monotonic() + 5.
+
+    def attached(self, pickup, fresh=False):
+        """Recover calls made natively after the loot function returned."""
+        if self.roller.busy or pickup is None or pickup.bDeleteMe:
+            return
+        ctx = self.context()
+        if ctx is None:
+            return
+        settings, pc = ctx
+        if (not settings.applies("chest") or pickup.WorldInfo != pc.WorldInfo
+                or not pickup.bIsPickupAttachedToSomething or pickup.PickedUpByActor is not None
+                or source(pickup.Base, pc) != "chest"):
+            return
+        inv = pickup.Inventory
+        if (not inv or _class(inv) not in _KINDS or inv.Owner not in (None, pickup)
+                or getattr(inv, "Base", None) not in (None, pickup) or protected(inv, pc, pickup)):
             return
         key = inv._path_name()
-        if key not in self.seen:
-            self.seen[key] = self.roller.apply(inv, pc, settings, origin, pickup)
+        result = self.seen.get(key)
+        if result not in ("changed", "same") and self.recent.get(key, 0) <= time.monotonic():
+            result = self.roller.apply(inv, pc, settings, "chest", pickup)
+            if self.stack:
+                self.seen[key] = result
+            if result in ("changed", "same"):
+                self._remember(key)
+            elif result == "low":
+                self.roller.report("Cassa · nessun sostituto valido per l’oggetto agganciato")
+                if (fresh and settings.randomize and pickup.Inventory == inv
+                        and inv.Owner is None and pickup.PickedUpByActor is None
+                        and not protected(inv, pc, pickup) and _quality(inv) in (1, 2)):
+                    pickup.Behavior_Destroy()
+                return
+            else:
+                return
+        # A late attachment may already have copied the old beam colour.
+        # Only update it to match the verified replacement on the real item.
+        quality = _quality(inv)
+        if quality in _RARE and pickup.Inventory == inv and pickup.InventoryRarityLevel != quality:
+            pickup.InventoryRarityLevel = quality
+            pickup.DestroyPickupParticles()
+            pickup.SpawnPickupParticles()
+
+    def scan_attached(self, pc, world):
+        """Compare successive pickup lists. Never re-roll a pre-existing pickup."""
+        now = time.monotonic()
+        if now < self.next_scan:
+            return
+        self.next_scan = now + .25
+        world_key = world._path_name()
+        if world_key != self.world:
+            self.previous = None
+            self.world = world_key
+        self.recent = {key: expiry for key, expiry in self.recent.items() if expiry > now}
+        current = set()
+        new = []
+        for pickup in pc.GetWillowGlobals().PickupList:
+            try:
+                if pickup is None or pickup.bDeleteMe or pickup.WorldInfo != world:
+                    continue
+                key = pickup._path_name()
+                current.add(key)
+                if self.previous is not None and key not in self.previous and pickup.bIsPickupAttachedToSomething:
+                    new.append(pickup)
+            except _ERRORS:
+                continue
+        self.previous = current
+        for pickup in new:
+            try:
+                self.attached(pickup, fresh=True)
+            except _ERRORS as exc:
+                self.roller.report("Oggetto agganciato · " + type(exc).__name__)
 
     def finish_pickup(self, pickup, inv):
         # Last resort when no valid blue+ item could be rolled. The pickup must

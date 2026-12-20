@@ -118,6 +118,115 @@ class RollTests(unittest.TestCase):
         self.roller=runtime.Roller(self.sdk)
         self.cfg=rules.Settings(enabled=True,level=80,op=3,randomize=True)
 
+    def attached(self, name="Toilet", uid=1):
+        prefix = "GD_Balance_Treasure.InteractiveObjects.InteractiveObj_"
+        chest = obj("WillowInteractiveObject", WorldInfo=self.pc.WorldInfo,
+                    InteractiveObjectDefinition=obj("InteractiveObjectDefinition", prefix+name))
+        inv = gear(self.pc, 1)
+        inv._path_name = lambda: f"World.Weapon_{uid}"
+        pickup = obj("WillowPickup", f"World.Pickup_{uid}", Base=chest, Inventory=inv,
+                     bDeleteMe=False, bIsPickupAttachedToSomething=True, InventoryRarityLevel=1,
+                     bCostsToPickUp=False, bIsMissionItem=False, bIsMissionDirector=False,
+                     WorldInfo=self.pc.WorldInfo, PickedUpByActor=None,
+                     DestroyPickupParticles=Mock(), SpawnPickupParticles=Mock())
+        inv.Base = pickup
+        return pickup
+
+    def test_white_door_weapon_and_cooler_actually_change_once(self):
+        for i, name in enumerate(("Toilet", "Bandit_Cooler", "DahlWeaponChest", "TreasureChest")):
+            with self.subTest(container=name):
+                router = runtime.Drops(self.sdk, lambda: (self.cfg, self.pc))
+                pickup = self.attached(name, i)
+                replacement = gear(self.pc, 4, level=83)
+                with patch.object(router.roller, "_replacement",
+                                  return_value=replacement.DefinitionData) as choose:
+                    router.attached(pickup)
+                    router.attached(pickup)
+                    choose.assert_called_once()
+                self.assertIs(pickup.Inventory.DefinitionData, replacement.DefinitionData)
+                self.assertEqual(pickup.Inventory.GetRarityLevel(), 4)
+                self.assertEqual(pickup.InventoryRarityLevel, 4)
+                pickup.SpawnPickupParticles.assert_called_once()
+                pickup.DestroyPickupParticles.assert_called_once()
+
+    def test_attached_native_fallback_only_for_new_pickups(self):
+        self.pc.WorldInfo = obj("WorldInfo", "SouthernShelf.WorldInfo")
+        pickup = self.attached(uid=1)
+        new = self.attached(uid=2)
+        pickups = [pickup]
+        self.pc.GetWillowGlobals = lambda: NS(PickupList=pickups)
+        router = runtime.Drops(self.sdk, lambda: (self.cfg, self.pc))
+        with patch.object(router.roller, "_replacement", return_value=gear(self.pc, 3, level=83).DefinitionData), \
+                patch.object(runtime.time, "monotonic", return_value=100) as clock:
+            router.scan_attached(self.pc, self.pc.WorldInfo)
+            pickups.append(new)
+            clock.return_value += .4
+            router.scan_attached(self.pc, self.pc.WorldInfo)
+            clock.return_value += 6
+            router.scan_attached(self.pc, self.pc.WorldInfo)
+        pickup.Inventory.InitializeFromDefinitionData.assert_not_called()
+        new.Inventory.InitializeFromDefinitionData.assert_called_once()
+        self.assertEqual(new.InventoryRarityLevel, 3)
+
+    def test_special_or_unowned_source_not_touched(self):
+        router = runtime.Drops(self.sdk, lambda: (self.cfg, self.pc))
+        excluded = [self.attached(name) for name in
+                    ("TreasureChest_Golden", "MissionChest", "VendingMachine", "Unknown")]
+        for name, value in (("bIsMissionDirector", True), ("bCostsToPickUp", True),
+                            ("bIsMissionItem", True), ("bIsPickupAttachedToSomething", False),
+                            ("PickedUpByActor", self.pc.Pawn), ("Base", None)):
+            pickup = self.attached()
+            setattr(pickup, name, value)
+            excluded.append(pickup)
+        owned = self.attached()
+        owned.Inventory.Owner = self.pc.Pawn
+        excluded.append(owned)
+        with patch.object(router.roller, "apply") as apply:
+            for pickup in excluded:
+                router.attached(pickup)
+                pickup.SpawnPickupParticles.assert_not_called()
+            apply.assert_not_called()
+
+    def test_no_fake_recolour_or_double_roll_after_early_generation(self):
+        router = runtime.Drops(self.sdk, lambda: (self.cfg, self.pc))
+        pickup = self.attached()
+        with patch.object(router.roller, "_replacement", return_value=gear(self.pc, 5, level=83).DefinitionData) as choose:
+            router.enter(pickup.Base)
+            router.visit(pickup.Inventory)
+            router.leave()
+            router.attached(pickup)
+            choose.assert_called_once()
+            self.assertEqual(pickup.InventoryRarityLevel, 5)
+        unchanged = self.attached(uid=2)
+        with patch.object(router.roller, "_replacement", return_value=None):
+            router.attached(unchanged)
+            self.assertEqual(unchanged.InventoryRarityLevel, 1)
+            unchanged.SpawnPickupParticles.assert_not_called()
+
+    def test_raw_rarity_works_during_attachment(self):
+        inv = gear(self.pc, 1)
+        inv.GetRarityLevel = lambda: 0
+        inv.RarityLevel = 1
+        self.assertEqual(runtime._quality(inv), 1)
+        for quality in range(506, 517):
+            self.assertIn(quality, runtime._RARE)
+
+    def test_only_new_unowned_attached_low_after_valid_roll_may_be_filtered(self):
+        router = runtime.Drops(self.sdk, lambda: (self.cfg, self.pc))
+        pickup = self.attached()
+        pickup.Behavior_Destroy = Mock()
+        with patch.object(router.roller, "_available", return_value=[SPECIALS[0]]), \
+                patch.object(router.roller, "_lookup", return_value=object()), \
+                patch.object(router.roller, "_generate", side_effect=TypeError) as generate:
+            router.attached(pickup, fresh=True)
+            pickup.Behavior_Destroy.assert_not_called()
+            generate.side_effect = None
+            generate.return_value = [gear(self.pc, 2)]
+            router.attached(pickup)
+            pickup.Behavior_Destroy.assert_not_called()
+            router.attached(pickup, fresh=True)
+            pickup.Behavior_Destroy.assert_called_once()
+
     def test_fixed_only_preserves_gear_identity(self):
         for cls in ("WillowWeapon","WillowGrenadeMod","WillowClassMod","WillowArtifact","WillowShield"):
             inv=gear(self.pc,2,code=cls)

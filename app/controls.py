@@ -6,7 +6,7 @@ from pathlib import Path
 import re
 from zipfile import ZipFile, ZIP_DEFLATED
 
-VERSION = "0.3.1"
+VERSION = "0.3.2"
 
 
 @dataclass(frozen=True)
@@ -75,7 +75,9 @@ def load_pack(file):
     if isinstance(data, dict) and isinstance(data.get("kind"), str) and data["kind"] in builtins:
         key, title = builtins[data["kind"]]
         if (file.parent.name != key or data.get("id") != key or data.get("name") != title
-                or data.get("version") != "0.1.0" or not isinstance(data.get("description"), str)
+                or not isinstance(data.get("version"), str)
+                or not re.fullmatch(r"[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}", data["version"])
+                or not isinstance(data.get("description"), str)
                 or not data["description"].isprintable() or not data["description"].strip()
                 or set(data) != {"kind", "id", "name", "version", "description"}):
             raise ValueError(f"Configurazione di {title} non valida")

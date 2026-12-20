@@ -1,6 +1,6 @@
 # BL2 Mod
 
-Pannello esterno per Borderlands 2 su Windows e Steam. La versione 0.3.1 include cinque mod, i comandi della sessione e l'installazione automatica di PythonSDK. Le modifiche in partita sono sperimentali.
+Pannello esterno per Borderlands 2 su Windows e Steam. La versione 0.3.2 include cinque mod, i comandi della sessione e l'installazione automatica di PythonSDK. Le modifiche in partita sono sperimentali.
 
 | Mod | Funzione | Uso |
 |---|---|---|
@@ -16,7 +16,7 @@ Pannello esterno per Borderlands 2 su Windows e Steam. La versione 0.3.1 include
 2. Apri **Libreria mod**, scegli una mod e leggi la sua guida. In Bottino e Nemici seleziona **Abilita mod**, scegli le opzioni e premi **Salva impostazioni**. In Basta Uno basta confermare l'interruttore **Tutte le zone**.
 3. Per le mod che richiedono PythonSDK controlla lo stato del componente nella scheda della mod. **Componente attivo** significa che il modulo risponde dal gioco. La preferenza salvata resta separata dallo stato del componente.
 
-Le tre nuove mod partono disattivate. Il pannello può salvare le impostazioni anche se il gioco è chiuso o se manca PythonSDK. Dopo il primo caricamento del modulo, puoi cambiare i valori e disattivare la mod a gioco aperto. Chiudere il pannello lascia valide le preferenze salvate.
+Bottino, Nemici e Basta Uno partono disattivate alla prima installazione. Il pannello può salvare le impostazioni anche se il gioco è chiuso o se manca PythonSDK. Dopo il primo caricamento del modulo, puoi cambiare i valori e disattivare la mod a gioco aperto. Chiudere il pannello lascia valide le preferenze salvate.
 
 Se l'avviatore non trova Python, esegui `python -I -B app` dalla cartella del progetto. Usa Tab e Invio per i controlli, Esc per tornare indietro e F5 per aggiornare.
 
@@ -26,7 +26,13 @@ L'automazione è disattivata nelle copie nuove. **Se era già attiva, dopo l'agg
 
 Se manca il caricatore, BL2 Mod cerca `componenti/willow2-sdk.zip`. Se manca anche lo ZIP, lo scarica dalla [release ufficiale di Willow2 Mod Manager 3.8](https://github.com/bl-sdk/willow2-mod-manager/releases/tag/v3.8) e lo conserva in `componenti`. Verifica dimensione e impronta SHA-256 prima di installare PythonSDK **solo a gioco chiuso**. Se stai giocando, lascia aperto il pannello e chiudi BL2 quando preferisci. Prima di riavviare il gioco controlla l'esito nel **Registro**. Premi F5 per riprovare.
 
-L'automazione crea anche i moduli mancanti di Offline, Basta Uno, Bottino e Nemici dai sorgenti inclusi. Puoi usare **Crea componente** nella scheda della singola mod. Il pannello segnala eventuali conflitti e conserva i file esistenti anche se disattivi l'automazione. Leggi la [guida ai componenti](componenti/README.md) per usare uno ZIP locale o risolvere un errore.
+L'automazione crea anche i moduli mancanti di Offline, Basta Uno, Bottino e Nemici dai sorgenti inclusi. Puoi usare **Crea componente** nella scheda della singola mod. Disattivare l'automazione lascia i file sul disco.
+
+## Aggiornare Bottino alla versione 0.3.2 di BL2 Mod
+
+Chiudi Borderlands 2, apri il pannello aggiornato e premi **F5** con l'automazione attiva. Il pannello aggiorna `bl2_mod_loot.sdkmod` solo se corrisponde all'originale delle versioni 0.3.0 o 0.3.1. Conserva le copie personalizzate e le preferenze. Controlla il **Registro** prima di riaprire il gioco. Per i dettagli leggi la [guida ai componenti](componenti/README.md).
+
+La nuova versione di [Bottino](mods/bottino/README.md) include le armi fissate agli sportelli dei contenitori e aggiorna la raccolta automatica dell'eridio. Entrambe le modifiche attendono conferma in partita.
 
 ## Sessione
 

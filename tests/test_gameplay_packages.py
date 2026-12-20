@@ -67,6 +67,35 @@ class PackageTests(unittest.TestCase):
             self.assertFalse(mod._drops.stack)
         self.assertFalse(mod._failures)
 
+    def test_attach_behavior_enters_and_leaves_chest_scope(self):
+        mod = self.load("loot")
+        cfg = mod.Settings(enabled=True, randomize=True)
+        definition = NS(_path_name=lambda:"GD_Balance_Treasure.InteractiveObjects.InteractiveObj_Toilet")
+        chest = NS(Class=NS(Name="WillowInteractiveObject"), WorldInfo=self.world,
+                   InteractiveObjectDefinition=definition)
+        args = NS(ContextObject=chest)
+        hook = "WillowGame.Behavior_AttachItems:ApplyBehaviorToContext"
+        with patch.object(mod._config, "tick", return_value=cfg):
+            self.hooks[hook, 1](None, args, None, None)
+            self.assertEqual(mod._drops.stack, ["chest"])
+            self.hooks[hook, 3](None, args, None, None)
+        self.assertEqual(mod._drops.stack, [])
+        self.assertIn(("WillowGame.WillowPickup:AttachPickupToWorldBody", 2), self.hooks)
+        self.assertIn(("Engine.WillowInventory:CreatePickup", 1), self.hooks)
+        self.assertFalse(mod._failures)
+
+    def test_collect_only_at_local_player_tick_stops_on_coop(self):
+        mod = self.load("loot")
+        cfg = mod.Settings(enabled=True,level=0,collect=True)
+        tick = self.hooks["WillowGame.WillowPlayerController:PlayerTick", 2]
+        with patch.object(mod._config, "tick", return_value=cfg), patch.object(
+                mod._collector, "tick") as collect:
+            tick(self.pc, None, None, None)
+            self.world.GRI.PRIArray.append(object())
+            tick(self.pc, None, None, None)
+            collect.assert_called_once_with(self.pc, self.world)
+        self.assertFalse(mod._failures)
+
     def test_real_catalogue_calls_both_native_pool_methods(self):
         mod=self.load("loot")
         pool=NS(SpawnBalancedInventoryFromPool=Mock(return_value=(True,["standard"])),

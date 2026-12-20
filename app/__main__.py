@@ -256,7 +256,8 @@ class Dashboard(SessionPanel, GatePanel, LootPanel, MobPanel, RobotPanel, Surfac
             "Il controllo parte all’avvio, al cambio di stato del gioco e con F5.\n\n"
             "Se manca PythonSDK, a gioco chiuso il pannello usa lo ZIP locale oppure scarica "
             "Willow2 Mod Manager 3.8 da GitHub (12,8 MB). Verifica l’impronta SHA-256 e installa "
-            "i file mancanti. I file esistenti e le impostazioni delle mod restano invariati.",
+            "i file mancanti. A gioco chiuso aggiorna anche il componente originale di Bottino. "
+            "Conserva i file personalizzati e le impostazioni delle mod.",
             parent=self.root,default="cancel"):
             return
         try:
@@ -528,8 +529,8 @@ class Dashboard(SessionPanel, GatePanel, LootPanel, MobPanel, RobotPanel, Surfac
         self.box(x,y,end-x,109,TILE,11,LINE)
         self.txt(x+18,y+23,"Automazione dei file e PythonSDK",16,TEXT,"b")
         self.switch(end-65,y+36,self.auto_files,self.switch_files)
-        self.txt(x+18,y+41,"Crea le mod mancanti. Se serve, a gioco chiuso scarica PythonSDK 3.8 da GitHub, "
-                 "verifica lo ZIP e lo installa. Premi F5 per riprovare.",14,DIM,anchor="nw",wrap=end-x-120)
+        self.txt(x+18,y+41,"Crea le mod mancanti. A gioco chiuso aggiorna Bottino e, se serve, scarica PythonSDK "
+                 "da GitHub, lo verifica e lo installa. Premi F5 per riprovare.",14,DIM,anchor="nw",wrap=end-x-120)
         self.txt(x+18,y+90,self.sync_note or ("Controllo attivo" if self.auto_files else "Controllo automatico disattivato"),
                  13,GOLD if self.auto_files else QUIET,limit=end-x-36)
         if self.h>682:

@@ -48,7 +48,7 @@ def sync(steam, progress=None):
         root = offline_component._root(steam.get("folder"))
         results = []
         # A conflicting user copy of one mod must not prevent the others
-        # from being prepared. Never replace a file or activate a setting.
+        # from being prepared. Only replace known, unmodified older packages.
         for label, name in (("Offline", None), ("Bottino", "loot"), ("Nemici", "mobs"),
                             ("Basta Uno", "gate")):
             try:

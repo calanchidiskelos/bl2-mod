@@ -1,4 +1,5 @@
 """Fixture-only tests of the game components and no-overwrite automation."""
+from hashlib import sha256
 import importlib
 from io import BytesIO
 import os
@@ -54,6 +55,75 @@ class GameInstallTests(unittest.TestCase):
 
     def target(self, name):
         return self.mods / f"bl2_mod_{name}.sdkmod"
+
+    def previous_loot(self):
+        data = b"unmodified previous release"
+        self.enterContext(patch.dict(install._PREVIOUS, {"loot": (len(data), sha256(data).hexdigest())}))
+        self.mods.mkdir()
+        self.target("loot").write_bytes(data)
+        self.info.update(status="installed", pid=None)
+        self.pid = self.enterContext(patch.object(offline.steam_bl2, "_process_id", return_value=None))
+        return data
+
+    def test_only_exact_previous_loot_is_updated_and_only_on_exit(self):
+        old = self.previous_loot()
+        path = self.target("loot")
+        self.info.update(status="running", pid=42)
+        self.config.ready.return_value = True
+        file_sync.set_enabled(True)
+        status = install.inspect("loot", self.info)
+        self.assertIn("Chiudi BL2", status.detail)
+        self.assertFalse(status.can_create or status.ready)
+        self.assertIn("Chiudi BL2", file_sync.sync(self.info))
+        self.assertEqual(path.read_bytes(), old)
+        self.info.update(status="installed", pid=None)
+        self.assertIn("F5", install.inspect("loot", self.info).detail)
+        self.assertEqual(path.read_bytes(), old)
+        with patch.object(install.os, "replace", wraps=os.replace) as replace:
+            self.assertIn("aggiornato", file_sync.sync(self.info))
+            self.assertEqual(path.read_bytes(), install.package("loot"))
+            self.assertIn("già presente", install.prepare("loot", self.root))
+            replace.assert_called_once()
+            self.assertEqual(replace.call_args.args[1], path)
+        self.config.write.assert_not_called()
+
+    def test_previous_fingerprint_is_bound_to_name_and_content(self):
+        old = self.previous_loot()
+        for name, data in [("loot", b"X" + old[1:]), ("gate", old), ("mobs", old)]:
+            with self.subTest(name=name):
+                self.target(name).write_bytes(data)
+                with self.assertRaises(PatchError):
+                    install.prepare(name, self.root)
+                self.assertEqual(self.target(name).read_bytes(), data)
+        self.pid.assert_not_called()
+
+    def test_update_stops_if_game_starts_during_staging(self):
+        old = self.previous_loot()
+        self.pid.side_effect = [None, 42]
+        with self.assertRaisesRegex(PatchError, "Chiudi BL2"):
+            install.prepare("loot", self.root)
+        self.pid.assert_called_with(strict=True)
+        self.assertEqual(self.target("loot").read_bytes(), old)
+        self.assertEqual(list(self.mods.iterdir()), [self.target("loot")])
+
+    def test_update_rechecks_content_after_staging(self):
+        self.previous_loot()
+        def recheck(*, strict):
+            if self.pid.call_count == 2:
+                self.target("loot").write_bytes(b"customized during preparation")
+            return None
+        self.pid.side_effect = recheck
+        with self.assertRaises(PatchError):
+            install.prepare("loot", self.root)
+        self.assertEqual(self.target("loot").read_bytes(), b"customized during preparation")
+        self.assertEqual(list(self.mods.iterdir()), [self.target("loot")])
+
+    def test_failed_upgrade_keeps_previous_copy_and_cleans_temporary_file(self):
+        old = self.previous_loot()
+        with patch.object(install.os, "replace", side_effect=PermissionError), self.assertRaises(PatchError):
+            install.prepare("loot", self.root)
+        self.assertEqual(self.target("loot").read_bytes(), old)
+        self.assertEqual(list(self.mods.iterdir()), [self.target("loot")])
 
     def test_exact_package_members_and_reproducibility(self):
         for name, sources in _CONTENTS.items():
