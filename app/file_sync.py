@@ -4,6 +4,7 @@ from pathlib import Path
 import threading
 
 from deathtrap import PatchError
+import game_install
 import offline_component
 
 _FLAG = Path(__file__).resolve().parents[1] / "automazione.local.json"
@@ -44,7 +45,17 @@ def sync(steam):
         if not enabled():
             return ""
         root = offline_component._root(steam.get("folder"))
-        message = offline_component.prepare(root)
+        results = []
+        # A conflicting user copy of one mod must not prevent the others
+        # from being prepared. Never replace a file or activate a setting.
+        for label, name in (("Offline", None), ("Bottino", "loot"), ("Nemici", "mobs"),
+                            ("Basta Uno", "gate")):
+            try:
+                message = (offline_component.prepare(root) if name is None
+                           else game_install.prepare(name, root))
+                results.append(label + " · " + message.partition(". ")[0])
+            except PatchError as exc:
+                results.append(label + " · " + str(exc))
         # Only try the separately supplied, hash-verified offline distribution.
         # If absent, the new .sdkmod simply waits for the loader.
         archive = _FLAG.parent / "componenti" / "willow2-sdk.zip"
@@ -52,8 +63,10 @@ def sync(steam):
             from local_sdk import install_if_available
             note = install_if_available(root)
             if note:
-                return note
-        return message
+                results.append(note)
+        elif not (root / offline_component._DLL).is_file():
+            results.append("PythonSDK assente.")
+        return "  /  ".join(results)
     except PatchError as exc:
         return str(exc)
     except (OSError, ValueError, RuntimeError):

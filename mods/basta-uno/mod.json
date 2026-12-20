@@ -3,7 +3,7 @@
   "name": "Basta Uno",
   "version": "0.1.0",
   "kind": "party_gate",
-  "description": "Prova ad avviare gli scontri quando un solo giocatore è in zona.",
+  "description": "Un solo giocatore per tutti i punti di raduno compatibili.",
   "profiles": [
     {
       "key": "draghi",

@@ -23,7 +23,22 @@ def icon(c,kind,x,y,color,s=1):
         c.oval(x+a*s,y+b*s,w*s,h*s,"",color,1.65*s)
     def box(a,b,w,h):
         c.rect(x+a*s,y+b*s,w*s,h*s,"",color,1.65*s)
-    if kind=="robot":
+    if kind=="chest":
+        line(1,10,1,7,5,3,17,3,21,7,21,10,1,10)
+        line(2,10,2,18,4,20,18,20,20,18,20,10)
+        line(6,3,6,9);line(16,3,16,9)
+        line(9,10,9,14,13,14,13,10);line(6,14,6,19);line(16,14,16,19)
+    elif kind=="shuffle":
+        line(1,5,5,5,16,17,21,17)
+        line(1,17,5,17,8,14)
+        line(13,8,16,5,21,5)
+        line(18,2,21,5,18,8)
+        line(18,14,21,17,18,20)
+    elif kind=="crosshair":
+        oval(3,3,16,16);oval(9,9,4,4)
+        line(11,0,11,5);line(11,17,11,22)
+        line(0,11,5,11);line(17,11,22,11)
+    elif kind=="robot":
         line(1,6,6,3,16,3,21,6,20,16,14,20,8,20,2,16,1,6)
         line(5,9,10,11,12,11,17,9)
         line(8,15,14,15)

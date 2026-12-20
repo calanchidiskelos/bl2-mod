@@ -16,10 +16,16 @@ import steam_bl2
 import deathtrap
 import solo_bl2
 import offline_component
+import gate_install
+from gate_ui import GatePanel
+import loot_install
+from loot_ui import LootPanel
+import mob_install
+from mob_ui import MobPanel
 from robot_ui import RobotPanel
 from session_ui import SessionPanel
 from art import BG, NAV, TILE, LINE, TEXT, DIM, QUIET, GOLD, GREEN, icon, mark, panorama
-from controls import VERSION, PACKS, INVALID, simulated, export, summary
+from controls import VERSION, PACKS, INVALID, summary
 from surface import Surface
 
 LEFT = 204
@@ -29,7 +35,7 @@ CONFIG = Path(__file__).resolve().parent.parent / "preferenze.local.json"
 STATUS = {"missing":"Gioco non rilevato", "downloading":"Download Steam",
           "updating":"Aggiornamento Steam", "running":"Gioco in esecuzione",
           "installed":"Gioco installato"}
-TITLES = ("Controlli", "Prova gruppo", "Registro", "Impostazioni", "Libreria mod", "Sessione")
+TITLES = ("Controlli", "Guida alla mod", "Registro", "Impostazioni", "Libreria mod", "Sessione")
 SRC = {"live":"Sessione corrente","manual":"Registro importato","history":"Ultima traccia",
        "none":"Mappa","package":"Mappa in uso","transition":"Cambio mappa",
        "estimate":"Ultima zona stimata"}
@@ -43,19 +49,17 @@ def num(n):
     return f"{n:.1f}".replace(".",",")
 
 
-class Dashboard(SessionPanel, RobotPanel, Surface):
+class Dashboard(SessionPanel, GatePanel, LootPanel, MobPanel, RobotPanel, Surface):
     def __init__(self,root,scale=1,autostart=True):
         super().__init__(root,scale)
         self.page=4 if len(PACKS)>1 else 0
         self.entries=[]
-        self.choices={p.key:set() for p in PACKS}
-        self.selected=self.choices[PACKS[0].key]
         self.pack=PACKS[0]
-        self.current=next(iter(self.pack.profiles),None)
         self.init_robot()
         self.init_session()
-        self.party,self.inside=3,1
-        self.filter=0
+        self.init_loot()
+        self.init_mobs()
+        self.init_gate()
         self.offset=0
         self.count=0
         self.visible=1
@@ -126,6 +130,7 @@ class Dashboard(SessionPanel, RobotPanel, Surface):
         self.busy=True
         folder,log,revision=self.folder,self.manual_log,self.revision
         want_robot=self.pack.kind=="deathtrap" and self.page in (0,1,2)
+        kind=self.pack.kind
         want_network=self.page==5
         network_mode=self.offline_mode
         previous_key=self.sync_key
@@ -140,15 +145,17 @@ class Dashboard(SessionPanel, RobotPanel, Surface):
                 state=deathtrap.inspect_game(s) if self.robot_available else None
                 live=solo_bl2.inspect(s,state,want_robot) if need_session else (None,"",False)
                 network=self.read_network(s,network_mode) if want_network else None
-                self.inbox.put((revision,s,a,state,live,network,key,note))
+                reader={"party_gate":self.read_gate,"loot":self.read_loot,"mobs":self.read_mobs}.get(kind)
+                component=reader(s) if reader else None
+                self.inbox.put((revision,s,a,state,live,network,key,note,component))
             except Exception:
-                self.inbox.put((revision,None,None,None,(None,"Collegamento non disponibile.",False),None,None,""))
+                self.inbox.put((revision,None,None,None,(None,"Collegamento non disponibile.",False),None,None,"",None))
         threading.Thread(target=read,daemon=not auto).start()
         self.after(80,self.receive)
 
     def receive(self):
         try:
-            rev,s,a,state,live,network,key,note=self.inbox.get_nowait()
+            rev,s,a,state,live,network,key,note,component=self.inbox.get_nowait()
         except queue.Empty:
             self.after(80,self.receive)
             return
@@ -163,6 +170,9 @@ class Dashboard(SessionPanel, RobotPanel, Surface):
         self.sync_key=key
         self.update_robot(state)
         self.update_live(live[0])
+        self.gate_status=component if self.pack.kind=="party_gate" else None
+        self.loot_status=component if self.pack.kind=="loot" else None
+        self.mob_status=component if self.pack.kind=="mobs" else None
         self.escape_info,self.can_escape=live[1:]
         if self.page==5:
             self.steam_event,self.offline_info,self.can_offline,self.offline_component=network or (
@@ -187,6 +197,9 @@ class Dashboard(SessionPanel, RobotPanel, Surface):
         self.last_check=""
         self.update_robot(None)
         self.update_live(None)
+        self.gate_status=None
+        self.loot_status=None
+        self.mob_status=None
         self.can_escape=False
         self.escape_info="Verifica in corso…"
         self.poll()
@@ -210,56 +223,14 @@ class Dashboard(SessionPanel, RobotPanel, Surface):
     def back(self):
         if self.page:
             self.nav(0)
-        elif self.filter:
-            self.select_filter(0)
 
     def scroll(self,d):
-        if self.page==0 and self.pack.kind != "party_gate":return
-        if self.page not in (0,2,4):return
+        if self.page not in (2,4):return
         n=max(0,min(self.count-self.visible,self.offset+d))
         if n!=self.offset:
             self.offset=n
             self.keyboard=None
             self.draw()
-
-    def toggle(self,p):
-        if not p.selectable:
-            self.detail(p)
-            return
-        if p.key in self.selected:
-            self.selected.remove(p.key)
-            state="Squadra intera"
-        else:
-            self.selected.add(p.key)
-            state="Un giocatore"
-        self.add(f"{p.boss} · {p.point}  —  {state} in prova")
-        self.draw()
-
-    def reset(self):
-        self.selected.clear()
-        self.filter=0
-        self.offset=0
-        self.add("Ripristinati tutti i valori di prova.")
-        self.tell("Prove ripristinate")
-
-    def select_filter(self,f):
-        self.filter=f
-        self.offset=0
-        self.keyboard=None
-        self.draw()
-
-    def detail(self,p):
-        self.current=p
-        self.nav(1)
-
-    def shift_profile(self,delta):
-        self.current=self.pack.profiles[(self.pack.profiles.index(self.current)+delta)%len(self.pack.profiles)]
-        self.draw()
-
-    def people(self,party,inside):
-        self.party=max(1,min(4,party))
-        self.inside=max(0,min(self.party,inside))
-        self.draw()
 
     def switch_pin(self):
         self.pin=not self.pin
@@ -272,7 +243,7 @@ class Dashboard(SessionPanel, RobotPanel, Surface):
         enable=not self.auto_files
         if enable and not messagebox.askokcancel(
             "Automazione locale",
-            "Creare i file mancanti del componente Offline nella cartella Steam di BL2? "
+            "Creare i file mancanti di Offline, Basta Uno, Bottino e Nemici nella cartella Steam di BL2? "
             "Il controllo parte all’avvio, al cambio di stato del gioco e con F5.\n\n"
             "Se metti anche l’archivio ufficiale 3.8 in componenti\\willow2-sdk.zip, "
             "il programma ne verifica l’impronta SHA-256 e installa i file mancanti a gioco chiuso. "
@@ -324,29 +295,29 @@ class Dashboard(SessionPanel, RobotPanel, Surface):
             self.manual_log=path
         self.reload_sources()
 
-    def save(self,report=False):
-        if not report and not self.selected:return
-        ext=".json" if report else ".zip"
-        name="Diagnosi" if report else "Prove"
-        path=filedialog.asksaveasfilename(parent=self.root,title="Salva "+name.lower(),
-              defaultextension=ext,initialfile=f"BL2-Mod-{name}-{datetime.now():%Y%m%d-%H%M}{ext}",
-              filetypes=((name,"*"+ext),))
+    def save_report(self):
+        path=filedialog.asksaveasfilename(parent=self.root,title="Salva diagnosi",
+              defaultextension=".json",initialfile=f"BL2-Mod-Diagnosi-{datetime.now():%Y%m%d-%H%M}.json",
+              filetypes=(("Diagnosi","*.json"),))
         if not path:return
         try:
-            if report:
-                data=summary(self.steam,self.area,self.selected,self.entries,self.pack)
-                if self.pack.kind == "deathtrap":
-                    data["deathtrap"]=self.robot_report()
-                    data["modalita"]=self.robot_mode
-                Path(path).write_text(json.dumps(data,ensure_ascii=False,indent=2),encoding="utf-8")
-                msg="Diagnosi salvata sul PC."
-            else:
-                export(path,self.selected,self.pack)
-                msg="File di prova e ripristino esportati. Il gioco è rimasto invariato."
-            self.add(msg)
-            self.tell(msg)
+            data=summary(self.steam,self.area,(),self.entries,self.pack)
+            data.pop("prove_selezionate",None)
+            if self.pack.kind == "deathtrap":
+                data["deathtrap"]=self.robot_report()
+                data["modalita"]=self.robot_mode
+            elif self.pack.kind == "loot":
+                data["bottino"]=self.loot_report()
+            elif self.pack.kind == "mobs":
+                data["nemici"]=self.mob_report()
+            elif self.pack.kind == "party_gate":
+                data["modalita"]="host_cooperativa"
+                data["basta_uno"]=self.gate_report()
+            Path(path).write_text(json.dumps(data,ensure_ascii=False,indent=2),encoding="utf-8")
+            self.add("Diagnosi salvata sul PC.")
+            self.tell("Diagnosi salvata sul PC.")
         except (OSError,ValueError) as err:
-            messagebox.showerror("BL2 Mod","Esportazione non riuscita.\n"+str(err),parent=self.root)
+            messagebox.showerror("BL2 Mod","Salvataggio non riuscito.\n"+str(err),parent=self.root)
 
     def draw(self):
         if self.w<800 or self.h<500:return
@@ -354,7 +325,7 @@ class Dashboard(SessionPanel, RobotPanel, Surface):
         self.zones=[]
         self.sidebar()
         self.header()
-        (self.control_view,self.sim_view,self.log_view,self.config_view,self.library_view,
+        (self.control_view,self.guide_view,self.log_view,self.config_view,self.library_view,
          self.session_view)[self.page]()
         if self.notice:
             w=min(self.w-LEFT-38,self.size(self.notice,14,"b")+44)
@@ -369,7 +340,7 @@ class Dashboard(SessionPanel, RobotPanel, Surface):
         mark(self,20,25)
         self.txt(66,42,"BL2 Mod",23,TEXT,"h")
         self.txt(24,103,"PANNELLO",11,QUIET,"b")
-        for row,(i,k) in enumerate(((4,"library"),(0,"controls"),(1,"party"),(2,"logs"),
+        for row,(i,k) in enumerate(((4,"library"),(0,"controls"),(1,"info"),(2,"logs"),
                                     (3,"settings"),(5,"ring"))):
             y=127+row*48
             active=i==self.page
@@ -377,8 +348,7 @@ class Dashboard(SessionPanel, RobotPanel, Surface):
                 self.box(12,y,LEFT-24,43,"#362f24",9)
                 self.box(12,y+10,3,23,GOLD,1)
             icon(self,k,27,y+12,GOLD if active else DIM,.85)
-            label="Guida alla mod" if i==1 and self.pack.kind!="party_gate" else TITLES[i]
-            self.txt(60,y+21,label,15,GOLD if active else DIM,"b")
+            self.txt(60,y+21,TITLES[i],15,GOLD if active else DIM,"b")
             if not self.offline_pending and not (self.escaping and i==5):
                 self.hot(12,y,LEFT-24,43,lambda i=i:self.nav(i))
         y=self.h-231
@@ -397,7 +367,7 @@ class Dashboard(SessionPanel, RobotPanel, Surface):
     def header(self):
         panorama(self,LEFT,self.w-LEFT)
         x=START
-        self.txt(x,26,"STEAM     /     COOPERATIVA",11,GOLD,"b")
+        self.txt(x,26,"STEAM     /     MOD LOCALI",11,GOLD,"b")
         self.txt(x-1,65,"Borderlands 2",39,TEXT,"h")
         s=self.steam
         state=s.get("status")
@@ -440,134 +410,30 @@ class Dashboard(SessionPanel, RobotPanel, Surface):
         return range(self.offset,min(n,self.offset+self.visible))
 
     def control_view(self):
+        if self.pack.kind=="mobs":
+            return self.mob_view()
+        if self.pack.kind=="loot":
+            return self.loot_view()
         if self.pack.kind=="unstuck":
             return self.escape_view()
         if self.pack.kind=="deathtrap":
             return self.robot_view()
-        x=START
-        end=self.w-28
-        self.title(self.pack.name,self.pack.description+" Il gioco resta invariato.","Simulazione")
-        self.button(end-266,TOP+18,125,"Ripristina",self.reset if self.selected else None,"soft","reset")
-        self.button(end-132,TOP+18,132,"Esporta ZIP",self.save if self.selected else None,"primary","save")
-        group=[p for p in self.pack.available if p.key in self.selected]
-        lists=[self.pack.profiles,group,self.pack.review,self.pack.nearby(self.area)]
-        left=x
-        self.line(((x,TOP+128),(end,TOP+128)),LINE)
-        for i,title in enumerate(("Tutti","Selezionati","Da verificare","In zona")):
-            label=f"{title}   {len(lists[i])}"
-            tw=self.size(label,14,"b")
-            self.txt(left,TOP+104,label,14,GOLD if self.filter==i else QUIET,"b")
-            if self.filter==i:self.rect(left,TOP+126,tw,3,GOLD)
-            self.hot(left-3,TOP+85,tw+8,43,lambda i=i:self.select_filter(i))
-            left+=tw+30
-        rows=lists[self.filter]
-        if not rows:
-            label="Nessuna prova selezionata"
-            note="Attiva un interruttore per simulare l’ingresso con un solo giocatore."
-            if self.filter==3:
-                if self.area.get("source") in {"live","package","estimate"}:
-                    label=self.pack.area_name(self.area)
-                    note="La mod aperta non contiene ancora profili per questa zona."
-                else:
-                    label="Mappa da confermare"
-                    note="Apri una mappa in partita e attendi il rilevamento automatico."
-            elif self.filter==2:
-                label="Nessun incontro da verificare"
-                note="Per questa mod tutti i profili dispongono di una prova."
-            self.txt((x+end)/2,TOP+213,label,20,TEXT,"b","center")
-            self.txt((x+end)/2,TOP+249,note,14,DIM,"","center")
-            self.button((x+end)/2-83,TOP+280,166,"Mostra tutti",lambda:self.select_filter(0))
-            return
-        y=TOP+143
-        rh=74
-        for i in self.pager(y,rh,len(rows),38):
-            p=rows[i]
-            on=p.key in self.selected
-            row=y+(i-self.offset)*rh
-            mid=row+32
-            self.box(x,row,end-x,65,("#25251f" if on else TILE),11,("#675533" if on else LINE))
-            self.box(x+13,row+12,41,41,"#393022" if on else "#2a2f39",9)
-            icon(self,p.image,x+23,mid-10,GOLD if on else "#c4ccda",.95)
-            self.txt(x+69,row+21,p.boss,16,TEXT,"b")
-            self.txt(x+69,row+43,p.point,13,DIM,limit=end-x-343)
-            self.hot(x,row,end-x-82,65,lambda p=p:self.detail(p))
-            if p.selectable:
-                self.txt(end-95,mid,"Un giocatore" if on else "Squadra intera",13,GOLD if on else DIM,"b","e")
-                self.switch(end-63,mid,on,lambda p=p:self.toggle(p))
-                icon(self,"arrow",end-224,mid-7,QUIET,.75)
-            else:
-                self.tag(end-54,mid,"Da verificare","grey",True)
-                icon(self,"arrow",end-38,mid-7,QUIET,.74)
-                self.hot(end-84,row,84,65,lambda p=p:self.detail(p))
-        self.txt(x,self.h-22,"Apri una riga per vedere come funziona la prova.",12,QUIET)
-        if self.count>self.visible:
-            self.txt(end-83,self.h-22,f"{self.offset+1}–{min(self.offset+self.visible,len(rows))} di {len(rows)}",13,DIM,"b","e")
-            for i,step in enumerate((-1,1)):
-                pos=end-68+i*36
-                self.box(pos,self.h-35,31,26,TILE,6,LINE)
-                icon(self,"back" if i==0 else "arrow",pos+8,self.h-29,DIM,.7)
-                self.hot(pos,self.h-35,31,26,lambda step=step:self.scroll(step*self.visible))
+        return self.gate_view()
 
-    def sim_view(self):
+    def guide_view(self):
+        if self.pack.kind=="mobs":
+            return self.mob_guide()
+        if self.pack.kind=="loot":
+            return self.loot_guide()
         if self.pack.kind=="unstuck":
             return self.escape_view(guide=True)
         if self.pack.kind=="deathtrap":
             return self.robot_info()
-        p=self.current
-        x=START
-        end=self.w-28
-        w=end-x
-        self.title("Prova gruppo","Scegli quanti giocatori sono vicini al punto di attivazione. I risultati sono simulati.","Simulazione")
-        self.button(end-144,TOP+18,144,"Tutti i controlli",lambda:self.nav(0),"soft","back")
-        y=TOP+94
-        self.box(x,y,w,97,TILE,11,LINE)
-        self.box(x+16,y+17,48,48,"#352f23",10)
-        icon(self,p.image,x+28,y+29,GOLD,1.1)
-        self.txt(x+80,y+25,p.boss,19,TEXT,"b")
-        self.txt(x+80,y+50,p.point,14,DIM)
-        self.txt(x+80,y+75,p.area+"   ·   "+p.zone,12,QUIET,"m")
-        for i,d in enumerate((-1,1)):
-            a=end-98+42*i
-            self.box(a,y+29,35,36,"#292e38",8,LINE)
-            icon(self,"back" if i==0 else "arrow",a+8,y+38,TEXT,.86)
-            self.hot(a,y+29,35,36,lambda d=d:self.shift_profile(d))
-        y+=111
-        if not p.selectable:
-            self.tag(x,y+15,"Da verificare","grey")
-            self.txt(x,y+47,p.explanation,16,DIM,"","nw",wrap=w-8)
-            self.button(x,y+152,182,"Apri il registro",lambda:self.nav(2),"soft","logs")
-            return
-        enabled=p.key in self.selected
-        self.box(x,y,w,142,TILE,11,LINE)
-        mid=x+w/2
-        for j,(label,val) in enumerate((("Giocatori nel gruppo",self.party),("Presenti in zona",self.inside))):
-            a=x+21+j*w/2
-            self.txt(a,y+23,label,14,DIM,"b")
-            values=range(1,5) if j==0 else range(0,self.party+1)
-            for i,n in enumerate(values):
-                xx=a+i*48
-                self.box(xx,y+43,39,34,GOLD if n==val else "#303641",8)
-                self.txt(xx+19.5,y+60,n,16,BG if n==val else TEXT,"b","center")
-                self.hot(xx,y+42,39,36,(lambda n=n:self.people(n,self.inside)) if j==0 else (lambda n=n:self.people(self.party,n)))
-        self.line(((x+18,y+92),(end-18,y+92)),LINE)
-        self.txt(x+21,y+116,"Basta un giocatore",15,TEXT,"b")
-        self.switch(x+186,y+116,enabled,lambda:self.toggle(p))
-        ok=simulated(self.party,self.inside,enabled)
-        self.tag(end-18,y+116,"Passaggio consentito" if ok else "In attesa del gruppo","green" if ok else "amber",True)
-        y+=161
-        self.txt(x,y,p.explanation,14,DIM,"","nw",wrap=w)
-        y+=51
-        self.txt(x,y,"Valori di prova",14,TEXT,"b")
-        for i,(_,field) in enumerate(p.targets):
-            self.txt(x,y+25+21*i,field+" = "+str(not enabled),13,GOLD if enabled else DIM,"m")
-        self.button(end-149,y+8,149,"Esporta ZIP",self.save if self.selected else None,"primary","save")
+        return self.gate_guide()
 
     def choose_pack(self,pack):
         if self.escaping:return
         self.pack=pack
-        self.selected=self.choices[pack.key]
-        self.current=next(iter(pack.profiles),None)
-        self.filter=0
         self.add("Aperta la mod "+pack.name+".")
         self.nav(0)
         self.revision+=1
@@ -579,22 +445,33 @@ class Dashboard(SessionPanel, RobotPanel, Surface):
 
     def library_view(self):
         x,end=START,self.w-28
-        self.title("Libreria mod","Le mod locali condividono il pannello. Ogni mod mantiene le proprie impostazioni di prova.")
+        self.title("Libreria mod","Apri una mod per regolarne le impostazioni e consultare la guida.")
         y=TOP+94
-        for i in self.pager(y,119,len(PACKS),22 if not INVALID else 55):
+        footer=18 if not INVALID else 48
+        step=max(68,min(119,(self.h-y-footer)//max(1,min(5,len(PACKS)))))
+        for i in self.pager(y,step,len(PACKS),footer):
             p=PACKS[i]
-            row=y+119*(i-self.offset)
-            self.box(x,row,end-x,108,TILE,11,LINE)
-            self.box(x+18,row+20,50,50,"#393022",11)
+            row=y+step*(i-self.offset)
+            h=step-8
+            mid=row+h/2
+            self.box(x,row,end-x,h,TILE,11,LINE)
+            self.box(x+18,mid-25,50,50,"#393022",11)
             robot=p.kind=="deathtrap"
-            icon(self,"robot" if robot else "flight" if p.kind=="unstuck" else "party",x+30,row+32,GOLD,1.15)
-            self.txt(x+85,row+24,p.name,19,TEXT,"b",limit=end-x-234)
-            self.txt(x+85,row+51,p.description,14,DIM,limit=end-x-230)
+            symbol={"deathtrap":"robot", "unstuck":"flight", "loot":"chest", "mobs":"crosshair"}.get(p.kind,"party")
+            icon(self,symbol,x+30,mid-13,GOLD,1.15)
+            compact=h<78
+            spacing=max(19,h*.26)
+            self.txt(x+85,mid-(spacing if h>=65 else 10),p.name,16 if compact else 18,TEXT,"b",limit=end-x-234)
+            self.txt(x+85,mid+(0 if h>=65 else 11),p.description,13 if compact else 14,DIM,limit=end-x-215)
             text=(f"v{p.version}   /   3 parametri   /   In partita o a gioco chiuso" if robot else
+                  f"v{p.version}   /   Nemici e casse   /   PythonSDK" if p.kind=="loot" else
+                  f"v{p.version}   /   Da ×1 a ×3   /   PythonSDK" if p.kind=="mobs" else
                   f"v{p.version}   /   2 modalità   /   In partita" if p.kind=="unstuck" else
-                  f"v{p.version}   /   {len(p.available)} prove   /   {len(p.review)} da verificare")
-            self.txt(x+85,row+81,text,13,QUIET)
-            self.button(end-110,row+35,92,"Apri",lambda p=p:self.choose_pack(p),"primary")
+                  f"v{p.version}   /   Tutte le zone · Host in cooperativa · PythonSDK")
+            if h>=65:
+                self.txt(x+85,mid+spacing,text,12 if compact else 13,QUIET,limit=end-x-215)
+            self.button(end-110,mid-18,92,"Apri",lambda p=p:self.choose_pack(p),"primary")
+            self.zones[-1]=(x,row,end-x,h,self.zones[-1][-1])
         if INVALID:
             self.txt(x,self.h-32,f"Mod ignorate per formato non valido o non supportato   {INVALID}",13,GOLD)
 
@@ -602,7 +479,7 @@ class Dashboard(SessionPanel, RobotPanel, Surface):
         x=START
         end=self.w-28
         self.title("Registro","Solo eventi della sessione corrente. La diagnosi esclude percorsi, account e testo dei log.")
-        self.button(end-177,TOP+18,177,"Salva diagnosi",lambda:self.save(True),"soft","save")
+        self.button(end-177,TOP+18,177,"Salva diagnosi",self.save_report,"soft","save")
         y=TOP+96
         self.box(x,y,end-x,94,TILE,11,LINE)
         self.txt(x+17,y+24,SRC.get(self.area.get("source"),"Mappa")+"   ·   "+(self.area.get("map") or "Non rilevata"),16,TEXT,"b",limit=end-x-212)
@@ -625,7 +502,7 @@ class Dashboard(SessionPanel, RobotPanel, Surface):
     def config_view(self):
         x=START
         end=self.w-28
-        self.title("Impostazioni","Il pannello usa dati locali. Solo il comando offline senza menu richiede PythonSDK.")
+        self.title("Impostazioni","Basta Uno, Bottino, Nemici e il passaggio a Offline senza menu richiedono PythonSDK nel gioco.")
         y=TOP+94
         self.box(x,y,end-x,126,TILE,11,LINE)
         self.txt(x+18,y+24,"Cartella di Borderlands 2",16,TEXT,"b")
@@ -640,7 +517,7 @@ class Dashboard(SessionPanel, RobotPanel, Surface):
         self.switch(end-65,y+36,self.pin,self.switch_pin)
         y+=86
         self.box(x,y,end-x,109,TILE,11,LINE)
-        self.txt(x+18,y+23,"Automazione dei file Offline",16,TEXT,"b")
+        self.txt(x+18,y+23,"Automazione dei file di Offline, Basta Uno, Bottino e Nemici",16,TEXT,"b")
         self.switch(end-65,y+36,self.auto_files,self.switch_files)
         self.txt(x+18,y+41,"Prepara i file mancanti all’avvio e quando chiudi il gioco. F5 ripete il controllo. "
                  "Puoi fornire PythonSDK 3.8 in componenti\\willow2-sdk.zip.",14,DIM,anchor="nw",wrap=end-x-120)
@@ -675,20 +552,23 @@ def make_window():
 
 
 def main():
+    installers={"--prepara-bottino":loot_install, "--prepara-nemici":mob_install,
+                "--prepara-basta-uno":gate_install, "--prepara-offline":offline_component}
+    if len(sys.argv)==2 and sys.argv[1] in installers:
+        installer=installers[sys.argv[1]]
+        try:
+            print(installer.prepare(steam_bl2.probe()["folder"]))
+        except deathtrap.PatchError as exc:
+            raise SystemExit(str(exc))
+        except OSError:
+            raise SystemExit("Impossibile creare il componente. Verifica la cartella di Borderlands 2.")
+        return
     if sys.argv[1:] == ["--abilita-automazione"]:
         try:
             file_sync.set_enabled(True)
             print(file_sync.sync(steam_bl2.probe()) or "Automazione attiva. In attesa dell’installazione Steam.")
         except deathtrap.PatchError as exc:
             raise SystemExit(str(exc))
-        return
-    if sys.argv[1:] == ["--prepara-offline"]:
-        try:
-            print(offline_component.prepare(steam_bl2.probe()["folder"]))
-        except deathtrap.PatchError as exc:
-            raise SystemExit(str(exc))
-        except OSError:
-            raise SystemExit("Impossibile creare il componente. Verifica la cartella di Borderlands 2.")
         return
     if sys.argv[1:] == ["--check"]:
         # Local preflight, safe for the console launcher and automated testing.
@@ -697,6 +577,9 @@ def main():
         system = steam_bl2.probe()
         area = map_bl2.detect(system.get("pid"),folder=system.get("folder"))
         dt=deathtrap.inspect_game(system)
+        gate=GatePanel.read_gate(system)
+        loot=LootPanel.read_loot(system)
+        mobs=MobPanel.read_mobs(system)
         try:
             direct=offline_component.inspect(system).title
         except (OSError,deathtrap.PatchError):
@@ -707,6 +590,9 @@ def main():
                           "steam":system["status"], "fonte_mappa":area["source"],
                           "mappa":area["map"], "in_zona":[p.key for p in PACKS[0].nearby(area)],
                           "deathtrap":dt.detail,"offline_diretto":direct,
+                          "basta_uno":gate.title if gate else "Componente non verificato.",
+                          "bottino":loot.title if loot else "Componente non verificato.",
+                          "nemici":mobs.title if mobs else "Componente non verificato.",
                           "automazione":file_sync.enabled()}))
         raise SystemExit(1 if INVALID else 0)
     root,scale=make_window()
