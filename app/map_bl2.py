@@ -9,6 +9,7 @@ from ctypes import wintypes
 from datetime import datetime
 from functools import lru_cache
 from pathlib import Path
+from level_files import loaded_maps, estimate
 
 
 _TAIL = 1024 * 1024
@@ -134,7 +135,7 @@ def _read(path, size, mtime_ns):
     return (*_parse(tail), opened)
 
 
-def detect(pid=None, log_path=None):
+def _from_log(pid=None, log_path=None):
     """A 'live' map is only a recent, confirmed log hint, never a game control."""
     manual = log_path is not None
     data = {"map": "", "source": "manual" if manual else "none", "time": "", "file": "",
@@ -171,3 +172,31 @@ def detect(pid=None, log_path=None):
     except (OSError, ValueError, OverflowError, TypeError):
         data["reason"] = "Registro non leggibile. Riprova dopo il caricamento."
     return data
+
+
+def detect(pid=None, log_path=None, folder=None):
+    """Keep manually imported logs separate from a running game."""
+    data = _from_log(pid, log_path)
+    if log_path is not None or not pid or not folder:
+        return data
+    names = loaded_maps(folder, pid)
+    if not names:
+        if data["source"] == "history" and not data["map"]:
+            data["reason"] = "Gioco attivo. Il registro non conferma ancora una mappa."
+        return data
+    when = datetime.now().strftime("%d/%m/%Y %H:%M:%S")
+    if len(names) == 1:
+        return {"source": "package", "map": names[0], "time": when, "file": "",
+                "reason": "Il gioco sta usando il file della mappa. La posizione del personaggio resta sconosciuta."}
+    latest = estimate(folder, pid, names, _started(pid))
+    if data["source"] == "live" and data["map"].casefold() in {n.casefold() for n in names}:
+        modified = datetime.strptime(data["time"], "%d/%m/%Y %H:%M:%S").timestamp()
+        if not latest or modified >= latest[1] - 1:
+            return data
+    if latest:
+        name, stamp = latest
+        return {"source": "estimate", "map": name, "file": "",
+                "time": datetime.fromtimestamp(stamp).strftime("%d/%m/%Y %H:%M:%S"),
+                "reason": "Più mappe aperte. Stima basata sugli ultimi file usati. Può cambiare in ritardo."}
+    return {"source": "transition", "map": "", "time": when, "file": "",
+            "reason": "Il gioco ha più mappe aperte. Attendo un risultato univoco."}

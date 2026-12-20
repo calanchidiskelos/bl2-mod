@@ -1,6 +1,6 @@
 # BL2 Mod
 
-Pannello esterno per Borderlands 2 su Windows e Steam. La versione 0.1.0 permette di preparare e simulare modifiche in locale. **Gli interruttori non hanno ancora effetto sulla partita.**
+Pannello esterno per Borderlands 2 su Windows e Steam. La versione 0.1.1 rileva il gioco, cerca di identificare la mappa caricata e permette di simulare modifiche in locale. **Gli interruttori non hanno ancora effetto sulla partita.**
 
 ![Pannello di BL2 Mod con due opzioni di Basta Uno selezionate in simulazione](docs/pannello.png)
 
@@ -18,6 +18,7 @@ Se Python si trova in una cartella diversa da quelle individuate dall’avviator
 
 - **Libreria mod** trova le configurazioni locali in `mods/*/mod.json`. Le selezioni di ogni mod restano separate per la durata della sessione.
 - **Controlli** consente di selezionare le prove e di generare uno ZIP con file di testo sperimentali e valori di ripristino. Nessun comando viene eseguito automaticamente.
+- **In zona** filtra gli incontri della mappa rilevata, inclusi quelli ancora da verificare. Puoi provare il filtro anche in singolo. Per esempio, a Southern Shelf compare la scheda di Capitan Flynt.
 - **Prova gruppo** confronta il comportamento previsto quando devono essere presenti tutti i giocatori e quando ne basta uno.
 - **Registro** mostra le osservazioni locali e permette di salvare una diagnosi JSON. Puoi importare un log del gioco anche senza avviare una partita.
 - **Impostazioni** consente di scegliere manualmente la cartella di installazione, tornare al rilevamento Steam e tenere la finestra in primo piano.
@@ -28,7 +29,11 @@ Con il pannello attivo, usa Tab e Invio per i controlli, la rotellina o i tasti 
 
 BL2 Mod legge il manifest Steam dell’app 49520 ogni sette secondi. Il valore registrato da Steam può restare indietro rispetto al client. Il pannello rileva il processo Borderlands2.exe, senza leggere o scrivere la memoria del gioco.
 
-Se BL2 produce un registro compatibile, il programma cerca l’ultima mappa indicata nei log di WillowGame. Distingue la sessione corrente da un file importato e da un dato storico. I tempi e il formato dei log possono variare. In assenza di dati affidabili la mappa rimane sconosciuta.
+Mentre il gioco è aperto il pannello chiede a Windows quali file di mappa `*_P.upk` sono in uso da Borderlands2.exe. Legge soltanto i metadati, senza aprire il contenuto dei pacchetti. Se la risposta è univoca, mostra la mappa. Il rilevamento non indica la posizione esatta del personaggio, la presenza dei compagni o lo stato del boss.
+
+Il gioco può tenere aperti più livelli. **Ultima zona stimata** indica che il pannello ha rilevato accessi ravvicinati al pacchetto della mappa e ad almeno due file associati ancora in uso. Windows può ritardare l’aggiornamento degli orari di accesso, specialmente quando si torna su una mappa già visitata. Questa stima serve solo a filtrare l’elenco. Se i dati restano ambigui, il pannello attende.
+
+Il controllo facoltativo usa [FileProcessIdsUsingFileInformation](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/wdm/ne-wdm-_file_information_class), una funzione di sistema che può non essere disponibile. In quel caso il pannello cerca l’ultima mappa indicata nei log di WillowGame. I log possono aggiornarsi in ritardo. Un log importato o un dato storico non attivano il filtro **In zona**.
 
 Le preferenze della finestra e l’eventuale cartella manuale sono in `preferenze.local.json`. Il registro della sessione resta in memoria fino alla chiusura. La diagnosi salvata su richiesta omette i percorsi locali, il PID, gli identificativi degli account e il contenuto originale dei log.
 

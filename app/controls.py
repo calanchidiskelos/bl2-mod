@@ -6,7 +6,7 @@ from pathlib import Path
 import re
 from zipfile import ZipFile, ZIP_DEFLATED
 
-VERSION = "0.1.0"
+VERSION = "0.1.1"
 
 
 @dataclass(frozen=True)
@@ -45,6 +45,23 @@ class Pack:
     @property
     def review(self):
         return tuple(p for p in self.profiles if not p.selectable)
+
+    def nearby(self, area):
+        if area.get("source") not in {"live", "package", "estimate"}:
+            return ()
+        current = area.get("map", "").casefold()
+        return tuple(p for p in self.profiles if p.zone.casefold() == current)
+
+    def area_name(self, area):
+        name = area.get("map", "")
+        for p in self.profiles:
+            if p.zone.casefold() == name.casefold():
+                return p.area
+        common = {"glacial_p":"Windshear Waste", "sanctuary_p":"Sanctuary",
+                  "sanctuaryair_p":"Sanctuary", "cove_p":"Southern Shelf – Bay",
+                  "grass_cliffs_p":"Thousand Cuts", "ice_p":"Three Horns Divide",
+                  "frost_p":"Three Horns Valley"}
+        return common.get(name.casefold(), name or "Non rilevata")
 
 
 def load_pack(file):

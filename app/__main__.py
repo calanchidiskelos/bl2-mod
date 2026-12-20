@@ -24,7 +24,9 @@ STATUS = {"missing":"Gioco non rilevato", "downloading":"Download Steam",
           "updating":"Aggiornamento Steam", "running":"Gioco in esecuzione",
           "installed":"Gioco installato"}
 TITLES = ("Controlli", "Prova gruppo", "Registro", "Impostazioni", "Libreria mod")
-SRC = {"live":"Sessione corrente","manual":"Registro importato","history":"Ultima traccia","none":"Mappa"}
+SRC = {"live":"Sessione corrente","manual":"Registro importato","history":"Ultima traccia",
+       "none":"Mappa","package":"Mappa in uso","transition":"Cambio mappa",
+       "estimate":"Ultima zona stimata"}
 
 
 def now():
@@ -113,7 +115,7 @@ class Dashboard(Surface):
         def read():
             try:
                 s=steam_bl2.probe(folder)
-                a=map_bl2.detect(s.get("pid"),log)
+                a=map_bl2.detect(s.get("pid"),log,s.get("folder"))
                 self.inbox.put((revision,s,a))
             except Exception:
                 self.inbox.put((revision,None,None))
@@ -307,7 +309,8 @@ class Dashboard(Surface):
         self.oval(24,y+54,8,8,GREEN if pid else "#747d8c")
         self.txt(42,y+58,"Gioco avviato" if pid else "Gioco non avviato",14,TEXT,"b")
         self.txt(24,y+94,SRC.get(self.area.get("source"),"Mappa"),12,QUIET)
-        self.txt(24,y+116,self.area.get("map") or "Non rilevata",14,DIM,"b",limit=162)
+        map_color={"package":GREEN,"live":GREEN,"estimate":GOLD}.get(self.area.get("source"),DIM)
+        self.txt(24,y+116,self.pack.area_name(self.area),14,map_color,"b",limit=162)
         self.txt(24,y+151,"Build prevista" if self.steam.get("target_build") and not self.steam.get("build") else "Build Steam",12,QUIET)
         self.txt(24,y+172,self.steam.get("build") or self.steam.get("target_build") or "—",14,DIM,"m")
         self.txt(24,self.h-23,"v"+VERSION+"   /   Locale",12,QUIET,"b")
@@ -364,10 +367,10 @@ class Dashboard(Surface):
         self.button(end-266,TOP+18,125,"Ripristina",self.reset if self.selected else None,"soft","reset")
         self.button(end-132,TOP+18,132,"Esporta ZIP",self.save if self.selected else None,"primary","save")
         group=[p for p in self.pack.available if p.key in self.selected]
-        lists=[self.pack.profiles,group,self.pack.review]
+        lists=[self.pack.profiles,group,self.pack.review,self.pack.nearby(self.area)]
         left=x
         self.line(((x,TOP+128),(end,TOP+128)),LINE)
-        for i,title in enumerate(("Tutti","Selezionati","Da verificare")):
+        for i,title in enumerate(("Tutti","Selezionati","Da verificare","In zona")):
             label=f"{title}   {len(lists[i])}"
             tw=self.size(label,14,"b")
             self.txt(left,TOP+104,label,14,GOLD if self.filter==i else QUIET,"b")
@@ -376,8 +379,20 @@ class Dashboard(Surface):
             left+=tw+30
         rows=lists[self.filter]
         if not rows:
-            self.txt((x+end)/2,TOP+213,"Nessuna prova selezionata",20,TEXT,"b","center")
-            self.txt((x+end)/2,TOP+249,"Attiva un interruttore per simulare l’ingresso con un solo giocatore.",14,DIM,"","center")
+            label="Nessuna prova selezionata"
+            note="Attiva un interruttore per simulare l’ingresso con un solo giocatore."
+            if self.filter==3:
+                if self.area.get("source") in {"live","package","estimate"}:
+                    label=self.pack.area_name(self.area)
+                    note="La mod aperta non contiene ancora profili per questa zona."
+                else:
+                    label="Mappa da confermare"
+                    note="Apri una mappa in partita e attendi il rilevamento automatico."
+            elif self.filter==2:
+                label="Nessun incontro da verificare"
+                note="Per questa mod tutti i profili dispongono di una prova."
+            self.txt((x+end)/2,TOP+213,label,20,TEXT,"b","center")
+            self.txt((x+end)/2,TOP+249,note,14,DIM,"","center")
             self.button((x+end)/2-83,TOP+280,166,"Mostra tutti",lambda:self.select_filter(0))
             return
         y=TOP+143
@@ -492,9 +507,11 @@ class Dashboard(Surface):
         self.button(end-177,TOP+18,177,"Salva diagnosi",lambda:self.save(True),"soft","save")
         y=TOP+96
         self.box(x,y,end-x,94,TILE,11,LINE)
-        self.txt(x+17,y+24,SRC.get(self.area.get("source"),"Mappa")+"   ·   "+(self.area.get("map") or "Non rilevata"),16,TEXT,"b")
+        self.txt(x+17,y+24,SRC.get(self.area.get("source"),"Mappa")+"   ·   "+(self.area.get("map") or "Non rilevata"),16,TEXT,"b",limit=end-x-212)
         self.txt(x+17,y+49,self.area.get("reason","Lettura locale in corso…"),13,DIM,limit=end-x-34)
-        self.txt(x+17,y+71,"Modifica del file   "+(self.area.get("time") or "—"),12,QUIET)
+        label={"estimate":"Ultimo accesso", "package":"Verifica dei file",
+               "transition":"Verifica dei file"}.get(self.area.get("source"),"Modifica del registro")
+        self.txt(x+17,y+71,label+"   "+(self.area.get("time") or "—"),12,QUIET)
         self.button(end-185,y+12,169,"Torna al log locale" if self.manual_log else "Importa log",self.pick_log,h=31)
         y+=110
         self.txt(x,y+10,"Eventi recenti",15,TEXT,"b")
@@ -559,11 +576,12 @@ def main():
         if not PACKS:
             raise SystemExit("Nessuna mod valida nella cartella mods.")
         system = steam_bl2.probe()
-        area = map_bl2.detect(system.get("pid"))
+        area = map_bl2.detect(system.get("pid"),folder=system.get("folder"))
         print(json.dumps({"programma":"BL2 Mod", "versione":VERSION,
                           "python":sys.version.split()[0], "tk":tk.TkVersion,
                           "mod":[p.key for p in PACKS], "manifest_non_validi":INVALID,
-                          "steam":system["status"], "fonte_mappa":area["source"]}))
+                          "steam":system["status"], "fonte_mappa":area["source"],
+                          "mappa":area["map"], "in_zona":[p.key for p in PACKS[0].nearby(area)]}))
         raise SystemExit(1 if INVALID else 0)
     root,scale=make_window()
     if not PACKS:
