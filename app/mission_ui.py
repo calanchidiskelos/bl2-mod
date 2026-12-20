@@ -178,7 +178,7 @@ class MissionPanel:
             hint = ("Se serve, conferma lo spostamento e il ritorno. Mira al personaggio o alla bacheca "
                     "e lascia fare alla mod. Accetterà solo la missione scelta.")
         if not active and self.steam.get("role")=="host":
-            hint = "Come host avvicinati e mira all’offerta scelta. Il gioco gestisce i progressi della squadra."
+            hint = "Lo spostamento riguarda solo l’host. Mira all’offerta. La missione può coinvolgere tutto il gruppo."
         elif self.steam.get("role")=="guest":
             hint = "Solo l’host può gestire le missioni condivise."
         self.txt(left,bottom+15,hint,14,TEXT,anchor="nw",wrap=width-196)

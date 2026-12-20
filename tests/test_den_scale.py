@@ -1,4 +1,4 @@
-"""Synthetic single-player den data with no process, SDK or game input."""
+"""Synthetic solo and co-op dens with no process, SDK or game input."""
 from contextlib import contextmanager
 from pathlib import Path
 import sys
@@ -18,6 +18,7 @@ class Fixture:
         self.meta, self.schema, self.writes = {}, {}, []
         self.change = False
         self.role = "solo"
+        self.players = 2
         self.identity = (self.pid, 12, 42, 0, 5)
         self.reject = None
         self.player_obj = self.make("WillowPlayerPawn")
@@ -151,6 +152,11 @@ class Fixture:
             raise PatchError("Partita da ospite.")
         return (12, self.player_obj, self.world)
 
+    def party_size(self,player):
+        if self.authority() != player:
+            raise PatchError("Personaggio cambiato.")
+        return 1 if self.role == "solo" else self.players
+
 
 class DenTests(unittest.TestCase):
     def setUp(self):
@@ -158,6 +164,7 @@ class DenTests(unittest.TestCase):
         self.steam = {"folder":"fixture", "pid":s.pid, "build":"9218157", "status":"running"}
         self.enterContext(patch.object(ds.live, "_session", side_effect=s.session))
         self.enterContext(patch.object(ds.live, "authority", side_effect=Fixture.authority))
+        self.enterContext(patch.object(ds.live, "party_size", side_effect=Fixture.party_size))
         self.enterContext(patch.object(ds, "_process", side_effect=lambda s: s.identity))
         self.enterContext(patch.object(ds.steam_bl2, "_process_id", return_value=s.pid))
         self.scan = self.enterContext(patch.object(ds.objects, "instances", return_value=[s.den]))
@@ -178,6 +185,120 @@ class DenTests(unittest.TestCase):
         self.mod.start(self.steam,1,False)
         self.assertFalse(self.mod.active)
         self.assertEqual(ds._limits(self.s,self.s.den), self.s.original)
+
+    def test_dynamic_host_scales_from_stock_without_repeated_discovery(self):
+        s = self.s
+        s.role = "host"
+        self.assertEqual(self.mod.start(self.steam,1,True),ds._OFF)
+        self.assertFalse(s.writes)
+        for base in (2,3):
+            self.scan.reset_mock()
+            for players in (2,4,3,1,4,1):
+                with self.subTest(base=base,players=players):
+                    s.players = players
+                    scale = base+players-1
+                    status = self.mod.start(self.steam,base,True)
+                    self.assertIn(f"×{scale}",status)
+                    self.assertEqual(ds._limits(s,s.den),tuple(value*scale for value in s.original))
+                    writes = len(s.writes)
+                    self.mod.tick(self.steam)
+                    self.assertEqual(len(s.writes),writes)
+            self.scan.assert_called_once()
+            self.assertEqual(self.mod.stop(),ds._OFF)
+            self.assertEqual(ds._limits(s,s.den),s.original)
+
+    def test_departure_preserves_spawned_count_and_threat_switch(self):
+        s = self.s
+        s.role,s.players = "host",4
+        self.assertIn("×6",self.mod.start(self.steam,3,True))
+        s.memory[s.den+0x274] = 38
+        s.memory[s.den+0x278] = 12
+        s.memory[s.den+0x270] = 18
+        s.role = "solo"
+        self.assertIn("8 → 38",self.mod.tick(self.steam))
+        self.assertEqual(ds._limits(s,s.den),(38,3,9,9))
+        s.role = "host"
+        self.assertIn("×6",self.mod.tick(self.steam))
+        self.assertEqual(ds._limits(s,s.den),(48,6,18,18))
+        self.assertEqual(self.mod.stop(),ds._OFF)
+        self.assertEqual(ds._limits(s,s.den),(8,1,3,3))
+        self.assertEqual((s.memory[s.den+0x274],s.memory[s.den+0x278]),(38,12))
+
+    def test_roster_change_during_discovery_uses_the_newest_valid_count(self):
+        s = self.s
+        def find(*args):
+            s.role,s.players = "host",4
+            return [s.den]
+        self.scan.side_effect = find
+        self.assertIn("×6",self.mod.start(self.steam,3,True))
+        self.assertEqual(ds._limits(s,s.den),(48,6,18,6))
+        self.assertEqual(len(s.writes),4)
+        self.assertEqual(self.mod.stop(),ds._OFF)
+        self.assertEqual(ds._limits(s,s.den),s.original)
+
+    def test_partial_resize_restores_original_or_current_threat_on_every_write_failure(self):
+        s = self.s
+        for fail in ds._LIMITS:
+            with self.subTest(offset=fail):
+                s.role = "solo"
+                s.memory[s.den+0x270] = 1
+                self.mod.start(self.steam,3,True)
+                s.memory[s.den+0x270] = 9
+                s.role,s.players = "host",4
+                put = s._put
+                def reject_once(*args):
+                    if args[1] == s.reject:
+                        s.reject = None
+                        return False
+                    return put(*args)
+                s.reject = s.den+fail
+                with patch.object(s,"_put",side_effect=reject_once):
+                    self.mod.tick(self.steam)
+                self.assertFalse(self.mod.active)
+                self.assertIsNone(s.reject)
+                self.assertEqual(ds._limits(s,s.den),(8,1,3,3))
+
+    def test_foreign_limit_preserved_even_if_it_arrives_during_resize(self):
+        s = self.s
+        self.mod.start(self.steam,3,True)
+        s.role = "host"
+        put = s._put
+        def mutate(*args):
+            result = put(*args)
+            if args[1] == s.den+0x250:
+                s.memory[s.den+0x1F8] = 76
+            return result
+        with patch.object(s,"_put",side_effect=mutate):
+            self.mod.tick(self.steam)
+        self.assertFalse(self.mod.active)
+        self.assertEqual(ds._limits(s,s.den),(8,1,76,1))
+
+    def test_eligibility_checked_again_before_resizing(self):
+        s = self.s
+        bad = self.bandits()
+        self.mod.start(self.steam,2,True)
+        self.assertEqual(len(s.writes),4)
+        s.role = "host"
+        s.names[bad] = "GD_Population_Psycho.Balance.PawnBalance_Boss"
+        self.mod.tick(self.steam)
+        self.assertFalse(self.mod.active)
+        self.assertEqual(ds._limits(s,s.den),s.original)
+        self.assertEqual(len(s.writes),8)
+
+    def test_role_loss_in_resize_restores_all_owned_values(self):
+        s = self.s
+        s.role = "host"
+        self.mod.start(self.steam,3,True)
+        s.players = 4
+        put = s._put
+        def lose(*args):
+            result = put(*args)
+            s.role = "guest"
+            return result
+        with patch.object(s,"_put",side_effect=lose):
+            self.mod.tick(self.steam)
+        self.assertFalse(self.mod.active)
+        self.assertEqual(ds._limits(s,s.den),s.original)
 
     def test_foreign_change_preserved_and_threat_switch_restored(self):
         self.mod.start(self.steam,3,True)

@@ -62,6 +62,7 @@ class EscapeTests(unittest.TestCase):
         self.stop.is_set.return_value=False
         self.stop.wait.return_value=True
         for stub in (patch.object(live,"_session",return_value=nullcontext(self.session)),
+                     patch.object(live,"_escape_identity",return_value=(11,22,33,44)),
                      patch.object(live,"in_foreground",return_value=True)):
             stub.start()
             self.addCleanup(stub.stop)
@@ -93,7 +94,7 @@ class EscapeTests(unittest.TestCase):
         self.session._float_change.assert_not_called()
 
     def test_restore_order(self):
-        self.session.collision.side_effect=[((11,22,33,44),42.0,1),((11,22,33,44),42.0,4)]
+        self.session.collision.side_effect=[((11,22,33,44),42.0,1)]*2+[((11,22,33,44),42.0,4)]
         self.session._read.side_effect=[b"\x58",b"\x08",b"\x58",b"\x04"]
         with patch.object(live,"_physics_flag") as flag:
             live.ghost_for_escape("test",self.stop,77)

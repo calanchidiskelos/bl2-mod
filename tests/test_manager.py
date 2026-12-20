@@ -15,13 +15,15 @@ class WindowTests(unittest.TestCase):
         with patch.object(manager,"os",SimpleNamespace(name="nt")), \
                 patch.object(manager.ctypes,"WinDLL",create=True) as dll:
             find = dll.return_value.FindWindowW
-            find.side_effect = [111,0,222,0,0]
+            find.side_effect = [111,0,222,0,0,333,0,0,0]
             self.assertEqual(manager.running(),"current")
+            self.assertEqual(manager.running(),"old")
             self.assertEqual(manager.running(),"old")
             self.assertEqual(manager.running(),"")
             current = call(None,manager.PANEL_TITLE)
+            previous = call(None,"BL2 Mod 0.5.0   •   F8   •   Borderlands 2")
             old = call(None,"BL2 Mod 0.4.2   •   Borderlands 2")
-            self.assertEqual(find.call_args_list,[current,current,old,current,old])
+            self.assertEqual(find.call_args_list,[current,current,previous,current,previous,old,current,previous,old])
 
 
 class ManagerTests(unittest.TestCase):
@@ -70,7 +72,7 @@ class ManagerTests(unittest.TestCase):
                 self.running.return_value = kind
                 self.refresh()
                 self.assertEqual(self.p.panel,kind)
-                self.assertIn("0.4.2" if kind=="old" else "F8",self.p.note)
+                self.assertIn("vecchio" if kind=="old" else "F8",self.p.note)
                 self.p.open_panel()
                 self.p.state = "outdated"
                 self.p.update_panel()

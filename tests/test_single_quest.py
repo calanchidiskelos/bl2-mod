@@ -78,6 +78,14 @@ class SingleQuestTests(unittest.TestCase):
         self.home.assert_not_called()
         self.hide()
 
+    def test_host_trip_is_limited_to_the_selected_offer_then_returns(self):
+        self.steam["role"] = "host"
+        self.reach_return()
+        self.tick()
+        self.home.assert_called_once()
+        self.assertEqual(self.home.call_args.args[2],self.identity)
+        self.assertFalse(self.mod.active)
+
     def test_idle_start_backup_and_exclusive_choice(self):
         self.tick()
         self.open.assert_not_called()

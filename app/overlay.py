@@ -234,7 +234,7 @@ class Overlay:
                    or self.root.grab_current() is not None)
         if blocked or not self._ready(focus):
             self._armed = False
-            if not blocked:
+            if not blocked or dashboard.escaping:
                 self._pin(False)
             return 80
         if self._initial:

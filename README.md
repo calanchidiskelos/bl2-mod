@@ -1,4 +1,4 @@
-# BL2 Mod 0.5.0
+# BL2 Mod 0.5.1
 
 Gestore e pannello F8 per **Borderlands 2 su Steam, Windows, build 9218157**. Richiedono Python a 64 bit con Tk. Il modulo locale `bl2_sdk` usa la libreria standard. L’installazione non scarica PythonSDK, non sostituisce file del gioco e non carica codice nel processo di Borderlands 2.
 
@@ -18,18 +18,29 @@ Puoi ospitare la partita con **Axton, Maya, Salvador, Zer0, Gaige o Krieg**. La 
 | Nemici e bottino | Sì | Modifica gruppi e tabelle del mondo condiviso | Sola lettura |
 | Basta Uno | Richiede un gruppo | Solo nei punti di raduno riconosciuti | Sola lettura |
 | Deathtrap in partita | Con Gaige | Con almeno una Gaige nella squadra | Sola lettura |
-| Missioni secondarie | Una alla volta o in dialogo | A portata dell’offerta, senza teletrasporto | Nessuna accettazione |
-| Teletrasporto, Sblocco e Passa offline | Sì, con i requisiti della scheda | Disabilitati | Disabilitati |
+| Missioni secondarie | Una alla volta o in dialogo | Anche con avvicinamento del solo host | Nessuna accettazione |
+| Teletrasporto e Sblocco | Sì | Solo sul personaggio dell’host | Disabilitati |
+| Sessione | Passa offline | Cambia mappa da un’uscita | Sola lettura |
 
 Il gioco gestisce la sincronizzazione dei nemici, degli oggetti e del diario. La raccolta automatica e i valori effettivi del robot sui PC degli ospiti richiedono ancora una prova in cooperativa. Il programma non invia comandi agli altri PC. Le modifiche fatte **a gioco chiuso** al pacchetto di Gaige restano locali e persistenti. Ripristinale prima di entrare come ospite.
 
+## Cambio mappa in cooperativa
+
+**Sessione → Cambia mappa** è un tentativo sperimentale dell’host di attraversare un’uscita con la squadra quando un compagno ha un menu aperto. Il comando è riservato all’host in BL2 Mod. I comandi nativi del gioco rimangono disponibili. Non è un’opzione permanente.
+
+1. Accordati con i compagni. Il viaggio può interrompere le loro operazioni. Disattiva l’accettazione delle missioni e chiudi i tuoi menu.
+2. Mira a un’uscita finché compare **[E] Spostamento**. Premi **F8**, apri **Sessione** e premi **Aggiorna**. Verifica la destinazione e il numero di compagni nei menu.
+3. Premi **Cambia mappa** e conferma. Torna al gioco con **Alt+Tab** entro 15 secondi e mantieni la mira sulla stessa uscita. Il programma prova a premere **E** una volta. Controlla l’esito in gioco.
+
+Durante il tentativo il programma modifica per pochi secondi il segnale dei menu nella copia della sessione dell’host. Controlla l’identità dei compagni e interrompe il tentativo se rileva un salvataggio, uno scambio, un duello o un cambio di gruppo. Il gioco decide se il viaggio può partire. Il comando non sblocca DLC o destinazioni. Se il viaggio non parte, il pannello prova a ripristinare i segnali ancora associati agli stessi giocatori nella stessa mappa. Se il blocco persiste dopo un tentativo, fate riaprire e chiudere il menu al compagno. L’annullamento nel pannello non revoca un comando già inviato.
+
 ## Teletrasporto
 
-Apri **Strumenti → Teletrasporto** in singolo. Il pannello mantiene ferma la vista mentre controlla se sono cambiati zona, obiettivi o registrazioni note. Usa **Aggiorna** o **F5** per ricalcolare le distanze e cercare nuovi punti dopo uno spostamento. Prima di confermare fermati a piedi su terreno stabile. La destinazione viene verificata di nuovo prima del salto.
+Apri **Strumenti → Teletrasporto** in singolo o da host. In cooperativa sia il salto sia il ritorno riguardano il solo personaggio dell’host. Un evento di missione attivato all’arrivo può comunque coinvolgere il gruppo. Il pannello mantiene ferma la vista mentre controlla se sono cambiati zona, obiettivi o registrazioni note. Usa **Aggiorna** o **F5** per ricalcolare le distanze e cercare nuovi punti dopo uno spostamento. Prima di confermare fermati a piedi su terreno stabile. La destinazione viene verificata di nuovo prima del salto.
 
 | Scheda | Destinazioni |
 | --- | --- |
-| Obiettivi | Rombi della missione attiva e zone di ricerca con un centro identificabile. |
+| Obiettivi | Rombi della missione attiva e zone di ricerca. Un anello distingue le zone. Seleziona il rombo per verificare la distanza dal centro e il raggio. |
 | Uscite | Punti pedonali presso i passaggi visibili. Attraversa tu il passaggio per cambiare zona. |
 | Viaggio rapido | Stazioni visibili nella zona attuale. L'arrivo alla stazione non sblocca nuove destinazioni. |
 | Catch-A-Ride | Terminali dei veicoli con ricerca di un arrivo a piedi nelle vicinanze. |
@@ -51,7 +62,7 @@ Per una registrazione scegli **Teletrasporto → ECHO**, controlla la distanza d
 - **Ignote** legge le voci non scoperte quando il diario del gioco è aperto. Lascia visibili le righe nel diario, torna con **F8** e premi **Aggiorna**. Questa scheda è di sola consultazione. Il rilevamento delle voci ignote è stato provato su dati simulati.
 - **In dialogo** offre l’opzione separata **Accetta secondarie**. Se la attivi, lascia BL2 in primo piano con la proposta aperta. Il pannello accetta in sequenza le secondarie finché il gioco le mostra. L’opzione resta attiva per i dialoghi successivi fino alla disattivazione o all’interruzione della sessione.
 
-Dopo la conferma di una singola missione, torna al gioco con **F8**, chiudi il diario e mira al personaggio o alla bacheca. Il pannello usa **E**, le frecce e **Invio** quando riconosce l’offerta. In cooperativa l’host deve avvicinarsi. In singolo, se sei lontano, la conferma autorizza anche un tentativo di spostamento temporaneo. Questo sostituisce il precedente punto di ritorno e può esporre il personaggio ai nemici. Dopo l’accettazione chiudi la proposta e fermati per il rientro. Se il rientro si interrompe, controlla **Teletrasporto → Torna alla partenza**.
+Dopo la conferma di una singola missione, torna al gioco con **F8**, chiudi il diario e mira al personaggio o alla bacheca. Il pannello usa **E**, le frecce e **Invio** quando riconosce l’offerta. Se sei lontano, la conferma autorizza anche un tentativo di spostamento temporaneo del solo personaggio che controlli, in singolo o da host. Questo sostituisce il precedente punto di ritorno e può esporre il personaggio ai nemici. Dopo l’accettazione chiudi la proposta e fermati per il rientro. Se il rientro si interrompe, controlla **Teletrasporto → Torna alla partenza**.
 
 Le missioni principali, le consegne e la scelta delle ricompense restano manuali. Evita input simultanei. Una missione accettata può cambiare l’obiettivo seguito, avviare eventi o far partire un timer. Spegnere l’opzione non annulla le missioni già accettate.
 
@@ -59,7 +70,7 @@ Le missioni principali, le consegne e la scelta delle ricompense restano manuali
 
 | Mod | Uso |
 | --- | --- |
-| [Nemici e bottino](mods/nemici-bottino/README.md) | Nemici comuni e quantità di equipaggiamento fino a ×3, varianti locali, filtro dal blu in su e raccolta di risorse al contatto. |
+| [Nemici e bottino](mods/nemici-bottino/README.md) | Nemici comuni e quantità di equipaggiamento fino a ×3 da soli e ×6 in quattro, varianti locali, filtro dal blu in su e raccolta di risorse al contatto. |
 | [Deathtrap](mods/deathtrap/README.md) | Salute, danni base e velocità di volo regolabili separatamente per il robot di Gaige. |
 | [Basta Uno](mods/basta-uno/README.md) | Un interruttore per i controlli di presenza riconosciuti, quando ospiti la cooperativa. |
 

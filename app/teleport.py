@@ -33,6 +33,7 @@ class Point:
     reason: str
     landing: tuple = field(repr=False)
     category: str = "objective"
+    radius: int = 0
 
 
 @dataclass(frozen=True)
@@ -86,7 +87,7 @@ def _world(s, preview=False, *, shared=False):
     except PatchError:
         if not preview or not hasattr(s,"vehicle_driver"):
             raise
-        seated = s.vehicle_driver()
+        seated = live.authority_driver(s) if shared else s.vehicle_driver()
         if not seated:
             raise
         pc, pawn, world = seated
@@ -201,7 +202,7 @@ def _mission(s, identity, origin, nodes):
             if landing and dist(landing,pos)>radius:
                 landing = ()
             results.append((Point(key,pos,_text(s,objective),"Zona di ricerca",round(dist(origin,pos)),
-                                  bool(landing),"",landing), min(radius,1600)))
+                                  bool(landing),"",landing,radius=radius), min(radius,1600)))
         except _ERRORS:
             continue
     _check(s._uint(tracker+0x1DC) == mission and s._uint(gri+0x354) == tracker)
@@ -255,10 +256,14 @@ def _points(s, identity, origin, echoes=None):
             except _ERRORS:
                 continue
         _check(travel_stations._levels(s,world,level) == sectors,_LOADING)
-    return tuple(replace(p,reason=(
-        f"Arrivo a circa {round(dist(p.landing,p.position))} unità dalla destinazione"
-        if p.landing else "Nessun punto di arrivo a piedi verificato nelle vicinanze."))
-        for p,_ in points)
+    def describe(p):
+        if not p.landing:
+            return "Nessun punto di arrivo a piedi verificato nelle vicinanze."
+        gap = round(dist(p.landing,p.position))
+        if p.radius:
+            return f"Arrivo a {gap} unità dal centro · Raggio della zona {p.radius}"
+        return f"Arrivo a circa {gap} unità dalla destinazione"
+    return tuple(replace(p,reason=describe(p)) for p,_ in points)
 
 
 def _anchor(s, ref, world=None):
@@ -317,16 +322,17 @@ def _relocate(s, identity, destination):
     _check(s._put and _vector(destination))
     pawn = identity[2]
     _stationary(s,pawn)
-    key, pos = _world(s)
+    key, pos = _world(s,shared=True)
     _check(key == identity)
     address = pawn+0x60
     raw = struct.pack("<fff",*destination)
+    _check(live.authority(s) == identity[1:4],_STALE)
     _check(s._read(address,12) == struct.pack("<fff",*pos))
     written = ct.c_size_t()
     _check(s._put(s.handle,address,raw,12,ct.byref(written)) and written.value == 12,
            "Posizione non confermata. Controlla il personaggio.")
     try:
-        current, observed = _world(s)
+        current, observed = _world(s,shared=True)
         _check(current == identity and dist(observed,destination) < 150)
     except _ERRORS:
         raise _Unconfirmed(pos) from None
@@ -352,12 +358,15 @@ class Navigator:
             previous, self._preview = self._preview, None
             if not steam.get("pid"):
                 self._return = None
-                return View("Avvia una partita in singolo e seleziona una missione.")
+                return View("Avvia una partita in singolo o da host.")
+            if steam.get("role") == "guest":
+                self._return = None
+                return View("Solo l’host può teletrasportare il proprio personaggio.")
             try:
                 _check(steam.get("folder") and steam.get("build","9218157") == "9218157")
                 with live._session(steam["folder"]) as s:
                     _check(s.pid == steam["pid"])
-                    identity, origin = _world(s,preview=True)
+                    identity, origin = _world(s,preview=True,shared=True)
                     if self._return and self._return[0] != identity:
                         self._return = None
                     selection = _selection(s,identity)
@@ -367,7 +376,7 @@ class Navigator:
                         return previous[2]
                     echoes = []
                     points = _points(s,identity,origin,echoes)
-                    _check(_world(s,preview=True)[0] == identity and _selection(s,identity) == selection)
+                    _check(_world(s,preview=True,shared=True)[0] == identity and _selection(s,identity) == selection)
                     text = "Scegli una categoria, poi un rombo o una riga dell’elenco." if points else _UNAVAILABLE
                     if selection[0] not in (0,identity[2]):
                         text = "Scendi dal veicolo e fermati per usare il teletrasporto."
@@ -383,10 +392,11 @@ class Navigator:
     def move(self, steam, selection):
         with self._lock:
             self._preview = None
+            _check(steam.get("role","solo") in ("solo","host"),"Gioca in singolo o come host.")
             _check(steam.get("pid") and steam.get("folder") and steam.get("build")=="9218157")
             with live._session(steam["folder"]) as s:
                 _check(s.pid == steam["pid"])
-                identity, origin = _world(s)
+                identity, origin = _world(s,shared=True)
                 _stationary(s,identity[2])
                 if selection is None:
                     _check(self._return and self._return[0] == identity,
@@ -401,7 +411,7 @@ class Navigator:
                     dest = match.landing
                 _check(_vector(dest))
             with live._session(steam["folder"],change=True) as s:
-                _check(_world(s)[0] == identity)
+                _check(s.pid == steam["pid"] and _world(s,shared=True)[0] == identity)
                 if selection is not None:
                     _check(any(p.key == selection.key and p.allowed and p.landing == dest
                                and dist(p.position, selection.position) < 150

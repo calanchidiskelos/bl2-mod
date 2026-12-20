@@ -2,12 +2,26 @@
 
 Entra in partita in singolo o da host con uno qualsiasi dei sei personaggi, apri **Libreria mod → Nemici e bottino**, regola le opzioni e conferma **Applica**. Per cambiarle di nuovo premi **Disattiva**. La prima proposta è ×3 per nemici e bottino, con le tre opzioni abilitate. Puoi provare un solo effetto scegliendo ×1 per le quantità da lasciare invariate e spegnendo gli altri interruttori.
 
+## Come cambia il moltiplicatore
+
+La scelta nel pannello è il valore di base. La mod ricontrolla il gruppo quando l’host è a piedi e adatta separatamente i due moltiplicatori ai giocatori presenti. La voce ×1 lascia invariata la quantità anche in gruppo.
+
+| Base | 1 giocatore | 2 giocatori | 3 giocatori | 4 giocatori |
+| --- | --- | --- | --- | --- |
+| ×1 | ×1 | ×1 | ×1 | ×1 |
+| ×2 | ×2 | ×3 | ×4 | ×5 |
+| ×3 | ×3 | ×4 | ×5 | ×6 |
+
+Le quote dei gruppi partono sempre dai valori originali. Se un giocatore lascia la partita, i nemici già generati restano in gioco. Il numero di estrazioni vale per ogni chiamata a una tabella compatibile. Le estrazioni sono condivise. Aumentare contemporaneamente incontri e rilascio può generare molte più risorse e rallentare il gioco.
+
+**Bottino di missione**. Le ricompense normali e alternative, le tabelle dedicate riconosciute e i gruppi di oggetti a cui rimandano sono esclusi dal moltiplicatore e dal filtro di rarità. Se una ricompensa usa una tabella comune riconosciuta come condivisa, la mod esclude la tabella anche dal bottino ordinario. La verifica si ripete durante la partita. I normali oggetti casuali generati mentre è attiva una missione continuano a seguire la mod. Uno script che genera oggetti tramite una tabella comune senza un collegamento riconoscibile alla missione potrebbe sfuggire all’esclusione.
+
 ## Cosa cambia
 
-- **Nemici comuni** aumenta fino a ×3 i limiti dei gruppi riconosciuti. Con **Varianti casuali** sono inclusi i gruppi misti di banditi verificati, anche con Badass. Sono esclusi boss, unici, gruppi di missione riconoscibili e gruppi dubbi. Se anche un solo membro possibile è un nemico unico viene escluso l’intero gruppo. Il totale indicato è la somma dei limiti dei gruppi modificati. I nemici effettivi possono essere meno numerosi per i limiti generali del gioco, le ondate e gli incontri già avviati.
-- **Quantità di equipaggiamento** a ×2 e ×3 aumenta le estrazioni e imposta al 100% le quattro probabilità ordinarie della tabella di rilascio di armi ed equipaggiamento. Alcuni nemici, oggetti e contenitori hanno regole proprie o spazi limitati. Questo non garantisce tre oggetti per uccisione. A ×1 resta la probabilità originale.
+- **Nemici comuni** aumenta fino a ×6 i limiti dei gruppi riconosciuti. Con **Varianti casuali** sono inclusi i gruppi misti di banditi verificati, anche con Badass. Sono esclusi boss, unici, gruppi di missione riconoscibili e gruppi dubbi. Se anche un solo membro possibile è un nemico unico viene escluso l’intero gruppo. Il totale indicato è la somma dei limiti dei gruppi modificati. I nemici effettivi possono essere meno numerosi per i limiti generali del gioco, le ondate e gli incontri già avviati.
+- **Quantità di equipaggiamento** a ×2 e ×3 aumenta le estrazioni e imposta al 100% le quattro probabilità ordinarie della tabella di rilascio di armi ed equipaggiamento. Alcuni nemici, oggetti e contenitori hanno regole proprie o spazi limitati. Il numero di oggetti per uccisione può quindi variare. A ×1 resta la probabilità originale.
 - **Bottino casuale dal blu in su** azzera il peso di bianco e verde nelle tabelle riconosciute. Dove sono presenti tutte le fasce e i loro pesi sono verificabili, il programma propone 50% blu, 35% viola incluse le varianti aliene e 15% leggendari o superiori. Se manca una fascia, le altre si ripartiscono il peso. Il gioco determina il livello e le varianti disponibili. Altre fonti possono ancora rilasciare oggetti bianchi o verdi. Il programma non altera le armi impugnate dai nemici, le ricompense dedicate o gli oggetti già generati e raccolti.
-- **Raccolta automatica al contatto** usa la raccolta del gioco per risorse riconosciute come munizioni, denaro ed eridio. Cammina sopra la risorsa con spazio disponibile. La mod lascia a te la raccolta dell’equipaggiamento.
+- **Raccolta automatica al contatto** usa la raccolta del gioco per risorse riconosciute come munizioni, denaro ed eridio. Cammina sopra la risorsa con spazio disponibile. La mod lascia invariato il raggio del gioco. La mod lascia a te la raccolta dell’equipaggiamento.
 
 ## Prima prova
 

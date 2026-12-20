@@ -1,5 +1,5 @@
 """Manage existing BL2 equipment draws. No gear creation or save manipulation."""
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import math
 import re
 import struct
@@ -7,6 +7,7 @@ import threading
 
 from auto_collect import _process
 import bl2_objects as objects
+import mission_loot
 from deathtrap import PatchError
 import solo_bl2 as live
 import steam_bl2
@@ -143,7 +144,7 @@ class _Pool:
         self.valid(s)
         if row == -1:
             value, att, init, scale = s._unpack("fIIf", self.ptr+_QUANTITY)
-            _check(not att and not init and scale == 1.0 and value in (1., 2., 3.))
+            _check(not att and not init and scale == 1.0 and value in (1., 2., 3., 4., 5., 6.))
             return self.ptr+_QUANTITY, value
         _check(row in self.low or row in self.targets)
         entry = self.array + row*_STRIDE
@@ -221,12 +222,15 @@ class _Change:
             owned.append(self)
 
 
-def plan(s, quantity, blue, lockers=None):
+def plan(s, quantity, blue, lockers=None, guard=None):
     """Read-only plan, applied only after revalidating the exact session."""
     _check(type(quantity) is int and quantity in (1,2,3) and type(blue) is bool)
     cls = _layout(s)
+    guard = guard or mission_loot.Guard.scan(s)
     changes = []
     for ptr in objects.instances(s,"ItemPoolDefinition"):
+        if ptr in guard.blocked:
+            continue
         try:
             pool = _inspect(s, ptr, cls, blue, lockers if blue else None)
             if pool is None:
@@ -292,9 +296,10 @@ class GearPools:
 
     def _clear(self):
         self._owner = self._folder = self._player = None
+        self._guard = None
         self._changed = []
         self._lockers = {}
-        self._quantity = self._blue = None
+        self._base = self._quantity = self._blue = None
         self._status = _STOP
 
     def _report(self, s, current=None):
@@ -326,27 +331,62 @@ class GearPools:
                     _check(s.pid == steam["pid"])
                     owner, player = _process(s), live.authority(s)
                     lockers = {}
-                    changes = plan(s, quantity, blue, lockers)
+                    guard = mission_loot.Guard.scan(s,player[2])
+                    changes = plan(s, quantity, blue, lockers,guard)
                     _check(live.authority(s) == player)
+                    count = live.party_size(s,player)
+                    target = live.group_multiplier(quantity,count)
                 if not changes:
                     return "Nessuna tabella compatibile. Bottino invariato."
                 with live._session(steam["folder"], change=True) as s:
-                    _check(owner == _process(s) and player == live.authority(s))
+                    _check(owner == _process(s) and player == live.authority(s)
+                           and live.party_size(s,player) == count)
                     _layout(s)
+                    _check(guard.verify(s,player[2]) is guard)
+                    self._guard = guard
                     self._folder, self._owner, self._player = steam["folder"],owner,player
-                    self._quantity, self._blue, self._lockers = quantity, blue, lockers
+                    self._base,self._quantity = quantity,target
+                    self._blue, self._lockers = blue, lockers
                     checked = set()
                     for change in changes:
+                        if change.row == -1:
+                            change = replace(change,wanted=float(target))
                         if change.pool.ptr not in checked:
                             change.pool.validate_children(s)
                             checked.add(change.pool.ptr)
                         change.switch(s, owned=self._changed, player=player)
-                    _check(live.authority(s) == player)
+                    _check(live.authority(s) == player and live.party_size(s,player) == count)
                     return self._report(s)
             except (KeyError, *live._ERRORS) as exc:
                 if self.active and self.stop() == _RESTART:
                     return _RESTART
                 return str(exc) if isinstance(exc, PatchError) else "Tabelle non disponibili. Riprova in partita."
+
+    def _resize(self, count, target):
+        """Only resize owned, fixed-quantity selectors. Keep their unmodified baseline."""
+        with live._session(self._folder,change=True) as s:
+            _check(self._owner == _process(s) and self._player == live.authority(s)
+                   and live.party_size(s,self._player) == count)
+            _layout(s)
+            _check(self._guard.verify(s,self._player[2]) is self._guard)
+            for index,old in enumerate(self._changed):
+                if old.row != -1:
+                    continue
+                old.pool.validate_children(s,applied=True)
+                _check(live.party_size(s,self._player) == count)
+                updated = replace(old,wanted=float(target))
+                completed = []
+                try:
+                    replace(updated,original=old.wanted).switch(s,owned=completed,player=self._player)
+                finally:
+                    # Including a completed write whose readback failed. stop()
+                    # must compare each row with its own last written value.
+                    if completed:
+                        self._changed[index] = updated
+            _check(self._player == live.authority(s) and live.party_size(s,self._player) == count
+                   and all(c.pool.slot(s,c.row)[1] == c.wanted for c in self._changed))
+            self._quantity = target
+            return self._report(s)
 
     def tick(self, steam):
         with self._lock:
@@ -358,11 +398,17 @@ class GearPools:
                 with live._session(self._folder) as s:
                     _check(self._owner == _process(s) and self._player == live.authority(s))
                     pools = {c.pool.ptr:c.pool for c in self._changed}
+                    self._guard = self._guard.verify(s,self._player[2])
+                    _check(self._guard.blocked.isdisjoint(pools))
                     current = {ptr:pool.validate_children(s, applied=True) for ptr,pool in pools.items()}
                     _check(all(c.pool.slot(s,c.row)[1] == c.wanted for c in self._changed))
                     _check(self._player == live.authority(s))
-                    return self._report(s, current)
-            except live._ERRORS:
+                    count = live.party_size(s,self._player)
+                    target = live.group_multiplier(self._base,count)
+                    if target == self._quantity or not any(c.row == -1 for c in self._changed):
+                        return self._report(s, current)
+                return self._resize(count,target)
+            except (KeyError, *live._ERRORS):
                 return self.stop()
 
     def stop(self):

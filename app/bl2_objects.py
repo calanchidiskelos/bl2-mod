@@ -17,7 +17,8 @@ def path(s, obj):
     return ".".join(reversed(parts)).replace(".TheWorld.PersistentLevel.", ".TheWorld:PersistentLevel.")
 
 
-_TYPES = {"PopulationOpportunityDen", "ItemPoolDefinition", "WillowGlobals", "SeqAct_AllPlayersInVolume",
+_TYPES = {"PopulationOpportunityDen", "ItemPoolDefinition", "MissionDefinition", "ItemPoolListDefinition",
+          "WillowGlobals", "SeqAct_AllPlayersInVolume",
           "AttributeDefinition",
           "PopulationOpportunity", "PopulationPoint", "WillowPopulationPoint", "PopulationFactory",
           "PopulationFactoryWillowAIPawn", "AIPawnBalanceDefinition", "PawnAllegiance", "Pawn",

@@ -18,6 +18,7 @@ _CHEST = "GD_Itempools.Treasure_ChestPools.Pool_WeaponChest_Weapons_Pistols"
 _EPIC = "GD_Itempools.Treasure_ChestPools.Pool_EpicChest_Weapons_Pistols"
 _LOCKER = "GD_Itempools.LootablePools.Pool_Locker_Items"
 _MIXED = _LOCKER+"_SMGsAndPistols"
+_MISSION_REWARD = "GD_Itempools.MissionRewards.Pool_Mission_Ep4Reward2ndPlaythrough"
 _SHIELDS = "GD_Itempools.ShieldPools.Pool_Shields_All"
 _RELICS = "GD_Itempools.ArtifactPools.Pool_Artifacts"
 _PEARL = "GD_Gladiolus_Itempools.WeaponPools.Pool_Weapons_All_07_LegendaryPlusPearl"
@@ -39,6 +40,7 @@ class Fixture:
         self.owner = (self.pid, 23, 100, 0, 908)
         self.actor = (1, 2, 3)
         self.role = "solo"
+        self.players = 2
         self.cls = self.make("ItemPoolDefinition", "Class")
         rows = self.field(self.cls, "BalancedItems", "ArrayProperty", 0x50, 12)
         quantity = self.field(self.cls, "Quantity", "StructProperty", 0x5C, 16)
@@ -55,6 +57,27 @@ class Fixture:
         for key, offset in (("BaseValueConstant",0), ("BaseValueAttribute",4),
                             ("InitializationDefinition",8), ("BaseValueScaleConstant",12)):
             self.field(self.weight_type, key, "FloatProperty", offset, 4)
+        game = self.make("WillowGame","Package")
+        self.mission_cls = self.make("MissionDefinition","Class",game)
+        rewards = self.make("RewardData","ScriptStruct",self.mission_cls)
+        for field, offset in (("Reward",0xFC),("AlternativeReward",0x148)):
+            prop = self.field(self.mission_cls,field,"StructProperty",offset,0x4C)
+            self.put(prop+0x80,"I",rewards)
+        pools = self.field(rewards,"RewardItemPools","ArrayProperty",0x40,12)
+        element = self.make("Member","ObjectProperty",pools)
+        self.put(pools+0x80,"I",element)
+        self.put(element+0x44,"I",4)
+        self.put(element+0x80,"I",self.cls)
+        self.mission = self.make("M_Side","MissionDefinition",self.make("GD_Quest","Package"))
+        self.count += 1  # Reserve a second 0x100-byte slot for the full mission.
+        self.put(self.mission+0x34,"I",self.mission_cls)
+        self.rewards()
+
+    def rewards(self, direct=(), alternative=()):
+        for offset, start, pools in ((0xFC,0x4E000,direct),(0x148,0x4F000,alternative)):
+            self.put(self.mission+offset+0x40,"III",start if pools else 0,len(pools),len(pools))
+            if pools:
+                self.put(start,f"{len(pools)}I",*pools)
 
     def put(self, address, fmt, *values):
         struct.pack_into("<"+fmt, self.memory, address, *values)
@@ -154,7 +177,9 @@ class Fixture:
         return self.names[obj]
 
     def _path(self, obj):
-        return "WillowGame.ItemPoolDefinition" if obj == self.cls else self.names[obj]
+        if obj in (self.cls,self.mission_cls):
+            return "WillowGame."+self.names[obj]
+        return self.names[obj]
 
     def _class(self, obj):
         return self.types[obj]
@@ -171,6 +196,11 @@ class Fixture:
         if self.role not in ("solo", "host"):
             raise PatchError("Partita da ospite.")
         return self.actor
+
+    def party_size(self, player):
+        if self.authority() != player or (self.role == "host" and self.players not in (2,3,4)):
+            raise PatchError("Gruppo cambiato.")
+        return self.players if self.role == "host" else 1
 
     @contextmanager
     def session(self, folder, change=False):
@@ -189,6 +219,7 @@ class GearPoolTests(unittest.TestCase):
         self.steam = {"pid":54, "build":"9218157", "status":"running", "folder":"fixture"}
         self.enterContext(patch.object(gp.live, "_session", side_effect=self.s.session))
         self.enterContext(patch.object(gp.live, "authority", side_effect=Fixture.authority))
+        self.enterContext(patch.object(gp.live, "party_size", side_effect=Fixture.party_size))
         self.enterContext(patch.object(gp, "_process", side_effect=lambda session:session.owner))
         self.pid = self.enterContext(patch.object(gp.steam_bl2, "_process_id", return_value=self.s.pid))
 
@@ -253,6 +284,182 @@ class GearPoolTests(unittest.TestCase):
         self.s.put(pool+0x5C, "fIIf", 1., 0x26000, 0, 1.)
         self.assertEqual(gp.plan(self.s,3,False), ())
         self.assertFalse(self.s.writes)
+
+    def test_direct_and_alternative_rewards_protect_even_shared_selectors(self):
+        s = self.s
+        tables = s.containers()
+        # Both pistol and SMG selectors are shared with the locker routes.
+        s.rewards((tables[_WEAPONS],tables[_PISTOLS]),(tables[_SMG],))
+        original = bytes(s.memory)
+        changes = gp.plan(s,3,True)
+        self.assertEqual({c.pool.ptr for c in changes},{tables[_CHEST],tables[_EPIC]})
+        self.assertEqual(s.memory,original)
+        self.mod.start(self.steam,3,True)
+        self.mod.tick(self.steam)
+        self.assertTrue(self.mod.active)
+        for name in (_WEAPONS,_PISTOLS,_SMG):
+            ptr = tables[name]
+            row = s.arrays[ptr]
+            self.assertEqual(s.memory[ptr:ptr+0x100],original[ptr:ptr+0x100])
+            self.assertEqual(s.memory[row:row+0x1000],original[row:row+0x1000])
+        self.assertEqual(s._unpack("f",tables[_CHEST]+0x5C),(3.,))
+        self.assertEqual(s._unpack("f",s.arrays[tables[_EPIC]]+20),(0.,))
+        self.mod.stop()
+        self.assertEqual(s.memory,original)
+
+    def test_nested_reward_excludes_shared_regular_pool_without_filtering_siblings(self):
+        s = self.s
+        shared, ordinary = s.selector(), s.selector(_SMG)
+        s.selector(_MIXED,(shared,ordinary))
+        middle = s.selector("GD_Quest.Pools.Inner",(shared,))
+        top = s.selector("GD_Quest.Pools.Outer",(middle,))
+        s.rewards(alternative=(top,))
+        original = bytes(s.memory)
+        self.assertEqual({c.pool.ptr for c in gp.plan(s,3,True)},{ordinary})
+        self.mod.start(self.steam,3,True)
+        self.assertEqual({addr for addr,_,_ in s.writes},
+                         {ordinary+0x5C,s.arrays[ordinary]+20,s.arrays[ordinary]+48})
+        self.mod.stop()
+        self.assertEqual(s.memory,original)
+
+    def test_dedicated_mission_reward_route_protects_pool_before_mission_is_loaded(self):
+        s = self.s
+        protected, ordinary = s.selector(_PISTOLS), s.selector(_SMG)
+        s.selector(_MISSION_REWARD,(protected,))
+        original = bytes(s.memory)
+        self.assertEqual({c.pool.ptr for c in gp.plan(s,3,True)},{ordinary})
+        self.mod.start(self.steam,3,True)
+        self.assertEqual({addr for addr,_,_ in s.writes},
+                         {ordinary+0x5C,s.arrays[ordinary]+20,s.arrays[ordinary]+48})
+        self.mod.stop()
+        self.assertEqual(s.memory,original)
+
+    def test_new_reward_reference_on_tick_restores_all_owned_changes(self):
+        s = self.s
+        shared = s.selector()
+        s.selector(_SMG)
+        s.rewards((shared,))
+        expected = bytes(s.memory)
+        s.rewards()
+        self.mod.start(self.steam,3,True)
+        self.assertTrue(self.mod.active)
+        self.assertEqual(s._unpack("f",shared+0x5C),(3.,))
+        s.rewards((shared,))
+        self.mod.tick(self.steam)
+        self.assertFalse(self.mod.active)
+        self.assertEqual(s.memory,expected)
+
+    def test_party_size_adds_one_draw_per_companion_without_stacking(self):
+        s = self.s
+        tables = s.containers()
+        counts = {tables[name]+0x5C for name in (_WEAPONS,_PISTOLS,_SMG,_CHEST,_EPIC)}
+        original = bytes(s.memory)
+        for base in (3,2):
+            s.role = "solo"
+            self.mod.start(self.steam,base,True)
+            self.assertTrue(self.mod.active)
+            expected = bytearray(s.memory)
+            for players in (1,2,3,4,4,2,1,4):
+                with self.subTest(base=base, players=players):
+                    s.role = "host" if players > 1 else "solo"
+                    s.players = players
+                    total = base + players - 1
+                    for address in counts:
+                        struct.pack_into("<f",expected,address,total)
+                    self.mod.tick(self.steam)
+                    self.assertTrue(self.mod.active)
+                    self.assertEqual({s._unpack("f",a)[0] for a in counts},{float(total)})
+                    self.assertEqual(s.memory,expected)
+                    writes = len(s.writes)
+                    self.mod.tick(self.steam)
+                    self.assertEqual(len(s.writes),writes)
+            self.assertEqual(self.mod.stop(),gp._STOP)
+            self.assertEqual(s.memory,original)
+
+    def test_party_bonus_excludes_filter_only_dynamic_and_custom_quantities(self):
+        s = self.s
+        s.role, s.players = "host",4
+        standard = s.selector()
+        for value in (2.,3.,4.,5.,6.):
+            s.selector(quantity=value)
+        for att,init,scale in ((0x26000,0,1.),(0,0x27000,1.),(0,0,2.)):
+            s.put(s.selector()+0x5C,"fIIf",1.,att,init,scale)
+        original = bytes(s.memory)
+        self.mod.start(self.steam,3,False)
+        self.assertEqual(s.writes,[(standard+0x5C,1.,6.)])
+        s.players = 2
+        self.mod.tick(self.steam)
+        self.assertEqual(s._unpack("f",standard+0x5C),(4.,))
+        self.mod.stop()
+        self.assertEqual(s.memory,original)
+        self.assertEqual({addr for addr,_,_ in s.writes},{standard+0x5C})
+        s.writes.clear()
+        self.mod.start(self.steam,1,True)
+        self.assertTrue(self.mod.active)
+        s.players = 4
+        self.mod.tick(self.steam)
+        self.assertTrue(self.mod.active)
+        self.mod.stop()
+        self.assertFalse({addr for addr,_,_ in s.writes} & {ptr+0x5C for ptr in s.arrays})
+        self.assertEqual(s.memory,original)
+
+    def test_lost_host_or_partial_failure_during_resize_restores_original_draws(self):
+        s = self.s
+        first, second = s.selector(), s.selector(_PISTOLS)
+        original = bytes(s.memory)
+        write = s._float_change
+        for failure in ("guest","refused","unconfirmed"):
+            with self.subTest(failure=failure):
+                s.role, s.players = "host",2
+                self.mod.start(self.steam,3,True)
+                self.assertTrue(self.mod.active)
+                self.assertEqual(s._unpack("f",first+0x5C),(4.,))
+                s.players = 4
+                attempts = []
+
+                def resize(addr,before,after):
+                    if after == 6.:
+                        attempts.append(addr)
+                        if failure == "refused" and len(attempts)==2:
+                            raise PatchError("Scrittura rifiutata.")
+                    write(addr,before,after)
+                    if after == 6.:
+                        if failure == "guest":
+                            s.role = "guest"
+                        elif failure == "unconfirmed" and len(attempts)==2:
+                            raise gp.live._FloatUnconfirmed("Verifica fallita")
+
+                with patch.object(s,"_float_change",side_effect=resize):
+                    self.mod.tick(self.steam)
+                self.assertEqual(len(attempts),1 if failure=="guest" else 2)
+                self.assertTrue(set(attempts) <= {first+0x5C, second+0x5C})
+                self.assertFalse(self.mod.active)
+                self.assertEqual(s.memory,original)
+
+    def test_foreign_quantity_change_on_join_is_never_overwritten(self):
+        s = self.s
+        changed, untouched = s.selector(),s.selector()
+        self.mod.start(self.steam,3,False)
+        self.assertTrue(self.mod.active)
+        s.role, s.players = "host",4
+        s.put(changed+0x5C,"f",5.)
+        self.mod.tick(self.steam)
+        self.assertFalse(self.mod.active)
+        self.assertEqual(s._unpack("f",changed+0x5C),(5.,))
+        self.assertEqual(s._unpack("f",untouched+0x5C),(1.,))
+
+    def test_party_bonus_uses_verified_count_even_when_preview_is_stale(self):
+        s = self.s
+        pool = s.selector()
+        original = bytes(s.memory)
+        s.role, s.players = "host",3
+        preview = dict(self.steam,role="solo",players=1)
+        self.mod.start(preview,3,False)
+        self.assertEqual(s._unpack("f",pool+0x5C),(5.,))
+        s.players = 5
+        self.mod.tick(preview)
+        self.assertFalse(self.mod.active)
+        self.assertEqual(s.memory,original)
 
     def test_chest_weights_split_within_tiers_and_restore_exactly(self):
         s = self.s
@@ -500,7 +707,7 @@ class GearPoolTests(unittest.TestCase):
         with patch.object(self.s, "_float_change", side_effect=lose_host):
             self.mod.start(self.steam,3,True)
         self.assertFalse(self.mod.active)
-        self.assertEqual(self.s.writes, [(pool+0x5C,1.,3.), (pool+0x5C,3.,1.)])
+        self.assertEqual(self.s.writes, [(pool+0x5C,1.,4.), (pool+0x5C,4.,1.)])
         self.assertEqual(self.s.memory, original)
 
     def test_restore_when_player_changes_or_host_becomes_guest(self):

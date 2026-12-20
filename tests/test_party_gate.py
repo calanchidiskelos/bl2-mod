@@ -39,7 +39,8 @@ class Fixture:
                             self.world+0x370: 2, self.world+0x36C: self.gri, self.gri+0x1C4: 0x12000,
                             self.gri+0x1C8: 2, self.gri+0x1CC: 4, 0x12000: self.pri,
                             0x12004: self.guest, self.pc+0x194: self.pri,
-                            self.pri+0xA4: self.pc, self.pc+0x190: self.pawn})
+                            self.pri+0xA4: self.pc, self.pc+0x190: self.pawn,
+                            self.pawn+0x1B0: self.pc, self.pawn+0x3EC: self.pri})
         for actor in (self.pc, self.gri, self.pri, self.guest, self.pawn):
             self.memory[actor+0xE0] = self.world
         seq = self.add("Class", "Engine.SequenceOp")

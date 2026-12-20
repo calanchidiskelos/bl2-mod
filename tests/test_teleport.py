@@ -397,7 +397,7 @@ class TeleportTests(unittest.TestCase):
                 self.assertFalse(s.writes)
                 self.assertFalse(self.nav.inspect(self.steam).can_return)
 
-    def test_save_failure_or_active_party_mod_do_not_move(self):
+    def test_save_failure_or_unverified_party_host_do_not_move(self):
         app = engine.Engine()
         p = self.point()
         self.backup.side_effect = OSError("Backup non disponibile")
@@ -492,6 +492,8 @@ class TeleportTests(unittest.TestCase):
                          ["Punto fisso","Zona di ricerca","Zona di ricerca"])
         self.assertEqual(len({fixed.key,wide.key,narrow.key}),3)
         self.assertEqual(wide.category,"objective")
+        self.assertEqual((fixed.radius,wide.radius,narrow.radius),(0,130,90))
+        self.assertIn("Raggio della zona 130",wide.reason)
         self.assertTrue(wide.allowed)
         self.assertFalse(narrow.allowed)
         with self.assertRaises(PatchError):

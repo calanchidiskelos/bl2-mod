@@ -1,7 +1,7 @@
 """BL2 Steam 9218157. No injected code or remote commands.
 
-Personal actions retain the strict single-player checks. Shared gameplay
-settings require a solo session or a verified local co-op host.
+Sblocco and shared gameplay settings require a solo session or a verified
+local co-op host. The offline switch retains the strict solo checks.
 """
 from contextlib import contextmanager
 import ctypes as ct
@@ -248,13 +248,15 @@ class _Session:
         return State(tuning,note,token), locations
 
     def collision(self):
-        pc,pawn,world = self.player()
-        cylinder = self._uint(pawn+0x434)
-        _require(cylinder == self._uint(pawn+0x158) and self._class(cylinder) == "CylinderComponent")
-        _require(self._uint(cylinder+40) == pawn)
+        player = authority(self)
+        identity = _escape_identity(self,*player)
+        pawn,cylinder = player[1],identity[-1]
         height,radius = self._unpack("ff",cylinder+0x210)
         _require(18 <= height <= 140 and 0.1 <= radius <= 100)
-        return (pc,pawn,world,cylinder), radius, self._read(pawn+0x9C,1)[0]
+        _require(not self._uint(player[2]+0x418) and not self._uint(player[2]+0x284)&0x80000
+                 and not self._read(pawn+0x7AA,1)[0] and authority(self)==player,
+                 "Attendi il caricamento del personaggio a piedi.")
+        return identity, radius, self._read(pawn+0x9C,1)[0]
 
     def _float_change(self,address,old,new):
         _require(self._put is not None and address%4==0)
@@ -320,7 +322,7 @@ def _authority(s, *, driver=False):
 
 
 def authority(s):
-    """Return the local on-foot player for shared settings only."""
+    """Return the local on-foot player in solo or as a verified host."""
     player,driving,_ = _authority(s)
     _require(not driving,"Scendi dal veicolo prima di applicare la modifica.")
     return player
@@ -337,6 +339,13 @@ def party_size(s, player):
     current,_,count = _authority(s,driver=True)
     _require(current == player,"Giocatore o partita cambiati.")
     return count
+
+
+def group_multiplier(base, count):
+    """Keep disabled options off. Each teammate adds one to the selected base."""
+    _require(type(base) is int and 1 <= base <= 3 and type(count) is int and 1 <= count <= 4,
+             "Moltiplicatore o gruppo non valido.")
+    return base + count - 1 if base > 1 else 1
 
 
 def _character_path(s,pc):
@@ -385,7 +394,7 @@ def _gaige_owner(s,player):
 def inspect(steam, disk, want_robot=True):
     """Return read-only robot and unstick states. Do not retain native handles."""
     if not steam.get("pid"):
-        return State(None, "Avvia una partita con Gaige in squadra."), "Apri una partita in singolo.", False
+        return State(None, "Avvia una partita con Gaige in squadra."), _SHARED, False
     try:
         with _session(steam["folder"]) as s:
             try:
@@ -395,7 +404,9 @@ def inspect(steam, disk, want_robot=True):
                 info = (f"{position}  ·  Raggio di collisione {radius:g}" if ready else
                         "È necessario essere a piedi, fuori da un veicolo.")
             except _ERRORS:
-                ready,info = False,"Attendi il caricamento del personaggio a piedi."
+                ready = False
+                info = ("Ospite · Solo l’host può sbloccare il proprio personaggio."
+                        if steam.get("role")=="guest" else "Attendi il caricamento del personaggio a piedi.")
             if not want_robot:
                 return State(None,"Apri la mod Deathtrap."),info,ready
             if disk is None or disk.tuning != DEFAULT:
@@ -426,6 +437,38 @@ def in_foreground(pid):
     return bool(focus and fn(focus,ct.byref(owner)) and owner.value == pid)
 
 
+_CHANGED = "Personaggio cambiato. Se il movimento è anomalo, ricarica la partita."
+
+
+def _escape_identity(s,pc,pawn,world):
+    """Bind the temporary edit to one local pawn, level and owned cylinder."""
+    local,n,_ = s._unpack("III",s.engine+0x48C)
+    _require(n==1 and local,_CHANGED)
+    player,level,cylinder = s._uint(local),s._uint(world+0x420),s._uint(pawn+0x434)
+    objects = ((pc,"WillowPlayerController"),(pawn,"WillowPlayerPawn"),(world,"WorldInfo"),
+               (player,"LocalPlayer"),(level,"Level"),(cylinder,"CylinderComponent"))
+    indices = []
+    for obj,kind in objects:
+        _require(obj and s._class(obj)==kind,_CHANGED)
+        index = s._uint(obj+0x20)
+        _require(s._object(index)==obj,_CHANGED)
+        indices.append(index)
+    pri = s._uint(pc+0x194)
+    _require(s._uint(player+0x40)==pc and s._uint(pc+0x66C)==player
+             and s._uint(pc+0xE0)==world and s._uint(pawn+0xE0)==world
+             and pri and s._uint(pawn+0x1B0)==pc and s._uint(pawn+0x3EC)==pri
+             and not (s._uint(pc+0xB8)|s._uint(pawn+0xB8))&0x10
+             and s._uint(pawn+0x158)==cylinder and s._uint(cylinder+0x28)==pawn
+             and s._uint(pc+0x190)==pawn,_CHANGED)
+    return pc,pawn,world,(player,level,pri,*indices),cylinder
+
+
+def _restore_target(s,identity):
+    # A roster change can revoke the right to start a new action. Roll back
+    # only our own values, and only on the exact locally controlled objects.
+    _require(_escape_identity(s,*identity[:3])==identity,_CHANGED)
+
+
 def narrow_for_escape(folder, stop, pid):
     """Briefly reduce lateral clearance only. Keep height, floor and physics intact."""
     with _session(folder,change=True) as session:
@@ -434,6 +477,7 @@ def narrow_for_escape(folder, stop, pid):
         _require(physics in (1,2) and 20<=original<=70,"Devi essere a piedi.")
         cylinder = identity[-1]
         radius = 2.0
+        _require(session.collision()==(identity,original,physics),_CHANGED)
         if stop.is_set() or not in_foreground(pid):
             return False
         try:
@@ -444,10 +488,7 @@ def narrow_for_escape(folder, stop, pid):
                 if current != identity or value!=radius or mode not in (1,2) or not in_foreground(pid):
                     break
         finally:
-            _require(session._class(cylinder)=="CylinderComponent"
-                     and session._uint(cylinder+40)==identity[1]
-                     and session._uint(identity[1]+0x434)==cylinder,
-                     "Personaggio cambiato. Se il raggio è anomalo, ricarica la partita.")
+            _restore_target(session,identity)
             value = session._unpack("f", cylinder+0x214)[0]
             if value == radius:
                 session._float_change(cylinder+0x214,radius,original)
@@ -480,17 +521,20 @@ def ghost_for_escape(folder, stop, pid):
     with _session(folder, change=True) as session:
         _require(session.pid == pid and in_foreground(pid), "Torna alla finestra del gioco.")
         identity, radius, mode = session.collision()
-        pc,pawn,world,cylinder = identity
+        pawn = identity[1]
         _require(mode in (1,2) and 20 <= radius <= 70, "È necessario essere a piedi.")
         _require(session._read(pawn+0xBF,1)[0] & 0x58 == 0x58,
                  "Collisioni già modificate. Prova annullata.")
+        _require(session.collision()==(identity,radius,mode),_CHANGED)
         if stop.is_set() or not in_foreground(pid):
             return False
+        blocking = False
         try:
             _physics_flag(session,pawn,movement=True,before=mode,after=4)
             _require(session.collision() == (identity,radius,4))
             if stop.is_set() or not in_foreground(pid):
                 return False
+            blocking = True
             _physics_flag(session,pawn,movement=False,before=0x50,after=0)
             until = time.monotonic()+4
             while not stop.wait(0.04) and time.monotonic()<until:
@@ -498,13 +542,12 @@ def ghost_for_escape(folder, stop, pid):
                 if current!=identity or physics!=4 or not in_foreground(pid):
                     break
         finally:
-            _require(session._class(pawn)=="WillowPlayerPawn" and
-                     session._uint(pawn+0x434)==cylinder and session._uint(pawn+0xE0)==world,
-                     "Personaggio cambiato. Se il movimento è anomalo, ricarica la partita.")
-            if session._read(pawn+0xBF,1)[0] & 0x50 == 0:
+            _restore_target(session,identity)
+            if blocking and session._read(pawn+0xBF,1)[0] & 0x50 == 0:
                 _physics_flag(session,pawn,movement=False,before=0,after=0x50)
             _require(session._read(pawn+0xBF,1)[0] & 0x50 == 0x50,
                      "Collisioni non confermate. Ricarica la partita.")
+            _restore_target(session,identity)
             if session._read(pawn+0x9C,1)[0] == 4:
                 # Falling lets the engine find the floor again after leaving a ledge.
                 _physics_flag(session,pawn,movement=True,before=4,after=2)

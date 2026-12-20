@@ -52,8 +52,8 @@ class SingleQuest:
             self.quest, self.marker = quest,marker
             self.title, self.last = quest.title,""
             self.trip = self.candidate = self.navigation = None
-            self.phase = "aim" if steam.get("role") == "host" else "arrive"
-            self.allow_move = not close and self.phase == "arrive"
+            self.phase = "aim" if close else "arrive"
+            self.allow_move = not close
             self.steps = 0
             self.deadline = monotonic()+60
             self.note = ("Torna a BL2, avvicinati e mira all’offerta scelta." if self.phase=="aim" else

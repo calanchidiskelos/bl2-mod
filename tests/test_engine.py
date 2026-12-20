@@ -196,8 +196,12 @@ class EngineTests(unittest.TestCase):
             if not gate_first:
                 c.gate(self.steam,True)
             self.assertTrue(c.farm_active and c.gate_active)
-            with self.assertRaises(PatchError):
-                c.jump(self.steam,object())
+            point = object()
+            c.jump(self.steam,point)
+            self.travel.move.assert_called_with(self.steam,point)
+            with patch.dict(s.memory,{s.world+0x370:3}), self.assertRaises(PatchError):
+                c.jump(self.steam,None)
+            self.travel.move.assert_called_with(self.steam,point)
             c.stop()
         self.assertFalse(s.writes)
         self.backup.reset_mock()

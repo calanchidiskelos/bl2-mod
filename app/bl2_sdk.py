@@ -26,7 +26,7 @@ class Quest:
 @dataclass(frozen=True)
 class Menu:
     quests: tuple = ()
-    status: str = "Carica una partita in singolo a piedi."
+    status: str = "Carica una partita a piedi in singolo o da host."
     unknown: tuple = ()
     unknown_status: str = "Apri il diario di BL2 con le missioni ignote visibili."
 
@@ -173,7 +173,7 @@ def travel_to_offer(s,nav,identity,quest,marker,authorize):
         player = identity[1:4]
         tp._stationary(s,identity[2])
         dest = _arrive(s,identity,marker)
-        current,origin = tp._world(s)
+        current,origin = tp._world(s,shared=True)
         _ensure(current == identity and mission_use.clear(s,player))
         _ensure(resolve(s,identity,origin,quest) == marker and live.in_foreground(s.pid))
         _ensure(authorize(),"Spostamento annullato.")
@@ -184,7 +184,7 @@ def travel_to_offer(s,nav,identity,quest,marker,authorize):
 def return_from_offer(s,nav,identity,trip,authorize):
     with nav._lock:
         landing,saved = trip
-        current,origin = tp._world(s)
+        current,origin = tp._world(s,shared=True)
         _ensure(current == identity and saved is not None and nav._return == saved
                 and saved[0] == identity and dist(origin,landing) < 400
                 and mission_use.clear(s,identity[1:4]) and live.in_foreground(s.pid)

@@ -213,6 +213,12 @@ class OverlayTests(unittest.TestCase):
         self.api.SetForegroundWindow.assert_not_called()
         self.api.ShowWindow.assert_not_called()
 
+    def test_escape_releases_temporary_pin_while_returning_to_the_game(self):
+        self.tick()
+        self.dashboard.escaping = True
+        self.tick()
+        self.assertEqual(self.api.SetWindowPos.call_args.args[1],-2)
+
     def test_focus_change_releases_only_the_temporary_topmost_setting(self):
         self.tick()
         self.focus = self.foreign

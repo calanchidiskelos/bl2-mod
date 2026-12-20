@@ -18,6 +18,7 @@ from surface import Surface
 
 PANEL_TITLE = f"BL2 Mod {VERSION}   •   F8   •   Borderlands 2"
 _OLD_TITLE = "BL2 Mod 0.4.2   •   Borderlands 2"
+_PREVIOUS_PANEL = "BL2 Mod 0.5.0   •   F8   •   Borderlands 2"
 _LABELS = {
     "current": "Installazione verificata",
     "missing": "Da installare",
@@ -34,7 +35,7 @@ def running():
     from ctypes import wintypes as w
     find = ctypes.WinDLL("user32").FindWindowW
     find.argtypes,find.restype = (w.LPCWSTR,w.LPCWSTR),w.HWND
-    for title,kind in ((PANEL_TITLE,"current"),(_OLD_TITLE,"old")):
+    for title,kind in ((PANEL_TITLE,"current"),(_PREVIOUS_PANEL,"old"),(_OLD_TITLE,"old")):
         if find(None,title):
             return kind
     return ""
@@ -147,7 +148,7 @@ class Manager(Surface):
         if error:
             self.note = error
         elif self.panel == "old":
-            self.note = "Chiudi il vecchio pannello 0.4.2. Puoi lasciare il gioco aperto."
+            self.note = "Chiudi il vecchio pannello BL2 Mod. Puoi lasciare il gioco aperto."
         elif self.panel:
             self.note = ("Premi F8 nel gioco per mostrare o nascondere il pannello." if self.state=="current"
                          else "Chiudi il pannello F8 per aggiornare i file.")

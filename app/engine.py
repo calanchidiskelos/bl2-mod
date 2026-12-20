@@ -236,7 +236,7 @@ class Engine:
             self._stats = "Caricamento della mappa · Controlli in attesa."
             return True
         if self._zone and self._zone != zone:
-            # Only the existing single-player session can continue on a new
+            # Only the existing authorized session can continue on a new
             # map. Retire the old limits before scanning this map's groups.
             mod = self._mods["enemies"]
             if mod.active:
@@ -306,7 +306,9 @@ class Engine:
             if self.single_active:
                 raise PatchError("Interrompi prima la selezione in Missioni.")
             if self.gate_active:
-                raise PatchError("Teletrasporto disponibile solo in singolo.")
+                self._require_host(steam)
+            if steam.get("role","solo") not in ("solo","host"):
+                raise PatchError("Teletrasporto disponibile in singolo o da host.")
             if point is not None:
                 _backup()
             msg = self.travel.move(steam, point)
@@ -438,12 +440,9 @@ class EnginePanel:
                   "Torna al gioco con F8, chiudi il diario, fermati e mira al personaggio o alla bacheca. "
                   "Il pannello usa E, le frecce e Invio solo per l’offerta scelta. "
                   "Dopo l’accettazione chiudi il dialogo per tentare il rientro.\n\n"
-                  "Confermi la missione e l’eventuale spostamento in singolo?")
+                  "Confermi la missione e l’eventuale spostamento del tuo personaggio?")
         if self.steam.get("role")=="host":
-            prompt = (f"Accettare solo «{quest.title}» come host?\n\n"
-                      "Torna al gioco, avvicinati e mira all’offerta. La mod userà E, le frecce e Invio "
-                      "per la missione indicata, senza teletrasporto. BL2 gestisce i progressi del gruppo. "
-                      "Il pannello salva una copia dell’ultimo salvataggio locale prima di iniziare.")
+            prompt = ("Si sposterà solo l’host. La missione può cambiare i progressi del gruppo.\n\n"+prompt)
         self._action("Missione singola",prompt,self.engine.choose_one,quest)
 
     def request_missions(self):
@@ -471,8 +470,9 @@ class EnginePanel:
                       f"Equipaggiamento ×{choice.loot}  ·  Dal blu in su {flag(choice.randomize)}\n"
                       f"Rilascio standard al 100% {flag(choice.loot > 1)}\n"
                       f"Raccolta al contatto {flag(choice.collect)}\n\n"
-                      "Il pannello crea una copia dell’ultimo salvataggio su disco. Le tabelle del bottino "
-                      "possono essere condivise da più fonti. I risultati dipendono dalla mappa.\n\n"
+                        "A ×2 e ×3 ogni compagno aggiunge 1 al valore di base, fino a ×6. "
+                        "Le opzioni a ×1 restano invariate. Sono escluse le tabelle di missione riconosciute. "
+                        "Viene salvata una copia dell’ultimo salvataggio su disco.\n\n"
                       "I gruppi vengono ricontrollati al cambio di zona. Se ospiti la partita, "
                       "i nuovi nemici e il bottino condiviso possono cambiare per tutta la squadra. "
                       "La raccolta dei compagni è da verificare. Applicare ora?")
@@ -488,6 +488,9 @@ class EnginePanel:
     def request_travel(self, point):
         if self.page != 8 or not self.travel:
             return
+        role = getattr(self,"steam",{}).get("role","solo")
+        if role not in ("solo","host"):
+            return
         if point is None:
             if not self.travel.can_return:
                 return
@@ -499,4 +502,7 @@ class EnginePanel:
                       "Il terreno potrebbe essere ostruito e "
                       "saltare un passaggio può interrompere la missione. Il pannello salva una copia "
                       "dell’ultimo salvataggio su disco.\n\nSpostare il personaggio ora?")
+        if role == "host":
+            prompt = ("Si sposterà solo il tuo personaggio. I compagni resteranno dove sono. "
+                      "Potresti attivare eventi per tutto il gruppo.\n\n"+prompt)
         self._action("Teletrasporto sperimentale", prompt, self.engine.jump, point)

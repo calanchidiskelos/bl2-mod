@@ -140,6 +140,13 @@ def _host(s, *, allow_driver=False):
         pawn = _obj(s,s._uint(vehicle + 0x694),"WillowPlayerPawn")
     else:
         pawn = _obj(s,controlled,"WillowPlayerPawn")
+        # A local controller, its pawn and replication info must all agree.
+        # Never treat a teammate's pawn as the host's during possession changes.
+        _check(s._uint(pawn+0x1B0) == pc and s._uint(pawn+0x3EC) == host, _HOST)
+        for ref in players:
+            if ref != host:
+                other = s._uint(ref+0xA4)
+                _check(not other or (other != pc and s._uint(other+0x190) != pawn), _HOST)
     _check(s._uint(pawn + 0xE0) == world and not s._uint(pawn + 0xB8) & 0x10, _HOST)
     if allow_driver:
         _check(s._uint(pc+0x190) == controlled and (not driving or s._uint(controlled+0x694) == pawn)

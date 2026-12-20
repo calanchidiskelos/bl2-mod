@@ -520,7 +520,7 @@ class Dashboard(EnginePanel, TeleportPanel, MissionPanel, SessionPanel, GatePane
         self.tag(end-18,y+24,"Mod in uso" if self.engine.active else "In attesa",
                  "green" if self.engine.active else "grey",end=True)
         self.txt(x+18,y+46,"Premi F8 in BL2 in finestra. In cooperativa solo l’host può attivare le mod condivise. "
-                 "I comandi personali di movimento richiedono una partita in singolo.",
+                 "Teletrasporto e Sblocco riguardano il solo personaggio dell’host.",
                  14,DIM,anchor="nw",wrap=end-x-36)
         self.txt(x+18,y+102,f"Python {sys.version.split()[0]}   ·   Tk {tk.TkVersion}   ·   Build Steam 9218157",
                  13,QUIET,limit=end-x-36)
@@ -586,7 +586,7 @@ def main():
     active=manager.running()
     if active:
         root.withdraw()
-        messagebox.showinfo("BL2 Mod","Chiudi il vecchio pannello 0.4.2 per usare F8." if active=="old"
+        messagebox.showinfo("BL2 Mod","Chiudi il vecchio pannello per usare questa versione." if active=="old"
                             else "Pannello già aperto. Premi F8 in Borderlands 2.",parent=root)
         root.destroy()
         return

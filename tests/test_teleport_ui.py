@@ -31,6 +31,7 @@ class Point:
 @dataclass(frozen=True)
 class Destination(Point):
     category: str = "objective"
+    radius: int = 0
 
 
 @dataclass(frozen=True)
@@ -294,6 +295,25 @@ class TeleportTests(unittest.TestCase):
         self.a = Point("alpha", (-200., 5., 8.))
         self.b = Point("beta", (700., 300., 200.))
         self.panel.travel = Map((self.a, self.b))
+
+    def test_host_can_use_ring_and_guest_cannot_use_cached_buttons(self):
+        p = self.panel
+        p.steam = {"role":"host"}
+        zone = Destination("area",self.a.position,kind="Zona di ricerca",radius=2824)
+        p.travel = Map((zone,),can_return=True)
+        p.draw()
+        self.assertTrue(any(c.args[2:4]==(44,44) for c in p.oval.call_args_list))
+        jump,back = p.buttons["Teletrasporto"],p.buttons["Torna alla partenza"]
+        jump()
+        p.request_travel.assert_called_once_with(zone)
+        p.request_travel.reset_mock()
+        p.steam["role"] = "guest"
+        jump()
+        back()
+        p.request_travel.assert_not_called()
+        p.draw()
+        self.assertIsNone(p.buttons["Teletrasporto"])
+        self.assertIsNone(p.buttons["Torna alla partenza"])
 
     def test_scan_modes_on_open_manual_refresh_and_navigation(self):
         p = self.panel

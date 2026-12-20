@@ -6,7 +6,7 @@ Field names were checked against https://github.com/RobChiocchio/BL2-SDK/tree/ma
 and actual 9218157 metadata. Offsets in older headers differ from this build.
 """
 import ctypes as ct
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import re
 import threading
 from time import monotonic
@@ -272,49 +272,73 @@ def _baseline(f, group):
 class _Record:
     group: _Group
     original: tuple
-    multiplier: int
-    changed: int = 0
+    applied: list = field(init=False)
+    active_base: int = field(init=False)
 
-    @property
-    def scaled(self):
-        return tuple(v * self.multiplier for v in self.original)
+    def __post_init__(self):
+        # Track each field separately, including a half-completed resize. The
+        # original tuple stays immutable across all joins and departures.
+        self.applied = list(self.original)
+        self.active_base = self.original[3]
+
+    def _active(self, value):
+        # The engine can switch between calm and threatened on its own.
+        if value in self.applied[1:3]:
+            self.applied[3] = value
+            self.active_base = self.original[1 if value == self.applied[1] else 2]
 
     def verify(self, s):
         values = _limits(s, self.group.den)
-        _check(values[:3] == self.scaled[:3] and values[3] in self.scaled[1:3])
+        _check(values[:3] == tuple(self.applied[:3]) and values[3] in self.applied[1:3])
+        self._active(values[3])
 
-    def update(self, f, player=None):
-        """Only these four den quotas can change. Restore our own values only."""
+    def target(self, f, multiplier):
+        _check(2 <= multiplier <= 6)
+        spawned = f.s._uint(self.group.den + f.counter("NumTotalActors"))
+        living = f.s._uint(self.group.den + f.counter("NumActiveActors"))
+        _check(living <= spawned <= self.applied[0])
+        total, normal, threatened, _ = self.original
+        # Never lower the active mod's total below the number already spawned.
+        # Do not touch the live actors or either game-owned counter.
+        return [max(spawned,total*multiplier),normal*multiplier,
+                threatened*multiplier,self.active_base*multiplier]
+
+    def _write(self, f, i, after):
         s = f.s
-        _check(self.multiplier in (2, 3) and self.group.same(f))
-        undo = player is None
-        for i, offset in enumerate(_LIMITS):
-            target = self.group.den + offset
-            before, after = self.original[i], self.scaled[i]
-            if undo:
-                current = s._uint(target)
-                if i == 3 and current in self.scaled[1:3] and self.changed & 0b110:
-                    # The engine may have switched from calm to threatened.
-                    # This also handles a group whose calm limit started at 0.
-                    before, after = current // self.multiplier, current
-                elif not self.changed & (1 << i):
-                    continue
-                if current != after:
-                    continue
-                before, after = after, before
-            if before == after:
+        target = self.group.den + _LIMITS[i]
+        _check(self.group.same(f) and s._uint(target) == self.applied[i])
+        count = ct.c_size_t()
+        written = s._put(s.handle,target,after.to_bytes(4,"little"),4,ct.byref(count))
+        if count.value == 4:
+            self.applied[i] = after
+        _check(written and count.value == 4 and s._uint(target) == after)
+
+    def update(self, f, player, multiplier):
+        self.verify(f.s)
+        for i, after in enumerate(self.target(f,multiplier)):
+            if self.applied[i] == after:
                 continue
-            _check(self.group.same(f))
-            if not undo:
-                _check(live.authority(s) == player)
-            _check(s._uint(target) == before)
-            count = ct.c_size_t()
-            _check(s._put(s.handle, target, after.to_bytes(4, "little"), 4, ct.byref(count))
-                   and count.value == 4)
-            self.changed |= 1 << i
-            _check(s._uint(target) == after)
-        if not undo:
-            self.verify(s)
+            _check(live.authority(f.s) == player)
+            if i == 0:
+                after = self.target(f,multiplier)[0]
+            self._write(f,i,after)
+        self.verify(f.s)
+
+    def restore(self, f):
+        # During a partial transition an old active quota can still be valid
+        # even though its corresponding limit has already changed factor.
+        active = f.s._uint(self.group.den + _LIMITS[3])
+        if active != self.applied[3]:
+            self._active(active)
+        complete = True
+        for i, before in enumerate((*self.original[:3],self.active_base)):
+            try:
+                if (before != self.applied[i] and
+                        f.s._uint(self.group.den + _LIMITS[i]) == self.applied[i]):
+                    self._write(f,i,before)
+            except live._ERRORS:
+                complete = False
+        _check(complete,_INCOMPLETE)
 
 
 class DenScale:
@@ -357,7 +381,7 @@ class DenScale:
             except live._ERRORS as exc:
                 return str(exc) if isinstance(exc, PatchError) else _STALE
 
-    def _scan(self, s):
+    def _scan(self, s, multiplier):
         _check(_process(s) == self._owner and live.authority(s) == self._player)
         # A full discovery pass walks all loaded objects. Recheck the small
         # set of already scaled groups every poll, but space out discovery.
@@ -365,17 +389,19 @@ class DenScale:
         if not discover and not self._records:
             return []
         f = _Fields(s)
+        pending = []
         for record in self._records.values():
             _check(record.group == _group(f, record.group.den, self._player, self._randomize))
             record.verify(s)
-        pending = []
+            if record.applied != record.target(f,multiplier):
+                pending.append(record)
         if discover:
             for den in objects.instances(s, _DEN):
                 if den in self._records:
                     continue
                 try:
                     group = _group(f, den, self._player, self._randomize)
-                    pending.append(_Record(group, _baseline(f, group), self._scale))
+                    pending.append(_Record(group, _baseline(f, group)))
                 except PatchError:
                     continue  # Ignore the entire group if even one option is ambiguous.
             self._scan_at = monotonic() + _RESCAN
@@ -390,24 +416,34 @@ class DenScale:
                 _check(steam.get("pid") == self._owner[0] and steam.get("folder") == self._folder
                        and steam.get("build") == "9218157" and steam.get("status") == "running")
                 with live._session(self._folder) as s:
-                    pending = self._scan(s)
+                    multiplier = live.group_multiplier(self._scale,live.party_size(s,self._player))
+                    pending = self._scan(s,multiplier)
                 if pending:
                     with live._session(self._folder, change=True) as s:
                         _check(_process(s) == self._owner and live.authority(s) == self._player)
+                        # Discovery can outlast a join or departure. Replan
+                        # from the newest verified roster before the first edit.
+                        current = live.group_multiplier(self._scale,live.party_size(s,self._player))
+                        if current != multiplier:
+                            pending = [*self._records.values(),
+                                       *(r for r in pending if r.group.den not in self._records)]
+                            multiplier = current
                         f = _Fields(s)
                         for record in pending:
                             den = record.group.den
-                            _check(den not in self._records)
-                            _check(record.group == _group(f, den, self._player, self._randomize)
-                                   and _baseline(f, record.group) == record.original)
-                            self._records[den] = record
-                            record.update(f, self._player)
+                            _check(record.group == _group(f, den, self._player, self._randomize))
+                            if den not in self._records:
+                                _check(_baseline(f,record.group) == record.original)
+                                self._records[den] = record
+                            _check(self._records[den] is record)
+                            record.update(f,self._player,multiplier)
                         _check(live.authority(s) == self._player)
                 if not self._records:
-                    return "In attesa di gruppi comuni compatibili. Nessuna modifica."
+                    return f"×{multiplier} · In attesa di gruppi comuni compatibili. Nessuna modifica."
                 base = sum(r.original[0] for r in self._records.values())
-                return (f"×{self._scale} · Gruppi compatibili {len(self._records)}"
-                        f" · Limite totale {base} → {base*self._scale}")
+                total = sum(r.applied[0] for r in self._records.values())
+                return (f"×{multiplier} · Gruppi compatibili {len(self._records)}"
+                        f" · Limite totale {base} → {total}")
             except live._ERRORS as exc:
                 if self.stop() == _INCOMPLETE:
                     return _INCOMPLETE
@@ -429,7 +465,7 @@ class DenScale:
                         try:
                             # Leave any reused object slot or unloaded level alone.
                             if record.group.same(f):
-                                record.update(f)
+                                record.restore(f)
                         except live._ERRORS:
                             status = _INCOMPLETE
                     return status

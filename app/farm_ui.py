@@ -8,17 +8,17 @@ from engine import FarmSettings
 
 _CARDS = (
     ("enemies", "Nemici comuni", "crosshair", "variants", "Varianti casuali",
-     "Le varianti includono anche i Badass nei gruppi di banditi compatibili."),
+     "Da ×2 aggiungi 1 per compagno. Boss, unici e gruppi di missione riconosciuti esclusi."),
     ("loot", "Quantità di equipaggiamento", "chest", "randomize", "Bottino casuale dal blu in su",
-     "×2 e ×3 portano al 100% la probabilità di rilascio standard."),
+     "Da ×2 aggiungi 1 per compagno. Escluse le tabelle di missione riconosciute."),
 )
 _GUIDE = (
     ("crosshair", "Nemici comuni",
-     "×2 e ×3 aumentano i limiti dei gruppi compatibili. Con le varianti sono inclusi i Badass "
-     "nei gruppi di banditi. Restano esclusi boss, unici e incontri di missione riconosciuti."),
+     "A ×3 i limiti passano a ×4 in due, ×5 in tre e ×6 in quattro. Le varianti includono anche Badass. "
+     "Restano esclusi boss, unici e gruppi di missione riconosciuti."),
     ("chest", "Equipaggiamento",
-     "×2 e ×3 aumentano la quantità e portano il rilascio standard al 100%. "
-     "Alcuni nemici usano altre regole. Il livello dipende dal gioco."),
+     "A ×2 e ×3 aggiungi un’estrazione per compagno e porti il rilascio standard al 100%. "
+     "A ×1 la quantità resta invariata. Le tabelle delle missioni riconosciute sono escluse."),
     ("shuffle", "Bottino casuale dal blu in su",
      "Pesi indicativi nelle tabelle complete · 50% blu, 35% viola e 15% leggendari o superiori. "
      "Fonti e rarità disponibili variano nella partita."),
@@ -138,7 +138,7 @@ class FarmPanel:
         elif role == "guest":
             hint = "Ospite · Solo chi ospita può modificare il mondo condiviso."
         elif connected and role == "host":
-            hint = "Host · Nuovi gruppi e bottino condiviso per la squadra."
+            hint = "Host · Da ×2 si aggiunge 1 per compagno, fino a ×6."
         elif self.farm_error:
             hint = self.farm_error
         elif connected:

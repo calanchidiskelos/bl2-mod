@@ -117,7 +117,8 @@ class TeleportPanel:
                 and not self.confirming and not self.action_pending and not getattr(self,"closing",False))
 
     def _travel_idle(self):
-        return (not self.busy or self.travel_checking) and self._travel_selectable()
+        return (getattr(self,"steam",{}).get("role","solo") in ("solo","host")
+                and (not self.busy or self.travel_checking) and self._travel_selectable())
 
     def _travel_groups(self):
         groups = {name: [] for name in _TABS}
@@ -213,6 +214,9 @@ class TeleportPanel:
         self.box(px-17,py+17,34,18,"#15332f",6)
         self.txt(px,py+26,"TU",12,GREEN,"b","center")
         for n, (point, (u,v)) in enumerate(zip(points, markers), 1):
+            if getattr(point,"radius",0):
+                ring = GREEN if point.allowed else QUIET
+                self.oval(x+u-22,y+v-22,44,44,"",ring,1.5)
             _diamond(self,x+u,y+v,n,point.key == self.travel_key,point.allowed,16)
             if selectable:
                 self.hot(x+u-20,y+v-20,40,40,lambda key=point.key:self._travel_select(key))
@@ -229,7 +233,7 @@ class TeleportPanel:
             self.button(x+width-43,y+7,34,"›",following,"soft",h=28)
         if not points:
             self.txt(x+18,y+height/2-10,"Nessun punto rilevato",15,TEXT,"b",limit=width-36)
-            self.txt(x+18,y+height/2+10,"Entra in una mappa in singolo e premi Aggiorna.",
+            self.txt(x+18,y+height/2+10,"Entra in una mappa in singolo o da host e premi Aggiorna.",
                      14,DIM,anchor="nw",wrap=width-36)
             return
         step = min(72,(height-48)/len(points))
@@ -299,7 +303,7 @@ class TeleportPanel:
             hint = "Scegli un rombo o una destinazione." if points else "In attesa di una destinazione."
         color = TEXT if not selected else GOLD if selected.allowed else _BLOCKED
         self.txt(left,self.h-78,hint,15,color,"b",limit=width-216)
-        self.txt(left,self.h-42,"Potresti incastrarti o saltare una fase della missione. Usa il teletrasporto solo in singolo.",
+        self.txt(left,self.h-42,"In cooperativa si sposta solo l’host. Potresti incastrarti o attivare eventi per tutto il gruppo.",
                  13,DIM,wrap=width-216)
         submit = None
         if idle and selected and selected.allowed:

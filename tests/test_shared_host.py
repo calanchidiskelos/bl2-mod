@@ -142,7 +142,7 @@ class SharedHostTests(unittest.TestCase):
         with self.assertRaises(PatchError):
             live.authority(s)
 
-    def test_verified_roster_of_two_to_four_and_personal_features_stay_solo(self):
+    def test_verified_roster_of_two_to_four_and_strict_solo_methods(self):
         s = self.s
         for count in (2,3,4):
             if count > 2:
@@ -154,7 +154,7 @@ class SharedHostTests(unittest.TestCase):
             self.assertIsNone(live.authority_driver(s))
             self.assertEqual(live.party_size(s,self.player),count)
             self.assertEqual(party_gate._host(s),(s.world,s.gri,s.pc,s.pri))
-            for fn in (s.player,s.vehicle_driver,s.collision):
+            for fn in (s.player,s.vehicle_driver):
                 with self.assertRaises(PatchError):
                     fn()
         self.assertFalse(s.writes)
@@ -277,3 +277,88 @@ class SharedHostTests(unittest.TestCase):
             s.robot()
         s._definition.assert_not_called()
         s._float_change.assert_not_called()
+
+
+class HostEscapeTests(unittest.TestCase):
+    def setUp(self):
+        self.s = s = Session()
+        self.stop = Mock()
+        self.stop.is_set.return_value = False
+        self.stop.wait.return_value = True
+        self.enterContext(patch.object(live,"_session",side_effect=s.session))
+        self.enterContext(patch.object(live,"in_foreground",return_value=True))
+        self.cylinder = cylinder = s.add("CylinderComponent")
+        self.other = other = s.add("WillowPlayerPawn")
+        guest_pc = s.add("WillowPlayerController")
+        s.memory.update({s.world+0x420:s.add("Level"),s.pawn+0x434:cylinder,
+                         s.pawn+0x158:cylinder,cylinder+0x28:s.pawn,
+                         cylinder+0x210:89.,cylinder+0x214:42.,
+                         s.pawn+0x9C:1,s.pawn+0xBF:0x58,
+                         s.guest+0xA4:guest_pc,guest_pc+0x190:other,
+                         other+0x1B0:guest_pc,other+0x3EC:s.guest,other+0xE0:s.world})
+        s.flags = [s.pawn+0x9C,s.pawn+0xBF]
+        def resize(addr,old,new):
+            self.assertTrue(s.change)
+            self.assertEqual((addr,s.memory[addr]),(cylinder+0x214,old))
+            s.memory[addr] = new
+            s.writes.append((addr,new))
+        s._float_change = resize
+
+    def test_local_escape_restores_host_or_solo_hunter_without_guest_writes(self):
+        s = self.s
+        for mode,count in ((0,1),(2,2)):
+            with self.subTest(mode=mode),patch.dict(s.memory,{s.world+0x370:mode,s.gri+0x1C8:count}):
+                s.writes.clear()
+                self.assertTrue(live.inspect(dict(folder="fixture",pid=s.pid),None,False)[2])
+                self.assertTrue(live.narrow_for_escape("fixture",self.stop,s.pid))
+                self.assertTrue(live.ghost_for_escape("fixture",self.stop,s.pid))
+                self.assertEqual(s.writes,[(self.cylinder+0x214,2.),(self.cylinder+0x214,42.),
+                                           (s.pawn+0x9C,4),(s.pawn+0xBF,8),
+                                           (s.pawn+0xBF,0x58),(s.pawn+0x9C,2)])
+
+    def test_reject_guest_vehicle_other_pawn_and_map_change(self):
+        s = self.s
+        for request in (live.ghost_for_escape,live.narrow_for_escape):
+            for field,value in ((s.world+0x370,3),(s.pc+0x190,self.other),
+                                (s.world+0x418,1),(self.cylinder+0x28,self.other),
+                                (s.pawn+0x7AA,1),(s.pawn+0x3EC,s.guest)):
+                with self.subTest(field=field),patch.dict(s.memory,{field:value}),self.assertRaises(PatchError):
+                    request("fixture",self.stop,s.pid)
+            with patch.dict(s.memory),self.assertRaises(PatchError):
+                s.drive()
+                request("fixture",self.stop,s.pid)
+        self.assertFalse(s.writes)
+
+    def test_lost_authority_before_first_change_blocks_both_modes(self):
+        s = self.s
+        def change_session():
+            state = original()
+            s.memory[s.world+0x370] = 3
+            return state
+        original = s.collision
+        for request in (live.ghost_for_escape,live.narrow_for_escape):
+            with patch.dict(s.memory),patch.object(s,"collision",side_effect=change_session),self.assertRaises(PatchError):
+                request("fixture",self.stop,s.pid)
+        self.assertFalse(s.writes)
+
+    def test_lost_authority_after_flight_allows_only_restoring_our_own_change(self):
+        s = self.s
+        def change_session(*args):
+            result = original(*args)
+            s.memory[s.world+0x370] = 3
+            return result
+        original = s._put
+        with patch.object(s,"_put",side_effect=change_session),self.assertRaises(PatchError):
+            live.ghost_for_escape("fixture",self.stop,s.pid)
+        self.assertEqual(s.writes,[(s.pawn+0x9C,4),(s.pawn+0x9C,2)])
+
+    def test_restore_never_redirects_to_another_pawn_or_replaced_component(self):
+        s = self.s
+        for field,value in ((s.pc+0x190,self.other),(self.cylinder+0x28,self.other),
+                            (s.world+0x420,s.add("Level"))):
+            with patch.dict(s.memory):
+                self.stop.wait.side_effect = lambda _: s.memory.update({field:value}) or True
+                s.writes.clear()
+                with self.assertRaises(PatchError):
+                    live.narrow_for_escape("fixture",self.stop,s.pid)
+                self.assertEqual(s.writes,[(self.cylinder+0x214,2.)])

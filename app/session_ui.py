@@ -10,6 +10,15 @@ import bl2_offline
 from art import TILE, LINE, TEXT, DIM, GOLD, GREEN, icon
 
 
+_GUEST_NOTICE = "Solo l’host può avviare il cambio di mappa per la squadra."
+_STOP_MISSIONS = "Disattiva l’accettazione delle missioni prima di cambiare mappa."
+
+
+def _destination(ticket):
+    label = getattr(ticket, "label", None)
+    return label.strip() if isinstance(label, str) and label.isprintable() else ""
+
+
 class SessionPanel:
     def init_session(self):
         self.steam_event = None
@@ -17,6 +26,8 @@ class SessionPanel:
         self.offline_result = ""
         self.can_offline = False
         self.offline_pending = False
+        self.exit_pending = False
+        self.exit_result = ""
         self.escape_info = "Verifica in corso…"
         self.can_escape = False
         self.escaping = False
@@ -34,7 +45,18 @@ class SessionPanel:
 
     @staticmethod
     def read_network(steam):
-        """Read the Steam log and BL2 pause state without triggering a command."""
+        """Only inspect the action applicable to the current session."""
+        if steam.get("role") == "guest":
+            return None, _GUEST_NOTICE, False
+        if steam.get("role") == "host":
+            try:
+                import party_exit
+                status, ticket = party_exit.inspect(steam)
+                return ticket, status, bool(_destination(ticket))
+            except deathtrap.PatchError as exc:
+                return None, str(exc), False
+            except Exception:
+                return None, "Uscita non verificata. Mira all’uscita e premi F5.", False
         try:
             event = steam_events.recent()
         except (OSError, ValueError):
@@ -47,10 +69,20 @@ class SessionPanel:
             status, ready = "Sessione non verificata. Riprova con F5.", False
         return event, status, ready
 
-    def _offline_ready(self):
+    def _network_ready(self):
         return bool(self.page == 5 and self.can_offline and self.steam.get("pid")
                     and self.steam.get("folder") and not self.confirming
-                    and not self.escaping and not self.offline_pending)
+                    and not self.escaping and not self.offline_pending and not self.exit_pending
+                    and not self.closing and not getattr(self,"action_pending",False))
+
+    def _offline_ready(self):
+        return (self._network_ready() and self.steam.get("role","solo") == "solo"
+                and (self.steam_event is None or isinstance(self.steam_event,steam_events.Event)))
+
+    def _exit_ready(self, ticket):
+        return (self._network_ready() and self.steam.get("role") == "host"
+                and not self.busy and ticket is self.steam_event and bool(_destination(ticket))
+                and not self.engine.missions_active)
 
     def request_offline(self):
         if not self._offline_ready():
@@ -63,6 +95,37 @@ class SessionPanel:
                     "Attendi qualche secondo senza usare mouse, tastiera o controller.\n\n"
                     "Il pannello aprirà Modalità rete con N se necessario e selezionerà Offline. "
                     "Steam manterrà le sue impostazioni. Vuoi procedere?")
+        if self._confirm_network(title, question):
+            self._start_network(title, "Torna al gioco con Alt+Tab entro 20 secondi. Poi attendi senza toccare i comandi.",
+                                lambda: bl2_offline.go_offline(folder, pid, self.stop_escape))
+
+    def request_map_change(self, ticket):
+        if not self._exit_ready(ticket):
+            return
+        steam = self.steam.copy()
+        title = "Cambia mappa"
+        question = (f"Portare tutta la squadra a «{_destination(ticket)}»?\n\n"
+                    "Accordati prima con i compagni. Sul PC dell’host la mod ignora temporaneamente "
+                    "il segnale dei loro menu aperti. Il viaggio può interrompere le loro operazioni.\n\n"
+                    "Restano attivi i controlli su scambi, salvataggi, caricamenti, duelli e accesso ai DLC.\n\n"
+                    "Torna a BL2 con Alt+Tab entro 15 secondi e continua a mirare all’uscita. "
+                    "Il pannello proverà a premere E una sola volta. Confermi?")
+        if not self._confirm_network(title, question):
+            return
+        if not self._exit_ready(ticket) or steam != self.steam:
+            self.can_offline = False
+            self.draw()
+            self.poll()
+            return
+
+        def attempt():
+            import party_exit
+            return party_exit.attempt(steam, ticket, self.stop_escape)
+
+        self._start_network(title, "Torna a BL2 con Alt+Tab entro 15 secondi e mira all’uscita senza premere E.",
+                            attempt, party=True)
+
+    def _confirm_network(self, title, question):
         self.confirming = True
         self.keyboard = None
         self.revision += 1
@@ -74,22 +137,30 @@ class SessionPanel:
         if not confirmed:
             self.draw()
             self.poll()
-            return
-        self.escaping = self.offline_pending = True
+        return confirmed
+
+    def _start_network(self, title, info, operation, *, party=False):
+        self.escaping = True
+        self.exit_pending, self.offline_pending = party, not party
         self.can_offline = False
         self.stop_escape.clear()
-        self.offline_info = "Torna al gioco con Alt+Tab entro 20 secondi. Poi attendi senza toccare i comandi."
-        self.offline_result = ""
+        self.offline_info = info
+        if party:
+            self.exit_result = ""
+        else:
+            self.offline_result = ""
         self.notice = ""
         self.add(title + " · Operazione avviata.")
         self.draw()
 
         def run():
             try:
-                msg = bl2_offline.go_offline(folder, pid, self.stop_escape)
+                msg = operation()
                 self.escape_events.put(("end", msg))
             except Exception as exc:
-                msg = str(exc) if isinstance(exc, deathtrap.PatchError) else "Esito non verificato. Controlla Modalità rete in BL2."
+                fallback = ("Cambio mappa non confermato. Controlla il gioco." if party else
+                            "Esito non verificato. Controlla Modalità rete in BL2.")
+                msg = str(exc) if isinstance(exc, deathtrap.PatchError) else fallback
                 self.escape_events.put(("error", msg))
 
         threading.Thread(target=run, daemon=False).start()
@@ -98,6 +169,13 @@ class SessionPanel:
     def session_view(self):
         x, end = 232, self.w - 28
         width = end - x
+        if self.exit_pending or self.steam.get("role") == "host":
+            return self._party_exit_view(x, end)
+        if self.steam.get("role") == "guest":
+            self.title("Sessione", "Cooperativa", "Ospite")
+            self.box(x, 257, width, 70, TILE, 10, LINE)
+            self.txt(x+18, 292, _GUEST_NOTICE, 15, TEXT, "b", wrap=width-36)
+            return
         self.title("Sessione", "Il passaggio a Offline richiede il menu di pausa. Steam mantiene le sue impostazioni.",
                    "In singolo")
         refresh = self.refresh_now if not (self.escaping or self.confirming or self.busy) else None
@@ -106,7 +184,8 @@ class SessionPanel:
         ready = self._offline_ready()
         self.box(x, 257, width, 70, "#192b29" if ready else TILE, 10, LINE)
         self.oval(x+17, 288, 8, 8, GREEN if ready else GOLD)
-        self.txt(x+36, 292, self.offline_info, 14, TEXT, "b", wrap=width-221)
+        status = "Verifica in corso…" if _destination(self.steam_event) else self.offline_info
+        self.txt(x+36, 292, status, 14, TEXT, "b", wrap=width-221)
         if self.offline_pending:
             self.button(end-165, 273, 148, "Annulla", self.stop_escape.set, h=38)
         else:
@@ -121,7 +200,7 @@ class SessionPanel:
         note = "Se «Creazione sessione online» blocca il menu, il pannello non può interrompere l’attesa."
         result = "Ultimo tentativo · " + self.offline_result if self.offline_result else note
         self.txt(x, y+h+24, result, 13, GOLD if self.offline_result else DIM, wrap=width)
-        event = self.steam_event
+        event = self.steam_event if isinstance(self.steam_event, steam_events.Event) else None
         y += h+49
         self.box(x, y, width, 79, TILE, 10, LINE)
         icon(self, "logs", x+16, y+16, DIM, .9)
@@ -129,6 +208,50 @@ class SessionPanel:
                  15, TEXT, "b", limit=width-61)
         self.txt(x+47, y+52, event.detail if event else "Nessun evento di connessione leggibile.",
                  13, DIM, limit=width-61)
+
+    def _party_exit_view(self, x, end):
+        width = end-x
+        self.title("Sessione", "Mira a un’uscita per cambiare mappa con tutta la squadra.", "Host")
+        refresh = self.refresh_now if not (self.escaping or self.confirming or self.busy) else None
+        self.button(end-137, 185, 137, "Aggiorna", refresh, "soft", "refresh")
+        ticket = self.steam_event
+        ready = self._exit_ready(ticket)
+        label = _destination(ticket)
+        status = "Verifica in corso…" if isinstance(ticket,steam_events.Event) else self.offline_info
+        if self.engine.missions_active:
+            status = _STOP_MISSIONS
+        status = status.removeprefix(f"Verso {label} · ")
+        self.box(x, 257, width, 93, "#192b29" if ready else TILE, 10, LINE)
+        self.oval(x+17, 279, 8, 8, GREEN if ready else GOLD)
+        self.txt(x+36, 283, label or "Uscita della mappa", 17, TEXT, "b", limit=width-222)
+        self.txt(x+36, 320, status, 14, DIM, wrap=width-222)
+        if self.exit_pending:
+            self.button(end-165, 284, 148, "Annulla", self.stop_escape.set, h=38)
+        else:
+            callback = (lambda: self.request_map_change(ticket)) if ready else None
+            self.button(end-165, 284, 148, "Cambia mappa", callback, "primary", h=38)
+
+        gap = max(0, min(32, (self.h-650)//4))
+        y = 363+gap
+        self.box(x, y, width, 169+3*gap, TILE, 11, LINE)
+        self.txt(x+18, y+25, "Viaggio di squadra", 17, TEXT, "b")
+        self.tag(end-18, y+25, "Sperimentale", end=True)
+        steps = (
+            "Mira a un’uscita con il comando E visibile. Torna qui e premi Aggiorna.",
+            "Accordati con i compagni. Il viaggio può interrompere le operazioni nei loro menu.",
+            "Conferma e torna al gioco con Alt+Tab entro 15 secondi. Mantieni la mira mentre la mod preme E.",
+        )
+        for i, step in enumerate(steps):
+            mid = y+60+gap//2+i*(43+gap)
+            self.oval(x+18, mid-12, 24, 24, "#393022")
+            self.txt(x+30, mid, str(i+1), 13, GOLD, "b", "center")
+            self.txt(x+55, mid, step, 14, DIM, wrap=width-72)
+        y += 182+3*gap
+        self.box(x, y, width, 82, TILE, 10, LINE)
+        self.txt(x+18, y+21, "Ultimo tentativo" if self.exit_result else "Controlli del gioco", 14, TEXT, "b")
+        self.txt(x+18, y+53, self.exit_result or
+                 "Attendi la fine di scambi, salvataggi, caricamenti e duelli. Restano i requisiti dei DLC.",
+                 14, GOLD if self.exit_result else DIM, wrap=width-36)
 
     def menu_steps(self, x, end, y, gap):
         self.txt(x+18, y+25, "Come passare offline", 17, TEXT, "b")
@@ -186,7 +309,8 @@ class SessionPanel:
             self.draw()
 
     def request_escape(self, ghost):
-        if self.confirming or self.escaping or not self.can_escape:
+        if (self.confirming or self.escaping or not self.can_escape
+                or self.steam.get("role") not in ("solo","host")):
             return
         pid = self.steam.get("pid")
         folder = self.steam.get("folder")
@@ -200,7 +324,8 @@ class SessionPanel:
         self.confirming = True
         self.revision += 1
         try:
-            confirmed = messagebox.askokcancel(action,tip+"\n\nTorna al gioco entro 20 secondi. "
+            confirmed = messagebox.askokcancel(action,tip+"\n\nLo sblocco riguarda solo il tuo personaggio. "
+                "Torna al gioco con Alt+Tab entro 20 secondi. "
                 "La prova parte quando il gioco è in primo piano. Esci dall’ostacolo prima del ripristino. "
                 "Se il movimento resta anomalo, salva ed esci dalla partita.",parent=self.root,default="cancel")
         finally:
@@ -211,7 +336,7 @@ class SessionPanel:
         self.escaping = True
         self.can_escape = False
         self.stop_escape.clear()
-        self.escape_info = "Torna al gioco entro 20 secondi per iniziare."
+        self.escape_info = "Torna al gioco con Alt+Tab entro 20 secondi."
         self.add(action+" in attesa del gioco.")
         self.draw()
 
@@ -244,8 +369,13 @@ class SessionPanel:
         except queue.Empty:
             self.after(90,self._watch_escape)
             return
-        if self.offline_pending:
-            self.offline_result = msg
+        if self.offline_pending or self.exit_pending:
+            if self.exit_pending:
+                self.exit_result = msg
+                self.exit_pending = False
+                self.steam_event = None
+            else:
+                self.offline_result = msg
             self.offline_info = "Verifica in corso…"
             self.offline_pending = False
             self.keyboard = None
@@ -274,7 +404,7 @@ class SessionPanel:
 
     def escape_view(self,guide=False):
         x,end = 232,self.w-28
-        self.title("Sblocco","Solo in singolo. Dopo la conferma torna subito al gioco e muoviti verso uno spazio libero.","Sperimentale")
+        self.title("Sblocco","In singolo o da host, solo sul tuo personaggio. Muoviti verso uno spazio libero.","Sperimentale")
         self.button(end-132,186,132,"Controlli" if guide else "Guida",
                     lambda:self.nav(6 if guide else 7),"soft","back" if guide else "info")
         if guide:
@@ -282,14 +412,15 @@ class SessionPanel:
             lines=(
                 "1. Se puoi muovere la visuale, orientala prima di tornare al pannello. Cerca una direzione libera.",
                 "2. Prova prima Passaggio stretto. Se non basta usa Noclip breve, guardando verso l’alto per non scendere sotto la mappa.",
-                "3. Dopo la conferma torna al gioco entro 20 secondi. Il timer parte al ritorno. Allontanati dall’ostacolo prima dello scadere.",
+                "3. Dopo la conferma torna al gioco con Alt+Tab entro 20 secondi. Il timer parte al ritorno. Allontanati dall’ostacolo prima dello scadere.",
                 "4. Se cambi finestra o chiudi il pannello, la mod tenta subito il ripristino. Non terminare forzatamente il programma.",
                 "5. Se rimani bloccato o il movimento è anomalo, salva ed esci dal gioco e ricarica. I nemici possono ricomparire.")
             for i,line in enumerate(lines):
                 self.txt(x,313+i*63,line,14,DIM,"","nw",wrap=end-x-12)
             return
         self.box(x,257,end-x,47,TILE,10,LINE)
-        self.oval(x+16,277,8,8,"#61d5b1" if self.can_escape else GOLD)
+        ready = self.can_escape and self.steam.get("role") in ("solo","host") and not self.escaping
+        self.oval(x+16,277,8,8,"#61d5b1" if ready else GOLD)
         self.txt(x+36,280,self.escape_info or "Verifica in corso…",14,TEXT,"b",limit=end-x-230)
         if self.escaping:
             self.button(end-133,264,122,"Interrompi",self.stop_escape.set,"soft",h=32)
@@ -306,6 +437,6 @@ class SessionPanel:
             self.txt(x+76,y+29,name,18,TEXT,"b")
             self.tag(x+87+self.size(name,18,"b"),y+29,duration,"grey")
             self.txt(x+76,y+52,helptext,14,DIM,"","nw",wrap=end-x-247)
-            fn=(lambda i=i:self.request_escape(bool(i))) if self.can_escape and not self.escaping else None
+            fn=(lambda i=i:self.request_escape(bool(i))) if ready else None
             self.button(end-144,y+h/2-19,123,"Attiva",fn,"primary" if i==0 else "soft",h=38)
         self.txt(x,321+2*(h+12)+10,"Cambiando finestra interrompi la prova. Il pannello tenta il ripristino automatico.",13,DIM,limit=end-x)
