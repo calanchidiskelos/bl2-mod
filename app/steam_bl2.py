@@ -26,9 +26,11 @@ _FIELDS = frozenset({
 _PAIR = re.compile(r'^\s*"([^"]+)"\s*"([^"]*)"')
 
 
-def _process_id():
+def _process_id(strict=False):
     """Match the game itself, never the launcher. No process handle is opened."""
     if os.name != "nt":
+        if strict:
+            raise OSError("Controllo disponibile solo in Windows")
         return None
     from ctypes import wintypes as w
 
@@ -51,15 +53,21 @@ def _process_id():
     close.argtypes, close.restype = (w.HANDLE,), w.BOOL
     handle = snapshot(0x00000002, 0)  # TH32CS_SNAPPROCESS
     if handle in (None, ctypes.c_void_p(-1).value):
+        if strict:
+            raise ctypes.WinError(ctypes.get_last_error())
         return None
     try:
         entry = ProcessEntry()
         entry.dwSize = ctypes.sizeof(entry)
         ok = first(handle, ctypes.byref(entry))
+        if not ok and strict:
+            raise ctypes.WinError(ctypes.get_last_error())
         while ok:
             if entry.szExeFile.casefold() == _EXE.casefold():
                 return int(entry.th32ProcessID)
             ok = following(handle, ctypes.byref(entry))
+        if strict and ctypes.get_last_error() != 18:  # ERROR_NO_MORE_FILES
+            raise ctypes.WinError(ctypes.get_last_error())
     finally:
         close(handle)
     return None

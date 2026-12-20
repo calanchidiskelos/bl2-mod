@@ -23,7 +23,19 @@ def icon(c,kind,x,y,color,s=1):
         c.oval(x+a*s,y+b*s,w*s,h*s,"",color,1.65*s)
     def box(a,b,w,h):
         c.rect(x+a*s,y+b*s,w*s,h*s,"",color,1.65*s)
-    if kind=="library":
+    if kind=="robot":
+        line(1,6,6,3,16,3,21,6,20,16,14,20,8,20,2,16,1,6)
+        line(5,9,10,11,12,11,17,9)
+        line(8,15,14,15)
+        line(11,3,11,0)
+    elif kind=="shield":
+        line(11,1,20,4,19,12,16,17,11,21,6,17,3,12,2,4,11,1)
+        line(11,6,11,15)
+        line(7,10,15,10)
+    elif kind=="flight":
+        line(1,7,21,1,15,21,10,12,1,7)
+        line(10,12,21,1)
+    elif kind=="library":
         for i in (2,13):
             for j in (2,13):
                 box(i,j,7,7)

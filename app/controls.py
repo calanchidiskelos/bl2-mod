@@ -6,7 +6,7 @@ from pathlib import Path
 import re
 from zipfile import ZipFile, ZIP_DEFLATED
 
-VERSION = "0.1.1"
+VERSION = "0.2.0"
 
 
 @dataclass(frozen=True)
@@ -37,6 +37,7 @@ class Pack:
     version: str
     description: str
     profiles: tuple
+    kind: str = "party_gate"
 
     @property
     def available(self):
@@ -69,6 +70,21 @@ def load_pack(file):
     if file.stat().st_size > 512000:
         raise ValueError("File troppo grande")
     data = json.loads(file.read_text(encoding="utf-8-sig"))
+    if isinstance(data, dict) and data.get("kind") == "unstuck":
+        if (file.parent.name != "sblocco" or data.get("id") != "sblocco"
+                or data.get("name") != "Sblocco" or data.get("version") != "0.1.0"
+                or not isinstance(data.get("description"), str) or not data["description"].isprintable()
+                or set(data) != {"kind", "id", "name", "version", "description"}):
+            raise ValueError("Configurazione di Sblocco non valida")
+        return Pack("sblocco", "Sblocco", data["version"], data["description"], (), "unstuck")
+    if isinstance(data, dict) and data.get("kind") == "deathtrap":
+        if (file.parent.name != "deathtrap" or data.get("id") != "deathtrap"
+                or data.get("name") != "Deathtrap" or data.get("version") != "0.1.0"
+                or not isinstance(data.get("description"), str)
+                or not data["description"].isprintable()
+                or set(data) != {"kind", "id", "name", "version", "description"}):
+            raise ValueError("Configurazione di Deathtrap non valida")
+        return Pack("deathtrap", "Deathtrap", "0.1.0", data["description"], (), "deathtrap")
     slug = r"[a-z0-9][a-z0-9_-]{0,40}"
     if (data["kind"] != "party_gate" or data["id"] != file.parent.name
             or not re.fullmatch(slug, data["id"])):
@@ -109,7 +125,7 @@ def discover(folder):
             packs.append(load_pack(manifest))
         except (OSError,ValueError,TypeError,KeyError,AttributeError,RecursionError):
             invalid += 1
-    packs.sort(key=lambda p: p.key != "basta-uno")
+    packs.sort(key=lambda p: {"basta-uno":0, "deathtrap":1, "sblocco":2}.get(p.key, 3))
     return tuple(packs),invalid
 
 
@@ -129,7 +145,8 @@ def simulated(party, inside, enabled):
 
 def summary(steam, area, selected, events, pack=DEFAULT):
     return {
-        "programma": "BL2 Mod", "mod": pack.key, "versione": VERSION, "modalita": "simulazione",
+        "programma": "BL2 Mod", "mod": pack.key, "versione": VERSION,
+        "modalita": "simulazione" if pack.kind == "party_gate" else "controlli_locali",
         "generato": datetime.now().astimezone().isoformat(timespec="seconds"),
         "steam": {k: steam.get(k) for k in (
             "status", "progress", "target", "downloaded", "build", "target_build", "phase", "paused")},

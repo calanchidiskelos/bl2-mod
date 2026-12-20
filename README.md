@@ -1,6 +1,12 @@
 # BL2 Mod
 
-Pannello esterno per Borderlands 2 su Windows e Steam. La versione 0.1.1 rileva il gioco, cerca di identificare la mappa caricata e permette di simulare modifiche in locale. **Gli interruttori non hanno ancora effetto sulla partita.**
+Pannello esterno per Borderlands 2 su Windows e Steam. La versione 0.2.0 include tre mod. I controlli in partita sono sperimentali e riservati alla build Steam 9218157 riconosciuta e a sessioni con un solo giocatore. Nessun comando di modifica parte automaticamente.
+
+| Mod | Funzione |
+|---|---|
+| [Deathtrap](mods/deathtrap/README.md) | Regola salute, danni base e velocità di volo. Scegli fra la prossima evocazione in singolo e una modifica persistente a gioco chiuso. |
+| [Sblocco](mods/sblocco/README.md) | Riduce temporaneamente la larghezza del personaggio o tenta il volo senza blocco del mondo. Prova prima Passaggio stretto. |
+| [Basta Uno](mods/basta-uno/README.md) | Simula i controlli cooperativi ed esporta prove testuali. Non modifica la partita. |
 
 ![Pannello di BL2 Mod con due opzioni di Basta Uno selezionate in simulazione](docs/pannello.png)
 
@@ -8,7 +14,7 @@ Pannello esterno per Borderlands 2 su Windows e Steam. La versione 0.1.1 rileva 
 
 1. Estrai tutta la cartella del progetto, se hai ricevuto uno ZIP.
 2. Fai doppio clic su **Avvia BL2 Mod.cmd**. Puoi usarlo anche mentre Steam scarica il gioco.
-3. In **Libreria mod** apri [Basta Uno](mods/basta-uno/README.md). Dal pannello **Controlli** scegli una riga e prova la stessa situazione con l’interruttore spento e acceso.
+3. In **Libreria mod** scegli una mod e premi **Apri**. Le azioni in partita richiedono una conferma. La finestra del gioco e il pannello restano separati.
 
 Serve Python con Tkinter. Le prove sono state eseguite su Windows con Python 3.12 e 3.14. Il programma usa la libreria standard, senza installare pacchetti o scaricare componenti. Non richiede Wand, PythonSDK, OpenBLCMM né privilegi di amministratore.
 
@@ -17,7 +23,7 @@ Se Python si trova in una cartella diversa da quelle individuate dall’avviator
 ## Cosa funziona
 
 - **Libreria mod** trova le configurazioni locali in `mods/*/mod.json`. Le selezioni di ogni mod restano separate per la durata della sessione.
-- **Controlli** consente di selezionare le prove e di generare uno ZIP con file di testo sperimentali e valori di ripristino. Nessun comando viene eseguito automaticamente.
+- **Controlli** mostra le opzioni della mod aperta. Per Deathtrap e Sblocco leggi prima la guida nella stessa finestra. Per Basta Uno puoi generare uno ZIP con prove testuali.
 - **In zona** filtra gli incontri della mappa rilevata, inclusi quelli ancora da verificare. Puoi provare il filtro anche in singolo. Per esempio, a Southern Shelf compare la scheda di Capitan Flynt.
 - **Prova gruppo** confronta il comportamento previsto quando devono essere presenti tutti i giocatori e quando ne basta uno.
 - **Registro** mostra le osservazioni locali e permette di salvare una diagnosi JSON. Puoi importare un log del gioco anche senza avviare una partita.
@@ -27,7 +33,9 @@ Con il pannello attivo, usa Tab e Invio per i controlli, la rotellina o i tasti 
 
 ## Dati e limiti
 
-BL2 Mod legge il manifest Steam dell’app 49520 ogni sette secondi. Il valore registrato da Steam può restare indietro rispetto al client. Il pannello rileva il processo Borderlands2.exe, senza leggere o scrivere la memoria del gioco.
+BL2 Mod legge il manifest Steam dell’app 49520 ogni sette secondi. Il valore registrato da Steam può restare indietro rispetto al client. Con Deathtrap o Sblocco aperti, la modalità in partita consulta le proprietà di gioco pertinenti di Borderlands2.exe. I comandi di modifica usano solo i parametri previsti, dopo conferma. Non sono richiesti servizi, driver o DLL aggiuntive.
+
+La modalità **A gioco chiuso** di Deathtrap aggiorna un solo pacchetto della Mechromante dopo averne salvato una copia locale. Ripristina la configurazione originale prima di passare a una sessione con altri giocatori. Gli effetti in gioco delle nuove regolazioni sono ancora da verificare.
 
 Mentre il gioco è aperto il pannello chiede a Windows quali file di mappa `*_P.upk` sono in uso da Borderlands2.exe. Legge soltanto i metadati, senza aprire il contenuto dei pacchetti. Se la risposta è univoca, mostra la mappa. Il rilevamento non indica la posizione esatta del personaggio, la presenza dei compagni o lo stato del boss.
 
@@ -39,7 +47,7 @@ Le preferenze della finestra e l’eventuale cartella manuale sono in `preferenz
 
 ## Sviluppo
 
-Il codice comune è in `app/`. Ogni mod ha una cartella in `mods/` e un proprio manifesto JSON. La versione attuale supporta il tipo `party_gate`. I manifesti sono dati e non possono caricare script. Una futura meccanica diversa richiederà un gestore dedicato.
+Il codice comune è in `app/`. Ogni mod ha una cartella in `mods/` e un proprio manifesto JSON. Sono disponibili `party_gate`, `deathtrap` e `unstuck`. I manifesti sono dati e non possono caricare script.
 
 Per verificare l’avvio senza aprire la finestra ed eseguire i test locali usa questi comandi da PowerShell nella cartella del progetto.
 

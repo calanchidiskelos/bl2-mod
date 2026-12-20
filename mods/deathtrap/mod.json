@@ -1,0 +1,7 @@
+{
+    "id": "deathtrap",
+    "name": "Deathtrap",
+    "kind": "deathtrap",
+    "version": "0.1.0",
+    "description": "Regola salute, danni base e velocità di volo del robot di Gaige."
+}

@@ -12,6 +12,10 @@ from tkinter import filedialog, messagebox
 
 import map_bl2
 import steam_bl2
+import deathtrap
+import solo_bl2
+from robot_ui import RobotPanel
+from session_ui import SessionPanel
 from art import BG, NAV, TILE, LINE, TEXT, DIM, QUIET, GOLD, GREEN, icon, mark, panorama
 from controls import VERSION, PACKS, INVALID, simulated, export, summary
 from surface import Surface
@@ -37,15 +41,17 @@ def num(n):
     return f"{n:.1f}".replace(".",",")
 
 
-class Dashboard(Surface):
+class Dashboard(SessionPanel, RobotPanel, Surface):
     def __init__(self,root,scale=1,autostart=True):
         super().__init__(root,scale)
-        self.page=0
+        self.page=4 if len(PACKS)>1 else 0
         self.entries=[]
         self.choices={p.key:set() for p in PACKS}
         self.selected=self.choices[PACKS[0].key]
         self.pack=PACKS[0]
-        self.current=self.pack.profiles[0]
+        self.current=next(iter(self.pack.profiles),None)
+        self.init_robot()
+        self.init_session()
         self.party,self.inside=3,1
         self.filter=0
         self.offset=0
@@ -64,7 +70,7 @@ class Dashboard(Surface):
         self.cycle=None
         self.revision=0
         self.read_config()
-        self.add("Sessione locale avviata. Nessun comando inviato al gioco.")
+        self.add("Sessione locale avviata. Nessun file modificato.")
         if autostart:
             self.after(30,self.poll)
 
@@ -106,32 +112,39 @@ class Dashboard(Surface):
         self.tell("Aggiornamento dei dati locali in corso")
 
     def poll(self):
-        if self.busy:return
+        if self.busy or self.confirming or self.escaping:return
         if self.cycle:
             self.after_cancel(self.cycle)
             self.cycle=None
         self.busy=True
         folder,log,revision=self.folder,self.manual_log,self.revision
+        want_robot=self.pack.kind=="deathtrap" and self.page in (0,1,2)
+        need_session=want_robot or self.pack.kind=="unstuck"
         def read():
             try:
                 s=steam_bl2.probe(folder)
                 a=map_bl2.detect(s.get("pid"),log,s.get("folder"))
-                self.inbox.put((revision,s,a))
+                state=deathtrap.inspect_game(s) if self.robot_available else None
+                live=solo_bl2.inspect(s,state,want_robot) if need_session else (None,"",False)
+                self.inbox.put((revision,s,a,state,live))
             except Exception:
-                self.inbox.put((revision,None,None))
+                self.inbox.put((revision,None,None,None,(None,"Collegamento non disponibile.",False)))
         threading.Thread(target=read,daemon=True).start()
         self.after(80,self.receive)
 
     def receive(self):
         try:
-            rev,s,a=self.inbox.get_nowait()
+            rev,s,a,state,live=self.inbox.get_nowait()
         except queue.Empty:
             self.after(80,self.receive)
             return
         self.busy=False
         if rev!=self.revision:
-            self.poll()
+            if not self.confirming:self.poll()
             return
+        self.update_robot(state)
+        self.update_live(live[0])
+        self.escape_info,self.can_escape=live[1:]
         if s is None:
             if not self.entries or self.entries[0][1]!="Lettura locale non riuscita.":
                 self.add("Lettura locale non riuscita.")
@@ -150,6 +163,10 @@ class Dashboard(Surface):
         self.revision+=1
         self.steam,self.area={},{}
         self.last_check=""
+        self.update_robot(None)
+        self.update_live(None)
+        self.can_escape=False
+        self.escape_info="Verifica in corso…"
         self.poll()
         self.draw()
 
@@ -167,6 +184,7 @@ class Dashboard(Surface):
             self.select_filter(0)
 
     def scroll(self,d):
+        if self.page==0 and self.pack.kind != "party_gate":return
         if self.page not in (0,2,4):return
         n=max(0,min(self.count-self.visible,self.offset+d))
         if n!=self.offset:
@@ -263,6 +281,9 @@ class Dashboard(Surface):
         try:
             if report:
                 data=summary(self.steam,self.area,self.selected,self.entries,self.pack)
+                if self.pack.kind == "deathtrap":
+                    data["deathtrap"]=self.robot_report()
+                    data["modalita"]=self.robot_mode
                 Path(path).write_text(json.dumps(data,ensure_ascii=False,indent=2),encoding="utf-8")
                 msg="Diagnosi salvata sul PC."
             else:
@@ -300,7 +321,8 @@ class Dashboard(Surface):
                 self.box(12,y,LEFT-24,43,"#362f24",9)
                 self.box(12,y+10,3,23,GOLD,1)
             icon(self,k,27,y+12,GOLD if active else DIM,.85)
-            self.txt(60,y+21,TITLES[i],15,GOLD if active else DIM,"b")
+            label="Guida alla mod" if i==1 and self.pack.kind!="party_gate" else TITLES[i]
+            self.txt(60,y+21,label,15,GOLD if active else DIM,"b")
             self.hot(12,y,LEFT-24,43,lambda i=i:self.nav(i))
         y=self.h-231
         self.line(((22,y),(LEFT-22,y)),LINE)
@@ -361,6 +383,10 @@ class Dashboard(Surface):
         return range(self.offset,min(n,self.offset+self.visible))
 
     def control_view(self):
+        if self.pack.kind=="unstuck":
+            return self.escape_view()
+        if self.pack.kind=="deathtrap":
+            return self.robot_view()
         x=START
         end=self.w-28
         self.title(self.pack.name,self.pack.description+" Il gioco resta invariato.","Simulazione")
@@ -426,6 +452,10 @@ class Dashboard(Surface):
                 self.hot(pos,self.h-35,31,26,lambda step=step:self.scroll(step*self.visible))
 
     def sim_view(self):
+        if self.pack.kind=="unstuck":
+            return self.escape_view(guide=True)
+        if self.pack.kind=="deathtrap":
+            return self.robot_info()
         p=self.current
         x=START
         end=self.w-28
@@ -476,26 +506,37 @@ class Dashboard(Surface):
         self.button(end-149,y+8,149,"Esporta ZIP",self.save if self.selected else None,"primary","save")
 
     def choose_pack(self,pack):
+        if self.escaping:return
         self.pack=pack
         self.selected=self.choices[pack.key]
-        self.current=pack.profiles[0]
+        self.current=next(iter(pack.profiles),None)
         self.filter=0
         self.add("Aperta la mod "+pack.name+".")
         self.nav(0)
+        self.revision+=1
+        self.can_escape=False
+        self.escape_info="Verifica in corso…"
+        self.update_live(None)
+        self.poll()
+        self.draw()
 
     def library_view(self):
         x,end=START,self.w-28
         self.title("Libreria mod","Le mod locali condividono il pannello. Ogni mod mantiene le proprie impostazioni di prova.")
         y=TOP+94
-        for i in self.pager(y,119,len(PACKS),55):
+        for i in self.pager(y,119,len(PACKS),22 if not INVALID else 55):
             p=PACKS[i]
             row=y+119*(i-self.offset)
             self.box(x,row,end-x,108,TILE,11,LINE)
             self.box(x+18,row+20,50,50,"#393022",11)
-            icon(self,"party",x+30,row+32,GOLD,1.15)
+            robot=p.kind=="deathtrap"
+            icon(self,"robot" if robot else "flight" if p.kind=="unstuck" else "party",x+30,row+32,GOLD,1.15)
             self.txt(x+85,row+24,p.name,19,TEXT,"b",limit=end-x-234)
             self.txt(x+85,row+51,p.description,14,DIM,limit=end-x-230)
-            self.txt(x+85,row+81,f"v{p.version}   /   {len(p.available)} prove   /   {len(p.review)} da verificare",13,QUIET)
+            text=(f"v{p.version}   /   3 parametri   /   In partita o a gioco chiuso" if robot else
+                  f"v{p.version}   /   2 modalità   /   In partita" if p.kind=="unstuck" else
+                  f"v{p.version}   /   {len(p.available)} prove   /   {len(p.review)} da verificare")
+            self.txt(x+85,row+81,text,13,QUIET)
             self.button(end-110,row+35,92,"Apri",lambda p=p:self.choose_pack(p),"primary")
         if INVALID:
             self.txt(x,self.h-32,f"Mod ignorate per formato non valido o non supportato   {INVALID}",13,GOLD)
@@ -541,8 +582,8 @@ class Dashboard(Surface):
         self.txt(x+18,y+48,"Mantieni il pannello visibile sopra le altre finestre.",13,DIM)
         self.switch(end-65,y+36,self.pin,self.switch_pin)
         y+=96
-        self.txt(x,y,"Modalità di prova",16,TEXT,"b")
-        self.txt(x,y+23,"Gli interruttori modificano solo la simulazione. Il file ZIP contiene comandi di testo sperimentali e i valori di ripristino. La loro esecuzione sul gioco Steam è ancora da verificare.",14,DIM,"","nw",wrap=end-x-15)
+        self.txt(x,y,"Come si applicano le mod",16,TEXT,"b")
+        self.txt(x,y+23,"Basta Uno è una simulazione. Deathtrap e Sblocco offrono comandi in singolo. Solo Deathtrap può anche modificare il file di Gaige a gioco chiuso, con conferma e backup.",14,DIM,"","nw",wrap=end-x-15)
         self.txt(x,y+105,"Usa Tab e Invio per muoverti, Esc per tornare indietro e F5 per aggiornare.",13,QUIET,limit=end-x)
 
 
@@ -577,11 +618,13 @@ def main():
             raise SystemExit("Nessuna mod valida nella cartella mods.")
         system = steam_bl2.probe()
         area = map_bl2.detect(system.get("pid"),folder=system.get("folder"))
+        dt=deathtrap.inspect_game(system)
         print(json.dumps({"programma":"BL2 Mod", "versione":VERSION,
                           "python":sys.version.split()[0], "tk":tk.TkVersion,
                           "mod":[p.key for p in PACKS], "manifest_non_validi":INVALID,
                           "steam":system["status"], "fonte_mappa":area["source"],
-                          "mappa":area["map"], "in_zona":[p.key for p in PACKS[0].nearby(area)]}))
+                          "mappa":area["map"], "in_zona":[p.key for p in PACKS[0].nearby(area)],
+                          "deathtrap":dt.detail}))
         raise SystemExit(1 if INVALID else 0)
     root,scale=make_window()
     if not PACKS:

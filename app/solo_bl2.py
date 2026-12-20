@@ -1,0 +1,391 @@
+"""BL2 Steam 9218157, single player only. No injected code or remote commands.
+
+The UI supplies validated gameplay settings and checks the detected game PID.
+Only open a writable handle for an explicit button press, inside the verified
+game session. No file writes, saved addresses or administrator privileges.
+"""
+from contextlib import contextmanager
+import ctypes as ct
+from ctypes import wintypes as w
+from hashlib import sha256
+from pathlib import Path
+import math
+import os
+import struct
+import threading
+import time
+
+from deathtrap import Tuning, State, DEFAULT, PatchError
+import steam_bl2
+
+_GAME_HASH = "1231b384aea791bc51286664627d03e27d6a77ffd4ec3bb5001186c136504c17"
+_CLASS = "GD_Tulip_DeathTrap.Character.CharClass_DeathTrap"
+_ENGINE = "Transient.WillowGameEngine"
+_GAIGE = "GD_Tulip_Mechromancer.Character.CharClass_Mechromancer"
+_DT_AI = "GD_Tulip_DeathTrap.AI.WillowAIDef_DeathTrap"
+_PREFIX = "GD_Balance_HealthAndDamage.AIParameters.Attribute_"
+_lock = threading.RLock()
+_indices = {}
+_READ = 0x410  # query + read
+_CHANGE = 0x28  # operation + write, combined with _READ only after confirmation
+_PTR = ct.c_void_p
+_ERRORS = (OSError, PatchError, ValueError, OverflowError, struct.error, AttributeError)
+
+
+def _require(test, why="Dati di gioco non riconosciuti. Riprova dopo il caricamento."):
+    if not test:
+        raise PatchError(why)
+
+
+def _api(fn, parameters, result):
+    fn.argtypes, fn.restype = parameters, result
+    return fn
+
+
+def _check_path(exe, expected):
+    _require(exe == expected and exe.name.lower() == "borderlands2.exe"
+             and exe.parent.name.lower() == "win32" and exe.parent.parent.name.lower() == "binaries",
+             "Percorso del gioco non riconosciuto.")
+    _require(exe.stat().st_size == 27452248 and sha256(exe.read_bytes()).hexdigest() == _GAME_HASH,
+             "Questa versione di Borderlands 2 non è supportata.")
+
+
+@contextmanager
+def _session(folder, change=False):
+    with _lock:
+        _require(os.name == "nt", "Serve Windows.")
+        info = steam_bl2.probe(folder)
+        pid = info["pid"]
+        _require(pid and info["exe"], "Avvia Borderlands 2 e carica una partita in singolo.")
+        _require(info["build"] == "9218157", "Build Steam non supportata.")
+        kernel = ct.WinDLL("kernel32", use_last_error=True)
+        op = _api(kernel.OpenProcess, [w.DWORD,w.BOOL,w.DWORD], w.HANDLE)
+        close = _api(kernel.CloseHandle, [w.HANDLE], w.BOOL)
+        handle = op(_READ | (_CHANGE if change else 0), False, pid)
+        _require(handle, "Windows non ha consentito il collegamento al gioco.")
+        try:
+            image = _api(kernel.QueryFullProcessImageNameW,
+                         [w.HANDLE,w.DWORD,w.LPWSTR,ct.POINTER(w.DWORD)], w.BOOL)
+            buf = ct.create_unicode_buffer(32768)
+            size = w.DWORD(len(buf))
+            _require(image(handle,0,buf,ct.byref(size)))
+            _check_path(Path(buf.value), Path(info["exe"]))
+            modules = _api(ct.WinDLL("psapi").EnumProcessModulesEx,
+                           [w.HANDLE,_PTR,w.DWORD,ct.POINTER(w.DWORD),w.DWORD],w.BOOL)
+            base = _PTR()
+            _require(modules(handle,ct.byref(base),ct.sizeof(base),ct.byref(size),1))
+            _require(base.value and 0x10000 <= base.value < 0x100000000)
+            session = _Session(kernel,handle,pid,base.value,change)
+            yield session
+        finally:
+            close(handle)
+
+
+class _Session:
+    def __init__(self,kernel,handle,pid,base,change):
+        self.handle,self.pid,self.base = handle,pid,base
+        signature = [w.HANDLE,_PTR,_PTR,ct.c_size_t,ct.POINTER(ct.c_size_t)]
+        self._get = _api(kernel.ReadProcessMemory,signature,w.BOOL)
+        self._put = _api(kernel.WriteProcessMemory,signature,w.BOOL) if change else None
+        # FName and UObject table locations for the single verified 32-bit build.
+        self.names, self.name_count, cap = self._unpack("III",base+0x16407F4)
+        _require(1000 < self.name_count <= cap <= 1200000)
+        self.objects, self.count, cap = self._unpack("III",base+0x1682BD0)
+        _require(6000 < self.count <= cap <= 1200000)
+        _require(self._name(self._object(0)) == "Core" and
+                 self._name(self._object(2)) == "Object")
+        self.engine = self._definition(4542,"WillowGameEngine",_ENGINE)
+
+    def _read(self,address,size):
+        _require(0x10000 <= address < 2**32-size and 0 < size <= 4800000)
+        b = ct.create_string_buffer(size)
+        n = ct.c_size_t()
+        if not self._get(self.handle,address,b,size,ct.byref(n)) or n.value != size:
+            raise PatchError("Oggetto non disponibile. Riprova in partita.")
+        return b.raw
+
+    def _unpack(self,form,addr):
+        return struct.unpack("<"+form,self._read(addr,struct.calcsize("<"+form)))
+
+    def _uint(self,addr):
+        return self._unpack("I",addr)[0]
+
+    def _object(self,index):
+        _require(0 <= index < self.count)
+        return self._uint(self.objects + 4*index)
+
+    def _name(self,obj):
+        _require(obj)
+        index = self._uint(obj + 0x2C)
+        _require(index < self.name_count)
+        ptr = self._uint(self.names + 4*index)
+        data = self._read(ptr + 16, 96)
+        if data[1] == 0:
+            return data.decode("utf-16le",errors="replace").partition("\0")[0]
+        return data.partition(b"\0")[0].decode("ascii",errors="replace")
+
+    def _class(self,obj):
+        return self._name(self._uint(obj + 0x34)) if obj else ""
+
+    def _path(self,obj):
+        segments = []
+        while obj and len(segments) < 6:
+            segments.append(self._name(obj))
+            obj = self._uint(obj + 0x28)
+        _require(not obj)
+        return ".".join(reversed(segments))
+
+    def _definition(self,idx,cls,path):
+        cls_obj = self._object(idx)
+        _require(self._class(cls_obj) == "Class" and self._name(cls_obj) == cls)
+        key = self.pid, self.base, path
+
+        def match(obj, index):
+            return (obj >= 0x10000 and self._uint(obj + 0x34) == cls_obj
+                    and self._uint(obj + 0x20) == index and self._path(obj) == path)
+        cached = _indices.get(key)
+        if cached is not None and cached < self.count:
+            try:
+                obj = self._object(cached)
+                if match(obj,cached):
+                    return obj
+            except PatchError:
+                pass
+        entries = self._unpack(f"{self.count}I",self.objects)
+        for index in range(self.count-1,0,-1):
+            obj = entries[index]
+            try:
+                if match(obj,index) and self._object(index) == obj:
+                    _indices[key] = index
+                    return obj
+            except PatchError:
+                continue
+        raise PatchError("Entra in partita e seleziona Gaige." if cls == "AIClassDefinition"
+                         else "Attendi il caricamento della partita.")
+
+    def player(self):
+        local, count, _ = self._unpack("III",self.engine+0x48C)
+        _require(count == 1, "È richiesto un solo giocatore locale.")
+        player = self._uint(local)
+        _require(self._class(player) == "LocalPlayer")
+        pc = self._uint(player + 0x40)
+        _require(self._class(pc) == "WillowPlayerController", "Entra in partita.")
+        world = self._uint(pc+0xE0)
+        _require(self._class(world) == "WorldInfo")
+        gri = self._uint(world+0x36C)
+        _require(self._class(gri) == "WillowGameReplicationInfo")
+        mode = self._read(world+0x370,1)[0]
+        n = self._uint(gri+0x1C8)
+        _require(mode in (0,2) and n==1, "Disponibile solo in singolo, senza altri giocatori.")
+        pawn = self._uint(pc+0x190)
+        _require(self._class(pawn) == "WillowPlayerPawn" and self._uint(pawn+0xE0) == world,
+                 "Attendi che il personaggio sia a piedi in partita.")
+        return pc,pawn,world
+
+    def robot(self):
+        pc,pawn,world = self.player()
+        _require(self._path(self._uint(pc+0x35C)) == _GAIGE, "Per usare Deathtrap entra in partita con Gaige.")
+        dt = self._definition(5156,"AIClassDefinition",_CLASS)
+        _require(self._path(self._uint(dt+0x294)) == _DT_AI)
+        _require(self._unpack("f",dt+0x2B8)[0] == 360 and self._unpack("f",dt+0x2E0)[0] == 4000)
+        values,count,capacity = self._unpack("III",dt+0x160)
+        _require(count == 2 and 2 <= capacity <= 8)
+        for offset,tail in ((0,"HealthMultiplier"),(20,"EnemyNonWeaponDamageMultiplier")):
+            attr,_,ref,init,scale = self._unpack("IfIIf",values+offset)
+            _require(self._class(attr) == "AttributeDefinition" and self._path(attr) == _PREFIX+tail)
+            _require(not ref and not init and scale == 1.0, "Un’altra mod ha modificato gli attributi.")
+        locations = (values+4,values+24,dt+0x40)
+        raw = tuple(self._unpack("f",p)[0] for p in locations)
+        _require(all(math.isfinite(x) for x in raw))
+        tuning = Tuning(round(raw[0]/10),round(raw[1]/4.5),round(raw[2]/120))
+        _require(tuning.values() == raw, "Valori inattesi. Nessuna modifica applicata.")
+        token = sha256(struct.pack("<7I3f",self.pid,self.base,pc,pawn,world,dt,values,*raw)).hexdigest()
+        note = "Gaige collegata. Valori per la prossima evocazione."
+        try:
+            ability = self._uint(pawn+0xCB8)
+            if (ability and self._class(ability) == "DeathtrapActionSkill"
+                    and self._uint(ability+0x1B0) == pawn):
+                pet = self._uint(ability + 0x234)
+                if (pet and self._class(pet) == "WillowAIPawn" and self._uint(pet+0x10C8) == dt
+                        and self._uint(pet+0x1108) == pc):
+                    speed = self._unpack("f",pet+0x2C0)[0]
+                    if 0 < speed < 100000:
+                        note = f"Volo sul robot attivo {speed:.0f}. Modifiche dalla prossima evocazione."
+        except PatchError:
+            pass
+        return State(tuning,note,token), locations
+
+    def collision(self):
+        pc,pawn,world = self.player()
+        cylinder = self._uint(pawn+0x434)
+        _require(cylinder == self._uint(pawn+0x158) and self._class(cylinder) == "CylinderComponent")
+        _require(self._uint(cylinder+40) == pawn)
+        height,radius = self._unpack("ff",cylinder+0x210)
+        _require(18 <= height <= 140 and 0.1 <= radius <= 100)
+        return (pc,pawn,world,cylinder), radius, self._read(pawn+0x9C,1)[0]
+
+    def _float_change(self,address,old,new):
+        _require(self._put is not None and address%4==0)
+        _require(self._read(address,4) == struct.pack("<f",old),
+                 "Valore cambiato durante la prova. Aggiorna il pannello.")
+        n = ct.c_size_t()
+        data = struct.pack("<f",new)
+        _require(self._put(self.handle,address,data,4,ct.byref(n)) and n.value == 4,
+                 "Windows non ha consentito la regolazione.")
+        _require(self._read(address,4)==data, "Valore non confermato dal gioco.")
+
+    def set_robot(self,choice,digest):
+        _require(type(choice) is Tuning)
+        state,fields = self.robot()
+        _require(state.digest == digest,"La sessione è cambiata. Aggiorna il pannello.")
+        changes = []
+        try:
+            for field,old,new in zip(fields,state.tuning.values(),choice.values()):
+                if old == new:
+                    continue
+                _,current = self.robot()
+                _require(current == fields)
+                changes.append((field,old,new))
+                self._float_change(field,old,new)
+            result,current = self.robot()
+            _require(current == fields and result.tuning == choice)
+            return result
+        except Exception as exc:
+            try:
+                for field,old,new in reversed(changes):
+                    _,current = self.robot()
+                    _require(current == fields)
+                    if self._unpack("f",field)[0] == new:
+                        self._float_change(field,new,old)
+            except Exception:
+                raise PatchError("Ripristino non confermato. Riavvia il gioco.") from exc
+            raise
+
+
+def inspect(steam, disk, want_robot=True):
+    """Return read-only robot and unstick states. Do not retain native handles."""
+    if not steam.get("pid"):
+        return State(None, "Apri Borderlands 2 con Gaige."), "Apri una partita in singolo.", False
+    try:
+        with _session(steam["folder"]) as s:
+            try:
+                _,radius,physics = s.collision()
+                ready = physics in (1,2) and 20 <= radius <= 70
+                position = "A terra" if physics == 1 else "In aria"
+                info = (f"{position}  ·  Raggio di collisione {radius:g}" if ready else
+                        "È necessario essere a piedi, fuori da un veicolo.")
+            except _ERRORS:
+                ready,info = False,"Attendi il caricamento del personaggio a piedi."
+            if not want_robot:
+                return State(None,"Apri la mod Deathtrap."),info,ready
+            if disk is None or disk.tuning != DEFAULT:
+                return State(None,"Per il controllo live serve il file originale di Gaige."),info,ready
+            try:
+                state = s.robot()[0]
+            except PatchError as e:
+                state = State(None,str(e))
+            return state,info,ready
+    except _ERRORS as e:
+        msg = str(e) if isinstance(e,PatchError) else "Collegamento non disponibile."
+        return State(None,msg),msg,False
+
+
+def apply_robot(folder,choice,token):
+    from deathtrap import inspect_game
+    info = steam_bl2.probe(folder)
+    _require(inspect_game(info).tuning == DEFAULT,"Per la modalità live ripristina il file originale.")
+    with _session(folder,change=True) as session:
+        return session.set_robot(choice,token)
+
+
+def in_foreground(pid):
+    user = ct.WinDLL("user32")
+    focus = _api(user.GetForegroundWindow, [], w.HWND)()
+    owner = w.DWORD()
+    fn = _api(user.GetWindowThreadProcessId,[w.HWND,ct.POINTER(w.DWORD)],w.DWORD)
+    return bool(focus and fn(focus,ct.byref(owner)) and owner.value == pid)
+
+
+def narrow_for_escape(folder, stop, pid):
+    """Briefly reduce lateral clearance only. Keep height, floor and physics intact."""
+    with _session(folder,change=True) as session:
+        _require(session.pid == pid and in_foreground(pid), "Torna alla finestra del gioco.")
+        identity, original, physics = session.collision()
+        _require(physics in (1,2) and 20<=original<=70,"Devi essere a piedi.")
+        cylinder = identity[-1]
+        radius = 2.0
+        if stop.is_set() or not in_foreground(pid):
+            return False
+        try:
+            session._float_change(cylinder+0x214,original,radius)
+            until = time.monotonic()+8
+            while not stop.wait(0.10) and time.monotonic()<until:
+                current,value,mode = session.collision()
+                if current != identity or value!=radius or mode not in (1,2) or not in_foreground(pid):
+                    break
+        finally:
+            _require(session._class(cylinder)=="CylinderComponent"
+                     and session._uint(cylinder+40)==identity[1]
+                     and session._uint(identity[1]+0x434)==cylinder,
+                     "Personaggio cambiato. Se il raggio è anomalo, ricarica la partita.")
+            value = session._unpack("f", cylinder+0x214)[0]
+            if value == radius:
+                session._float_change(cylinder+0x214,radius,original)
+            elif value != original:
+                raise PatchError("Il gioco ha cambiato il raggio. Ricarica se necessario.")
+        return True
+
+
+def _physics_flag(session,pawn,*,movement,before,after):
+    """Only walking/falling <-> flying and the two BL2 collision bits."""
+    offset,mask = (0x9C,0xFF) if movement else (0xBF,0x50)
+    if movement:
+        _require((before,after) in {(1,4),(2,4),(4,2)})
+    else:
+        _require((before,after) in {(0x50,0),(0,0x50)})
+    v = session._read(pawn+offset,1)[0]
+    _require((v & mask) == before,"Movimento cambiato durante lo sblocco.")
+    data = bytes([(v & ~mask) | after])
+    n = ct.c_size_t()
+    _require(session._put(session.handle,pawn+offset,data,1,ct.byref(n)) and n.value == 1,
+             "Modifica temporanea non riuscita.")
+    observed = session._read(pawn+offset,1)[0] & mask
+    # A landing may already have changed falling back to walking.
+    _require(observed == after or (movement and after == 2 and observed == 1),
+             "Il gioco non ha confermato il valore temporaneo.")
+
+
+def ghost_for_escape(folder, stop, pid):
+    """Four-second geometry escape for the local player. Always restore blocking first."""
+    with _session(folder, change=True) as session:
+        _require(session.pid == pid and in_foreground(pid), "Torna alla finestra del gioco.")
+        identity, radius, mode = session.collision()
+        pc,pawn,world,cylinder = identity
+        _require(mode in (1,2) and 20 <= radius <= 70, "È necessario essere a piedi.")
+        _require(session._read(pawn+0xBF,1)[0] & 0x58 == 0x58,
+                 "Collisioni già modificate. Prova annullata.")
+        if stop.is_set() or not in_foreground(pid):
+            return False
+        try:
+            _physics_flag(session,pawn,movement=True,before=mode,after=4)
+            _require(session.collision() == (identity,radius,4))
+            if stop.is_set() or not in_foreground(pid):
+                return False
+            _physics_flag(session,pawn,movement=False,before=0x50,after=0)
+            until = time.monotonic()+4
+            while not stop.wait(0.04) and time.monotonic()<until:
+                current,_,physics=session.collision()
+                if current!=identity or physics!=4 or not in_foreground(pid):
+                    break
+        finally:
+            _require(session._class(pawn)=="WillowPlayerPawn" and
+                     session._uint(pawn+0x434)==cylinder and session._uint(pawn+0xE0)==world,
+                     "Personaggio cambiato. Se il movimento è anomalo, ricarica la partita.")
+            if session._read(pawn+0xBF,1)[0] & 0x50 == 0:
+                _physics_flag(session,pawn,movement=False,before=0,after=0x50)
+            _require(session._read(pawn+0xBF,1)[0] & 0x50 == 0x50,
+                     "Collisioni non confermate. Ricarica la partita.")
+            if session._read(pawn+0x9C,1)[0] == 4:
+                # Falling lets the engine find the floor again after leaving a ledge.
+                _physics_flag(session,pawn,movement=True,before=4,after=2)
+        return True

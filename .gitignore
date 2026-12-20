@@ -8,6 +8,8 @@ __pycache__/
 *.zip
 *.sav
 *.sdkmod
+*.upk
+*.bak
 *.local.json
 *.local.ini
 BL2-Mod-Diagnosi*.json
