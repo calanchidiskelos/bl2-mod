@@ -1,4 +1,4 @@
-# BL2 Mod 0.5.1
+# BL2 Mod 0.5.2
 
 Gestore e pannello F8 per **Borderlands 2 su Steam, Windows, build 9218157**. Richiedono Python a 64 bit con Tk. Il modulo locale `bl2_sdk` usa la libreria standard. L’installazione non scarica PythonSDK, non sostituisce file del gioco e non carica codice nel processo di Borderlands 2.
 
@@ -30,7 +30,9 @@ Il gioco gestisce la sincronizzazione dei nemici, degli oggetti e del diario. La
 
 1. Accordati con i compagni. Il viaggio può interrompere le loro operazioni. Disattiva l’accettazione delle missioni e chiudi i tuoi menu.
 2. Mira a un’uscita finché compare **[E] Spostamento**. Premi **F8**, apri **Sessione** e premi **Aggiorna**. Verifica la destinazione e il numero di compagni nei menu.
-3. Premi **Cambia mappa** e conferma. Torna al gioco con **Alt+Tab** entro 15 secondi e mantieni la mira sulla stessa uscita. Il programma prova a premere **E** una volta. Controlla l’esito in gioco.
+3. Premi **Cambia mappa** e conferma. Torna al gioco con **Alt+Tab** entro 15 secondi e mantieni la mira sulla stessa uscita. Lascia che il programma prema **E** una volta. Controlla l’esito in gioco.
+
+Se il pulsante resta grigio, leggi il messaggio sotto la destinazione. L’indicatore ECHO visibile durante il gioco è compatibile con lo spostamento. L’inventario dell’host, le finestre che catturano i comandi e i filmati in corso bloccano il tentativo. Dopo averli chiusi, mira di nuovo all’uscita e premi **Aggiorna** nel pannello. Premere direttamente **E** nel gioco mantiene i normali controlli di Borderlands 2.
 
 Durante il tentativo il programma modifica per pochi secondi il segnale dei menu nella copia della sessione dell’host. Controlla l’identità dei compagni e interrompe il tentativo se rileva un salvataggio, uno scambio, un duello o un cambio di gruppo. Il gioco decide se il viaggio può partire. Il comando non sblocca DLC o destinazioni. Se il viaggio non parte, il pannello prova a ripristinare i segnali ancora associati agli stessi giocatori nella stessa mappa. Se il blocco persiste dopo un tentativo, fate riaprire e chiudere il menu al compagno. L’annullamento nel pannello non revoca un comando già inviato.
 

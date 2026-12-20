@@ -17,8 +17,11 @@ from surface import Surface
 
 
 PANEL_TITLE = f"BL2 Mod {VERSION}   •   F8   •   Borderlands 2"
-_OLD_TITLE = "BL2 Mod 0.4.2   •   Borderlands 2"
-_PREVIOUS_PANEL = "BL2 Mod 0.5.0   •   F8   •   Borderlands 2"
+_OLD_TITLES = (
+    "BL2 Mod 0.5.1   •   F8   •   Borderlands 2",
+    "BL2 Mod 0.5.0   •   F8   •   Borderlands 2",
+    "BL2 Mod 0.4.2   •   Borderlands 2",
+)
 _LABELS = {
     "current": "Installazione verificata",
     "missing": "Da installare",
@@ -29,15 +32,16 @@ _LABELS = {
 
 
 def running():
-    """Find only this panel and its direct predecessor, including minimized windows."""
+    """Find this panel and known older versions, including minimized windows."""
     if os.name != "nt":
         return ""
     from ctypes import wintypes as w
     find = ctypes.WinDLL("user32").FindWindowW
     find.argtypes,find.restype = (w.LPCWSTR,w.LPCWSTR),w.HWND
-    for title,kind in ((PANEL_TITLE,"current"),(_PREVIOUS_PANEL,"old"),(_OLD_TITLE,"old")):
-        if find(None,title):
-            return kind
+    if find(None,PANEL_TITLE):
+        return "current"
+    if any(find(None,title) for title in _OLD_TITLES):
+        return "old"
     return ""
 
 

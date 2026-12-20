@@ -11,19 +11,18 @@ import manager
 
 
 class WindowTests(unittest.TestCase):
-    def test_find_existing_panel_or_042_with_no_real_user32_calls(self):
+    def test_find_current_and_older_panels_with_no_real_user32_calls(self):
         with patch.object(manager,"os",SimpleNamespace(name="nt")), \
                 patch.object(manager.ctypes,"WinDLL",create=True) as dll:
             find = dll.return_value.FindWindowW
-            find.side_effect = [111,0,222,0,0,333,0,0,0]
-            self.assertEqual(manager.running(),"current")
-            self.assertEqual(manager.running(),"old")
-            self.assertEqual(manager.running(),"old")
-            self.assertEqual(manager.running(),"")
-            current = call(None,manager.PANEL_TITLE)
-            previous = call(None,"BL2 Mod 0.5.0   •   F8   •   Borderlands 2")
-            old = call(None,"BL2 Mod 0.4.2   •   Borderlands 2")
-            self.assertEqual(find.call_args_list,[current,current,previous,current,previous,old,current,previous,old])
+            titles = [manager.PANEL_TITLE,"BL2 Mod 0.5.1   •   F8   •   Borderlands 2",
+                      "BL2 Mod 0.5.0   •   F8   •   Borderlands 2","BL2 Mod 0.4.2   •   Borderlands 2"]
+            for i,kind in enumerate(("current","old","old","old","")):
+                with self.subTest(kind=kind,position=i):
+                    find.reset_mock()
+                    find.side_effect = [0]*i + [111]
+                    self.assertEqual(manager.running(),kind)
+                    self.assertEqual(find.call_args_list,[call(None,t) for t in titles[:i+1]])
 
 
 class ManagerTests(unittest.TestCase):

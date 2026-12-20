@@ -1,4 +1,4 @@
-"""Read-only checks for the primary interaction prompt on a chosen side quest."""
+"""Read-only checks for the primary interaction prompt on a quest or level exit."""
 import struct
 
 import mission_map
@@ -11,9 +11,9 @@ _ERRORS = (OSError, ValueError, LookupError, TypeError, RuntimeError, OverflowEr
            AttributeError, struct.error)
 
 
-def _check(test):
+def _check(test, reason="Interazione non verificata."):
     if not test:
-        raise PatchError("Interazione non verificata.")
+        raise PatchError(reason)
 
 
 def _key(s, index):
@@ -45,19 +45,44 @@ def _bindings(s, pc):
     return inp,header,raw
 
 
-def _context(s, player):
+def _screen_stack(s, manager, level_exit):
+    ptr,n,cap = header = s._unpack("III",manager+0x58)
+    _check(n <= cap <= 128 and (not cap or (ptr and ptr % 4 == 0)))
+    if n:
+        # ScreenMovies includes the passive ECHO overlay even with [E] Spostamento.
+        reason = "Chiudi i tuoi menu e torna a mirare all’uscita."
+        _check(level_exit and n == 1, reason)
+        movie = s._uint(ptr)
+        _check(movie and s._object(s._uint(movie+0x20)) == movie
+               and s._class(movie) == "EchoVersionGFxMovie"
+               and not s._uint(movie+0x1D8) & 0x20      # bBlockingMovie
+               and not s._uint(movie+0xC8) & 0x2100,   # pause or capture input
+               reason)
+        _check(s._uint(ptr) == movie, reason)
+    _check(s._unpack("III",manager+0x58) == header)
+    return header
+
+
+def _context(s, player, *, level_exit=False):
     pc,pawn,world = player
     _check(live.authority(s) == player and all(player) and s._uint(pc+0x190) == pawn
            and not s._uint(world+0x418) and not s._uint(pawn+0xB8) & 0x10
-           and not s._uint(world+0x348) and not s._uint(pc+0x678) & 0xA0000
+           and not s._uint(world+0x348)
            and not s._uint(pc+0xAAC) & (0x2 | 0x10000000 | 0x80000)
            and not s._uint(pc+0xAB0) & 0x200000 and not s._uint(pc+0xAB4) & 8
            and not s._uint(pawn+0x10A4) & 0x70018 and s._read(pawn+0x7AA,1) == b"\0")
+    flags = s._uint(pc+0x678)
+    if level_exit:
+        # Kismet's 0x80000 can persist after bCinematicMode has cleared.
+        _check(not flags & (0x20000 | 0xE00000 | 0x10000000)
+               and not s._uint(pc+0x67C) & 0x100 and s._read(pc+0x690,1) == b"\0"
+               and not s._uint(pawn+0x10A4) & 0xC000,
+               "Comandi dell’host bloccati. Chiudi i tuoi menu o attendi la fine del filmato.")
+    else:
+        _check(not flags & 0xA0000)
     level = _identity(s,s._uint(world+0x420),"Level")
     manager = _identity(s,s._uint(pc+0x11C8),"WillowGFxUIManager")
-    ptr,n,cap = stack = s._unpack("III",manager+0x58)
-    _check(not n and cap <= 128 and (not cap or (ptr and ptr % 4 == 0)))
-    return level,manager,stack
+    return level,manager,_screen_stack(s,manager,level_exit)
 
 
 def clear(s, player):
@@ -68,13 +93,14 @@ def clear(s, player):
         return False
 
 
-def _prompt(s, player, marker):
+def _prompt(s, player, marker, *, level_exit=False):
     pc = player[0]
-    context = _context(s,player)
+    context = _context(s,player,level_exit=level_exit)
     _check(context[0] == marker.level)
     current = s._unpack("II",pc+0xCA4)
-    _check(current[0] == marker.source and current[1] and current == s._unpack("II",pc+0x11B4))
-    _check(s._read(pc+0xA4B,1) == b"\x01" and s._read(pc+0xA4D,1) == b"\x01")
+    reason = "Mira all’uscita finché compare [E] Spostamento." if level_exit else "Interazione non verificata."
+    _check(current[0] == marker.source and current[1] and current == s._unpack("II",pc+0x11B4),reason)
+    _check(s._read(pc+0xA4B,1) == b"\x01" and s._read(pc+0xA4D,1) == b"\x01",reason)
     icon,override,_,cost,amount = prompt = s._unpack("IIIB3xI",pc+0xCAC)
     _check((icon or override) and not cost and not amount)
     for obj in (icon,override):

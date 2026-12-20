@@ -121,6 +121,35 @@ class InteractionTests(unittest.TestCase):
         self.assertFalse(use.clear(s,s.actor))
         self.assertFalse(s.ready())
 
+    def test_passive_echo_is_an_exception_for_level_exits_only(self):
+        s = self.s
+        s.classes[s.movie] = "EchoVersionGFxMovie"
+        s.put(s.manager+0x58,"III",s.stack,1,1)
+        self.assertEqual(use._context(s,s.actor,level_exit=True)[0],s.level)
+        self.assertFalse(s.ready())
+        self.assertFalse(use.clear(s,s.actor))
+        s.put(s.manager+0x58,"III",0,0,0)
+        s.put(s.pc+0x678,"I",0x80000)
+        self.assertEqual(use._context(s,s.actor,level_exit=True)[0],s.level)
+        self.assertFalse(s.ready())
+
+    def test_exit_rejects_replaced_echo_or_changed_screen_count_during_read(self):
+        s = self.s
+        s.classes[s.movie] = "EchoVersionGFxMovie"
+        read = s._uint
+        for field,value in ((s.stack,s.board),(s.manager+0x5C,2)):
+            s.put(s.manager+0x58,"III",s.stack,1,2)
+            s.put(s.stack,"I",s.movie)
+
+            def change(addr):
+                if addr == s.movie+0x1D8:
+                    s.put(field,"I",value)
+                return read(addr)
+
+            with self.subTest(field=field), patch.object(s,"_uint",side_effect=change):
+                with self.assertRaises(PatchError):
+                    use._context(s,s.actor,level_exit=True)
+
     def test_key_rebound_from_or_to_e_in_first_or_last_record(self):
         s = self.s
         for index in (4,5):  # ANSI E, UTF-16 lowercase e

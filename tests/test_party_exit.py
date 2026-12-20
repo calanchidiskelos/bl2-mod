@@ -17,6 +17,8 @@ class ExitTests(unittest.TestCase):
         self.enterContext(patch.object(ex.live,"_session",side_effect=s.session))
         self.focus = self.enterContext(patch.object(ex.live,"in_foreground",return_value=True))
         self.enterContext(patch.object(ex.tp,"_process",side_effect=lambda s:s.identity))
+        self.real_bind = ex.mission_use._bindings
+        self.real_prompt = ex.mission_use._prompt
         self.bind = self.enterContext(patch.object(ex.mission_use,"_bindings"))
         self.prompt = self.enterContext(patch.object(ex.mission_use,"_prompt"))
         self.keys = self.enterContext(patch.object(ex,"MissionKeys")).return_value
@@ -79,6 +81,50 @@ class ExitTests(unittest.TestCase):
         ex.attempt(self.steam,self.preview(),self.stop)
         self.keys.press.assert_called_once_with("use")
         self.assertFalse(self.s.writes or any(self.s.calls))
+
+    def test_real_exit_prompt_with_passive_echo_while_teammate_is_in_menu(self):
+        # Exercise the real bindings, prompt and context through both public entry points.
+        self.bind.side_effect = self.real_bind
+        self.prompt.side_effect = self.real_prompt
+        s = self.s
+        manager = s.add("WillowGFxUIManager")
+        movie = s.add("EchoVersionGFxMovie")
+        menu = s.add("StatusMenuExGFxMovie")
+        stack = 0x14000
+        s.memory.update({s.pc+0x678:0x80000,s.pc+0x76C:s.add("WillowPlayerInput"),
+                         s.pc+0x11C8:manager,manager+0x40:s.pc,stack:movie,stack+4:menu,
+                         movie+0x260:s.pc,s.pc+0xA4B:1,s.pc+0xA4D:1,
+                         s.pc+0xCAC:s.add("InteractionIconDefinition")})
+        s.fill(manager+0x58,(stack,1,2))
+        for offset in (0xCA4,0x11B4):
+            s.fill(s.pc+offset,(self.station,self.station+0x190))
+        # The word-based fixture treats padding as a field. Here "B3x" occupies one word.
+        unpack = s._unpack
+        def read(fmt,addr):
+            return unpack("IIIII" if fmt=="IIIB3xI" else fmt,addr)
+        self.enterContext(patch.object(s,"_unpack",side_effect=read))
+        ticket = self.preview()
+        self.assertEqual(ticket.menus,(s.guest,))
+        self.assertTrue(self.prompt.call_args.kwargs["level_exit"])
+        with self.assertRaises(PatchError):
+            self.real_prompt(s,ticket.identity[1:4],ticket)
+        for addr,value in ((s.pc+0x678,0xA0000),(s.world+0x348,s.pc),(s.pc+0xAAC,2),
+                           (s.pc+0x678,0x880000),(s.pc+0x67C,0x100),(s.pc+0x690,1),
+                           (s.pawn+0x10A4,0x8000),(s.pri+ex._MENU,1),
+                           (movie+0x1D8,0x20),(movie+0xC8,0x100),(movie+0xC8,0x2000),
+                           (movie+0x20,s._uint(menu+0x20)),(manager+0x5C,2),(stack,menu),(stack,0),
+                           (s.pc+0x11B4,s.other),(s.pc+0xA4D,0),(s.pc+0xCB8,1)):
+            with self.subTest(field=addr,value=value),patch.dict(s.memory,{addr:value}):
+                self.assertIsNone(ex.inspect(self.steam)[1])
+                with self.assertRaises(PatchError):
+                    ex.attempt(self.steam,ticket,self.stop)
+        self.assertFalse(s.writes)
+        self.keys.press.assert_not_called()
+        original = s.memory.copy()
+        ex.attempt(self.steam,ticket,self.stop)
+        self.keys.press.assert_called_once_with("use")
+        self.assertEqual(s.writes,[0,1])
+        self.assertEqual(s.memory,original)
 
     def test_refuse_guest_invalid_exit_and_busy_groups_even_after_confirmation(self):
         s=self.s

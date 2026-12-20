@@ -100,7 +100,7 @@ def _snapshot(s,steam):
     _check(station and station.label and station.label!="Uscita" and
            dist(pos,station.position)<=min(600,s._unpack("f",pc+0x7F8)[0]),_AIM)
     ticket = Ticket(station.label,identity,game,station.key,members,menus)
-    mission_use._prompt(s,identity[1:4],ticket)
+    mission_use._prompt(s,identity[1:4],ticket,level_exit=True)
     mission_use._bindings(s,pc)
     _check(tp._world(s,shared=True)[0]==identity)
     return ticket
