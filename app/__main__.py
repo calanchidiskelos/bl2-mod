@@ -11,9 +11,11 @@ from pathlib import Path
 from tkinter import filedialog, messagebox
 
 import map_bl2
+import file_sync
 import steam_bl2
 import deathtrap
 import solo_bl2
+import offline_component
 from robot_ui import RobotPanel
 from session_ui import SessionPanel
 from art import BG, NAV, TILE, LINE, TEXT, DIM, QUIET, GOLD, GREEN, icon, mark, panorama
@@ -27,7 +29,7 @@ CONFIG = Path(__file__).resolve().parent.parent / "preferenze.local.json"
 STATUS = {"missing":"Gioco non rilevato", "downloading":"Download Steam",
           "updating":"Aggiornamento Steam", "running":"Gioco in esecuzione",
           "installed":"Gioco installato"}
-TITLES = ("Controlli", "Prova gruppo", "Registro", "Impostazioni", "Libreria mod")
+TITLES = ("Controlli", "Prova gruppo", "Registro", "Impostazioni", "Libreria mod", "Sessione")
 SRC = {"live":"Sessione corrente","manual":"Registro importato","history":"Ultima traccia",
        "none":"Mappa","package":"Mappa in uso","transition":"Cambio mappa",
        "estimate":"Ultima zona stimata"}
@@ -70,7 +72,10 @@ class Dashboard(SessionPanel, RobotPanel, Surface):
         self.cycle=None
         self.revision=0
         self.read_config()
-        self.add("Sessione locale avviata. Nessun file modificato.")
+        self.auto_files=file_sync.enabled()
+        self.sync_note=""
+        self.sync_key=None
+        self.add("Sessione locale avviata.")
         if autostart:
             self.after(30,self.poll)
 
@@ -107,6 +112,8 @@ class Dashboard(SessionPanel, RobotPanel, Surface):
         self.draw()
 
     def refresh_now(self):
+        if self.escaping or self.confirming:return
+        self.sync_key=None
         if not self.busy:
             self.poll()
         self.tell("Aggiornamento dei dati locali in corso")
@@ -119,32 +126,47 @@ class Dashboard(SessionPanel, RobotPanel, Surface):
         self.busy=True
         folder,log,revision=self.folder,self.manual_log,self.revision
         want_robot=self.pack.kind=="deathtrap" and self.page in (0,1,2)
-        need_session=want_robot or self.pack.kind=="unstuck"
+        want_network=self.page==5
+        network_mode=self.offline_mode
+        previous_key=self.sync_key
+        auto=self.auto_files
+        need_session=want_robot or (self.pack.kind=="unstuck" and not want_network)
         def read():
             try:
                 s=steam_bl2.probe(folder)
+                key=(s.get("folder"),s.get("status"),s.get("build"))
+                note=file_sync.sync(s) if auto and previous_key!=key else ""
                 a=map_bl2.detect(s.get("pid"),log,s.get("folder"))
                 state=deathtrap.inspect_game(s) if self.robot_available else None
                 live=solo_bl2.inspect(s,state,want_robot) if need_session else (None,"",False)
-                self.inbox.put((revision,s,a,state,live))
+                network=self.read_network(s,network_mode) if want_network else None
+                self.inbox.put((revision,s,a,state,live,network,key,note))
             except Exception:
-                self.inbox.put((revision,None,None,None,(None,"Collegamento non disponibile.",False)))
-        threading.Thread(target=read,daemon=True).start()
+                self.inbox.put((revision,None,None,None,(None,"Collegamento non disponibile.",False),None,None,""))
+        threading.Thread(target=read,daemon=not auto).start()
         self.after(80,self.receive)
 
     def receive(self):
         try:
-            rev,s,a,state,live=self.inbox.get_nowait()
+            rev,s,a,state,live,network,key,note=self.inbox.get_nowait()
         except queue.Empty:
             self.after(80,self.receive)
             return
         self.busy=False
+        if self.auto_files and note:
+            self.add("Automazione · "+note)
+            self.sync_note=note
+            self.sync_key=key
         if rev!=self.revision:
             if not self.confirming:self.poll()
             return
+        self.sync_key=key
         self.update_robot(state)
         self.update_live(live[0])
         self.escape_info,self.can_escape=live[1:]
+        if self.page==5:
+            self.steam_event,self.offline_info,self.can_offline,self.offline_component=network or (
+                None,"Sessione non disponibile. Riprova con F5.",False,None)
         if s is None:
             if not self.entries or self.entries[0][1]!="Lettura locale non riuscita.":
                 self.add("Lettura locale non riuscita.")
@@ -171,10 +193,18 @@ class Dashboard(SessionPanel, RobotPanel, Surface):
         self.draw()
 
     def nav(self,page):
+        if self.offline_pending or (page==5 and self.escaping):return
+        refresh_session=page==5 or self.page==5
         self.page=page
         self.offset=0
         self.keyboard=None
         self.notice=""
+        if refresh_session:
+            self.revision+=1
+            self.can_offline=False
+            self.offline_component=None
+            self.offline_info="Verifica in corso…"
+            self.poll()
         self.draw()
 
     def back(self):
@@ -235,6 +265,30 @@ class Dashboard(SessionPanel, RobotPanel, Surface):
         self.pin=not self.pin
         self.root.attributes("-topmost",self.pin)
         self.save_config()
+        self.draw()
+
+    def switch_files(self):
+        if self.busy or self.confirming or self.escaping:return
+        enable=not self.auto_files
+        if enable and not messagebox.askokcancel(
+            "Automazione locale",
+            "Creare i file mancanti del componente Offline nella cartella Steam di BL2? "
+            "Il controllo parte all’avvio, al cambio di stato del gioco e con F5.\n\n"
+            "Se metti anche l’archivio ufficiale 3.8 in componenti\\willow2-sdk.zip, "
+            "il programma ne verifica l’impronta SHA-256 e installa i file mancanti a gioco chiuso. "
+            "Non scarica nulla e non sovrascrive i file esistenti.",
+            parent=self.root,default="cancel"):
+            return
+        try:
+            file_sync.set_enabled(enable)
+        except deathtrap.PatchError as exc:
+            self.tell(str(exc))
+            return
+        self.auto_files=enable
+        self.sync_key=None
+        self.sync_note=""
+        self.add("Automazione dei file attivata." if enable else "Automazione dei file disattivata.")
+        self.poll()
         self.draw()
 
     def pick_folder(self):
@@ -300,7 +354,8 @@ class Dashboard(SessionPanel, RobotPanel, Surface):
         self.zones=[]
         self.sidebar()
         self.header()
-        (self.control_view,self.sim_view,self.log_view,self.config_view,self.library_view)[self.page]()
+        (self.control_view,self.sim_view,self.log_view,self.config_view,self.library_view,
+         self.session_view)[self.page]()
         if self.notice:
             w=min(self.w-LEFT-38,self.size(self.notice,14,"b")+44)
             middle=(LEFT+self.w)/2
@@ -314,8 +369,9 @@ class Dashboard(SessionPanel, RobotPanel, Surface):
         mark(self,20,25)
         self.txt(66,42,"BL2 Mod",23,TEXT,"h")
         self.txt(24,103,"PANNELLO",11,QUIET,"b")
-        for row,(i,k) in enumerate(((4,"library"),(0,"controls"),(1,"party"),(2,"logs"),(3,"settings"))):
-            y=127+row*51
+        for row,(i,k) in enumerate(((4,"library"),(0,"controls"),(1,"party"),(2,"logs"),
+                                    (3,"settings"),(5,"ring"))):
+            y=127+row*48
             active=i==self.page
             if active:
                 self.box(12,y,LEFT-24,43,"#362f24",9)
@@ -323,10 +379,11 @@ class Dashboard(SessionPanel, RobotPanel, Surface):
             icon(self,k,27,y+12,GOLD if active else DIM,.85)
             label="Guida alla mod" if i==1 and self.pack.kind!="party_gate" else TITLES[i]
             self.txt(60,y+21,label,15,GOLD if active else DIM,"b")
-            self.hot(12,y,LEFT-24,43,lambda i=i:self.nav(i))
+            if not self.offline_pending and not (self.escaping and i==5):
+                self.hot(12,y,LEFT-24,43,lambda i=i:self.nav(i))
         y=self.h-231
         self.line(((22,y),(LEFT-22,y)),LINE)
-        self.txt(24,y+31,"SESSIONE",11,QUIET,"b")
+        self.txt(24,y+31,"GIOCO",11,QUIET,"b")
         pid=self.steam.get("pid")
         self.oval(24,y+54,8,8,GREEN if pid else "#747d8c")
         self.txt(42,y+58,"Gioco avviato" if pid else "Gioco non avviato",14,TEXT,"b")
@@ -568,7 +625,7 @@ class Dashboard(SessionPanel, RobotPanel, Surface):
     def config_view(self):
         x=START
         end=self.w-28
-        self.title("Impostazioni","L’applicazione usa dati locali. Non servono PythonSDK, Wand o un collegamento Internet.")
+        self.title("Impostazioni","Il pannello usa dati locali. Solo il comando offline senza menu richiede PythonSDK.")
         y=TOP+94
         self.box(x,y,end-x,126,TILE,11,LINE)
         self.txt(x+18,y+24,"Cartella di Borderlands 2",16,TEXT,"b")
@@ -581,10 +638,16 @@ class Dashboard(SessionPanel, RobotPanel, Surface):
         self.txt(x+18,y+22,"Sempre in primo piano",16,TEXT,"b")
         self.txt(x+18,y+48,"Mantieni il pannello visibile sopra le altre finestre.",13,DIM)
         self.switch(end-65,y+36,self.pin,self.switch_pin)
-        y+=96
-        self.txt(x,y,"Come si applicano le mod",16,TEXT,"b")
-        self.txt(x,y+23,"Basta Uno è una simulazione. Deathtrap e Sblocco offrono comandi in singolo. Solo Deathtrap può anche modificare il file di Gaige a gioco chiuso, con conferma e backup.",14,DIM,"","nw",wrap=end-x-15)
-        self.txt(x,y+105,"Usa Tab e Invio per muoverti, Esc per tornare indietro e F5 per aggiornare.",13,QUIET,limit=end-x)
+        y+=86
+        self.box(x,y,end-x,109,TILE,11,LINE)
+        self.txt(x+18,y+23,"Automazione dei file Offline",16,TEXT,"b")
+        self.switch(end-65,y+36,self.auto_files,self.switch_files)
+        self.txt(x+18,y+41,"Prepara i file mancanti all’avvio e quando chiudi il gioco. F5 ripete il controllo. "
+                 "Puoi fornire PythonSDK 3.8 in componenti\\willow2-sdk.zip.",14,DIM,anchor="nw",wrap=end-x-120)
+        self.txt(x+18,y+90,self.sync_note or ("Controllo attivo" if self.auto_files else "Controllo automatico disattivato"),
+                 13,GOLD if self.auto_files else QUIET,limit=end-x-36)
+        if self.h>682:
+            self.txt(x,y+136,"Usa Tab e Invio per muoverti, Esc per tornare indietro e F5 per aggiornare.",13,QUIET,limit=end-x)
 
 
 def make_window():
@@ -592,7 +655,7 @@ def make_window():
         try:ctypes.windll.user32.SetProcessDPIAware()
         except OSError:pass
     root=tk.Tk()
-    root.title("BL2 Mod   •   Borderlands 2")
+    root.title(f"BL2 Mod {VERSION}   •   Borderlands 2")
     root.configure(bg=BG)
     sw,sh=root.winfo_screenwidth(),root.winfo_screenheight()
     scale=min(max(1,root.winfo_fpixels("1i")/96), (sw-32)/970,(sh-96)/650)
@@ -612,6 +675,21 @@ def make_window():
 
 
 def main():
+    if sys.argv[1:] == ["--abilita-automazione"]:
+        try:
+            file_sync.set_enabled(True)
+            print(file_sync.sync(steam_bl2.probe()) or "Automazione attiva. In attesa dell’installazione Steam.")
+        except deathtrap.PatchError as exc:
+            raise SystemExit(str(exc))
+        return
+    if sys.argv[1:] == ["--prepara-offline"]:
+        try:
+            print(offline_component.prepare(steam_bl2.probe()["folder"]))
+        except deathtrap.PatchError as exc:
+            raise SystemExit(str(exc))
+        except OSError:
+            raise SystemExit("Impossibile creare il componente. Verifica la cartella di Borderlands 2.")
+        return
     if sys.argv[1:] == ["--check"]:
         # Local preflight, safe for the console launcher and automated testing.
         if not PACKS:
@@ -619,12 +697,17 @@ def main():
         system = steam_bl2.probe()
         area = map_bl2.detect(system.get("pid"),folder=system.get("folder"))
         dt=deathtrap.inspect_game(system)
+        try:
+            direct=offline_component.inspect(system).title
+        except (OSError,deathtrap.PatchError):
+            direct="Componente non verificato."
         print(json.dumps({"programma":"BL2 Mod", "versione":VERSION,
                           "python":sys.version.split()[0], "tk":tk.TkVersion,
                           "mod":[p.key for p in PACKS], "manifest_non_validi":INVALID,
                           "steam":system["status"], "fonte_mappa":area["source"],
                           "mappa":area["map"], "in_zona":[p.key for p in PACKS[0].nearby(area)],
-                          "deathtrap":dt.detail}))
+                          "deathtrap":dt.detail,"offline_diretto":direct,
+                          "automazione":file_sync.enabled()}))
         raise SystemExit(1 if INVALID else 0)
     root,scale=make_window()
     if not PACKS:

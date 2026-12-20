@@ -1,6 +1,6 @@
 # BL2 Mod
 
-Pannello esterno per Borderlands 2 su Windows e Steam. La versione 0.2.0 include tre mod. I controlli in partita sono sperimentali e riservati alla build Steam 9218157 riconosciuta e a sessioni con un solo giocatore. Nessun comando di modifica parte automaticamente.
+Pannello esterno per Borderlands 2 su Windows e Steam. La versione 0.2.2 include tre mod e la gestione della sessione. I controlli in partita sono sperimentali e riservati alla build Steam 9218157 riconosciuta e a sessioni con un solo giocatore. I comandi di gioco richiedono conferma.
 
 | Mod | Funzione |
 |---|---|
@@ -16,9 +16,21 @@ Pannello esterno per Borderlands 2 su Windows e Steam. La versione 0.2.0 include
 2. Fai doppio clic su **Avvia BL2 Mod.cmd**. Puoi usarlo anche mentre Steam scarica il gioco.
 3. In **Libreria mod** scegli una mod e premi **Apri**. Le azioni in partita richiedono una conferma. La finestra del gioco e il pannello restano separati.
 
-Serve Python con Tkinter. Le prove sono state eseguite su Windows con Python 3.12 e 3.14. Il programma usa la libreria standard, senza installare pacchetti o scaricare componenti. Non richiede Wand, PythonSDK, OpenBLCMM né privilegi di amministratore.
+Serve Python con Tkinter. Le prove sono state eseguite su Windows con Python 3.12 e 3.14. Il pannello usa la libreria standard e non scarica componenti. Solo la funzione **Sessione → Senza menu** richiede PythonSDK nel gioco.
 
 Se Python si trova in una cartella diversa da quelle individuate dall’avviatore, dalla radice del progetto esegui `python -I -B app` con l’interprete già installato.
+
+## Sessione e automazione locale
+
+**Impostazioni → Automazione dei file Offline** verifica la cartella Steam all'avvio, quando cambia lo stato del gioco e con F5. La preferenza vale per la singola copia del pannello. Disattivarla interrompe i controlli automatici e lascia i file già presenti. L'opzione è inizialmente disattivata nelle copie nuove.
+
+Il pannello crea `sdk_mods/bl2_mod_offline.sdkmod` dai propri sorgenti, solo se manca. La voce **Crea componente** esegue lo stesso controllo una volta. Per predisporre anche il caricatore da una copia locale vedi [Componenti](componenti/README.md). Il pannello preserva i file esistenti e segnala eventuali conflitti. Per caricare nuovi componenti serve un avvio successivo del gioco.
+
+- **Senza menu** controlla che il modulo stia rispondendo. Dopo conferma passa un'unica richiesta di modalità Offline al controller locale del gioco. Non richiede di aprire la pausa. Funziona solo se il gioco sta ancora elaborando comandi ed è disponibile una sessione locale verificabile. Una richiesta ricevuta non garantisce il cambio di modalità. L'effetto sul blocco «Creazione sessione online» richiede una prova reale.
+- **Con menu** è un'opzione separata. In una partita in singolo premi Esc, eventualmente N, quindi torna al pannello. Conferma e torna a BL2 entro 20 secondi. Il pannello controlla la spunta nel menu 16:9 e usa solo i comandi di navigazione della finestra di BL2. Questa procedura richiede che la pausa sia accessibile. Non viene eseguita come ripiego automatico.
+- La cronologia mostra gli orari degli ultimi eventi leggibili dal registro locale di Steam. Una riconnessione di Steam non conferma il ripristino della sessione in BL2.
+
+Nessuna delle due modalità riavvia BL2, cambia lo stato di Steam o disabilita la rete del PC. Il componente comunica col pannello tramite un piccolo spazio di memoria locale temporaneo. Le richieste scadono dopo due secondi e non possono contenere codice o comandi arbitrari.
 
 ## Cosa funziona
 
