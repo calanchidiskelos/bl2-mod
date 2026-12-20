@@ -91,6 +91,28 @@ class Fixture:
 
 
 class UnknownTests(unittest.TestCase):
+    def test_southern_shelf_unknown_rows_exist_outside_both_started_lists(self):
+        s = Fixture()
+        s.put(s.movie+0x624,"I",1)
+        s.put(s.client,"IB3xI",s.plot,1,0)
+        s.put(s.world_rows,"IB3xI",s.plot,1,0)
+        s.put(s.side+0xA4,"I",2)
+        for i,mission in enumerate((s.side,s.other)):
+            s.entry(i,mission,"(ignota)","undiscovered")
+        before = bytes(s.memory)
+        self.assertEqual(s.scan(),(Unknown(s.other,"Un’altra impresa","Zona A"),
+                                   Unknown(s.side,"Viaggio a nord","Zona B")))
+        self.assertEqual(before,bytes(s.memory))
+        # A visible undiscovered icon, a matching sorted row and an eligible
+        # journal record are all required, independently of localized text.
+        s.entry(0,s.side,"(ignota)","inprogressMission")
+        self.assertEqual([x.mission for x in s.scan()],[s.other])
+        s.put(s.order+12,"I",0)
+        self.assertEqual(s.scan(),())
+        s.put(s.order+12,"I",s.other)
+        s.put(s.book+44,"B",1)
+        self.assertEqual(s.scan(),())
+
     def test_selected_list_only_joined_by_object_not_display_order(self):
         s = Fixture()
         before = bytes(s.memory)

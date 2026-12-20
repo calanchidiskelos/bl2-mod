@@ -97,7 +97,8 @@ class InteractionTests(unittest.TestCase):
     def test_paused_typing_shopping_cinematic_respawn_or_injured(self):
         s = self.s
         for address,values in ((s.pc+0x190,(0,s.board)),(s.world+0x418,(1,)),
-                              (s.world+0x348,(s.pc,)),(s.pc+0x678,(0x20000,0x80000)),
+                              (s.world+0x348,(s.pc,)),(s.pc+0x678,(0x20000,0xA0000,0x800000,0x10000000)),
+                              (s.pc+0x67C,(0x100,)),(s.pc+0x690,(1,)),
                               (s.pc+0xAAC,(2,0x80000,0x10000000)),
                               (s.pc+0xAB0,(0x200000,)),(s.pc+0xAB4,(8,)),
                               (s.actor[1]+0x10A4,(8,16,0x10000,0x20000,0x40000)),
@@ -121,17 +122,22 @@ class InteractionTests(unittest.TestCase):
         self.assertFalse(use.clear(s,s.actor))
         self.assertFalse(s.ready())
 
-    def test_passive_echo_is_an_exception_for_level_exits_only(self):
+    def test_passive_echo_allows_selected_missions_but_real_menus_still_block(self):
         s = self.s
         s.classes[s.movie] = "EchoVersionGFxMovie"
         s.put(s.manager+0x58,"III",s.stack,1,1)
         self.assertEqual(use._context(s,s.actor,level_exit=True)[0],s.level)
-        self.assertFalse(s.ready())
-        self.assertFalse(use.clear(s,s.actor))
-        s.put(s.manager+0x58,"III",0,0,0)
         s.put(s.pc+0x678,"I",0x80000)
         self.assertEqual(use._context(s,s.actor,level_exit=True)[0],s.level)
-        self.assertFalse(s.ready())
+        self.assertTrue(use.clear(s,s.actor))
+        self.assertTrue(s.ready())
+        for field,flag in ((s.movie+0x1D8,0x20),(s.movie+0xC8,0x100),(s.movie+0xC8,0x2000),
+                           (s.actor[1]+0x10A4,0x4000),(s.actor[1]+0x10A4,0x8000)):
+            before = s._uint(field)
+            s.put(field,"I",flag)
+            self.assertFalse(use.clear(s,s.actor))
+            self.assertFalse(s.ready())
+            s.put(field,"I",before)
 
     def test_exit_rejects_replaced_echo_or_changed_screen_count_during_read(self):
         s = self.s

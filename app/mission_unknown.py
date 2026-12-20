@@ -78,12 +78,19 @@ def _snapshot(s, player):
     categories = _rows(s,lst+0x48,_STRING)
     order = _rows(s,lst+0x54,_SORTED)
     book = journal(s,player[2])
-    # Start with the menu's own mission set. The global journal includes many
-    # unstarted missions that the player has never been shown.
+    # BL2 can append undiscovered rows to the visible list without putting
+    # them in either started-mission array. Never enumerate the book as a list.
     refs = [m for m,_,_ in missions if m]
     _check(len(set(refs)) == len(refs))
     candidates = {m for m,status,flags in missions if m and not status and not flags & 3
                   and book.get(m) == (0,1)}
+    extra = {entry[-1] for entry in entries if entry[-1] and book.get(entry[-1]) == (0,1)
+             and _text(s,entry[3:6]).casefold() == "undiscovered"}
+    extra.difference_update(refs)
+    if extra:
+        other = _rows(s,movie+(0x608 if world_view else 0x618),_MISSION)
+        extra.difference_update(m for m,_,_ in other)
+        candidates.update(extra)
     seen,found = set(),[]
     if candidates:
         _check(entries and order)
@@ -94,6 +101,9 @@ def _snapshot(s, player):
             _check(not data or not direct or data == direct)
             mission = direct or data
             if mission not in candidates:
+                continue
+            if mission in extra and (not direct or data != direct
+                                     or _text(s,entry[3:6]).casefold() != "undiscovered"):
                 continue
             _check(mission not in seen)
             seen.add(mission)

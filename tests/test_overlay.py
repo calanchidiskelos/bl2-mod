@@ -69,7 +69,7 @@ class OverlayTests(unittest.TestCase):
         self.api.EnumWindows.side_effect = lambda fn,param:all(fn(hwnd,param) for hwnd in self.owners)
         self.api.IsWindowEnabled.side_effect = lambda hwnd:hwnd not in self.disabled
         self.api.IsWindowVisible.return_value = True
-        self.api.IsIconic.side_effect = self.minimized.__contains__
+        self.api.IsIconic.side_effect = lambda hwnd:hwnd in self.minimized
         self.api.GetAsyncKeyState.side_effect = lambda vk:self.pressed
         self.api.SetForegroundWindow.side_effect = self.activate
         self.api.MonitorFromWindow.return_value = 1
@@ -119,6 +119,147 @@ class OverlayTests(unittest.TestCase):
     def tick(self, down=False):
         self.pressed = -32768 if down else 0
         self.overlay._tick()
+
+    def enable_exit(self):
+        self.focus = self.game
+        self.dashboard.steam["role"] = "host"
+        self.dashboard.exit_key_pid = 12
+        self.dashboard.engine = SimpleNamespace(missions_active=False)
+        self.dashboard.request_exit_key = Mock()
+        self.dashboard.busy = True  # A background refresh must not swallow a press.
+        self.e = 0
+        self.api.GetAsyncKeyState.side_effect = lambda vk:{0x77:self.pressed,0x45:self.e}[vk]
+
+    def test_exit_key_needs_release_then_one_press_and_ignores_low_bit(self):
+        self.enable_exit()
+        self.e = -32768
+        self.tick()
+        self.assertIn(self.root.after.call_args.args[0],range(12,17))
+        self.e = 1
+        self.tick()
+        self.tick()
+        self.dashboard.request_exit_key.assert_not_called()
+        self.e = -32767
+        self.tick()
+        self.tick()
+        self.dashboard.request_exit_key.assert_called_once_with()
+        self.e = 0
+        self.tick()
+        self.e = -32768
+        self.tick()
+        self.assertEqual(self.dashboard.request_exit_key.call_args_list,[call(),call()])
+        self.api.SetForegroundWindow.assert_not_called()
+        self.api.ShowWindow.assert_not_called()
+
+    def test_exit_not_sampled_outside_game_and_held_key_ignored_on_return(self):
+        self.enable_exit()
+        for focus in (self.panel,self.foreign,self.modal,None):
+            with self.subTest(focus=focus):
+                self.e = 0
+                self.tick()
+                self.focus = focus
+                self.api.GetAsyncKeyState.reset_mock()
+                self.e = -32768
+                self.tick()
+                self.assertNotIn(call(0x45),self.api.GetAsyncKeyState.call_args_list)
+                self.focus = self.game
+                self.tick()
+                self.dashboard.request_exit_key.assert_not_called()
+
+    def test_exit_disarms_on_role_mismatch_missions_and_pending_dialogs(self):
+        self.enable_exit()
+        d = self.dashboard
+        for condition in (patch.dict(d.steam,role="guest"),patch.dict(d.steam,role="solo"),
+                          patch.object(d,"exit_key_pid",None),patch.object(d,"exit_key_pid",23),
+                          patch.object(d.engine,"missions_active",True),patch.object(d,"confirming",True),
+                          patch.object(d,"escaping",True),patch.object(d,"action_pending",True),
+                          patch.object(self.root,"grab_current",Mock(return_value=Mock())),
+                          patch.object(self,"title","Launcher"),patch.object(self,"disabled",{self.game}),
+                          patch.object(self,"minimized",{self.game})):
+            self.e = 0
+            self.tick()
+            self.api.GetAsyncKeyState.reset_mock()
+            self.e = -32768
+            with condition:
+                self.tick()
+                self.assertNotIn(call(0x45),self.api.GetAsyncKeyState.call_args_list)
+            self.tick()
+            d.request_exit_key.assert_not_called()
+
+    def test_f8_takes_priority_and_disarms_exit_while_held(self):
+        self.enable_exit()
+        self.tick()
+        self.api.GetAsyncKeyState.reset_mock()
+        self.e = -32768
+        self.tick(True)
+        self.tick(True)
+        self.assertEqual(self.api.GetAsyncKeyState.call_args_list,[call(0x77)]*2)
+        self.assertIn(self.panel,self.minimized)
+        self.tick()
+        self.dashboard.request_exit_key.assert_not_called()
+        self.e = 0
+        self.tick()
+        self.e = -32768
+        self.tick()
+        self.dashboard.request_exit_key.assert_called_once_with()
+
+    def test_exit_rechecks_focus_before_and_after_sampling(self):
+        self.enable_exit()
+        for change_at in (0x77,0x45):
+            def switch(vk):
+                if vk == change_at:
+                    self.focus = self.foreign
+                return -32768 if vk == 0x45 else 0
+
+            self.e = 0
+            self.tick()
+            self.api.GetAsyncKeyState.reset_mock()
+            sample = self.api.GetAsyncKeyState.side_effect
+            self.api.GetAsyncKeyState.side_effect = switch
+            self.tick()
+            self.api.GetAsyncKeyState.side_effect = sample
+            if change_at == 0x77:
+                self.assertNotIn(call(0x45),self.api.GetAsyncKeyState.call_args_list)
+            self.focus = self.game
+            self.e = -32768
+            self.tick()
+            self.dashboard.request_exit_key.assert_not_called()
+
+    def test_exit_rechecks_role_at_dispatch(self):
+        self.enable_exit()
+        self.tick()
+        def lose_role(vk):
+            if vk == 0x45:
+                self.dashboard.steam["role"] = "guest"
+                return -32768
+            return 0
+        self.api.GetAsyncKeyState.side_effect = lose_role
+        self.tick()
+        self.dashboard.request_exit_key.assert_not_called()
+
+    def test_exit_disarms_on_replaced_game_window_lost_panel_and_stop(self):
+        self.enable_exit()
+        self.tick()
+        self.owners.pop(self.game)
+        self.game = self.focus = 88
+        self.owners[self.game] = 12
+        self.bounds[self.game] = (-1600,0,-320,720)
+        self.e = -32768
+        self.tick()
+        self.e = 0
+        self.tick()
+        self.api.GetAncestor.return_value = None
+        self.tick()
+        self.api.GetAncestor.return_value = self.panel
+        self.e = -32768
+        self.tick()
+        self.e = 0
+        self.tick()
+        self.overlay.stop()
+        self.overlay.start()
+        self.e = -32768
+        self.tick()
+        self.dashboard.request_exit_key.assert_not_called()
 
     def test_no_game_normal_window_and_no_keyboard_query(self):
         for state in ({},{"pid":None,"status":"installed"},{"status":"updating","pid":12},

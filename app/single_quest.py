@@ -10,6 +10,16 @@ from deathtrap import PatchError
 import solo_bl2 as live
 
 
+_TIMEOUT = {
+    "arrive": "Tempo scaduto prima dello spostamento. Chiudi i menu e riprova a piedi.",
+    "aim": "Interazione non rilevata. Mira al personaggio o alla bacheca e riprova.",
+    "opening": "La proposta non si è aperta. Aprila nel gioco e riprova.",
+    "dialog": "Selezione non confermata. Controlla la proposta nel gioco.",
+    "confirm": "Accettazione non confermata. Controlla il diario prima di riprovare.",
+    "return": "Tempo scaduto per il rientro.",
+}
+
+
 class SingleQuest:
     def __init__(self,nav):
         self.nav = nav
@@ -40,6 +50,7 @@ class SingleQuest:
         with live._session(steam["folder"]) as s:
             ident,pos = sdk.context(s,steam)
             marker = sdk.resolve(s,ident,pos,quest)
+            mission_index = s._uint(marker.mission+0x20)
             close = sdk.nearby(s,ident,pos,marker)
             if close is False and quest.distance < 360:
                 raise PatchError("Distanza cambiata. Aggiorna la lista.")
@@ -50,6 +61,7 @@ class SingleQuest:
             self.token = object()
             self.identity, self.folder = ident,steam["folder"]
             self.quest, self.marker = quest,marker
+            self.mission_index = mission_index
             self.title, self.last = quest.title,""
             self.trip = self.candidate = self.navigation = None
             self.phase = "aim" if close else "arrive"
@@ -60,14 +72,27 @@ class SingleQuest:
                          "Torna in BL2 con F8. Chiudi il diario e fermati a piedi.")
             return self.note
 
-    def _finished(self,now):
-        self.last = "Accettata · " + self.title
-        if not self.trip:
-            self.stop("Missione confermata nel diario.")
-            return
-        self.phase = "return"
-        self.note = "Chiudi le offerte e fermati per tornare alla partenza."
-        self.deadline = now+35
+    def _recorded(self,s,token,now):
+        """Manual and party acceptance can precede any of our own key presses."""
+        mission = self.marker.mission
+        status = mission_offer.journal(s,self.identity[3]).get(mission)
+        if not status or status[0] not in (1,2,3,4):
+            return False
+        mission_offer._identity(s,mission,"MissionDefinition")
+        if s._uint(mission+0x20) != self.mission_index or mission_offer._name(s,mission) != self.title:
+            raise PatchError("Missione cambiata. Controlla il diario.")
+        with self.lock:
+            if self.token is not token:
+                return True
+            self.last = "Accettata · " + self.title
+            self.candidate = self.navigation = None
+            if self.trip and self.allow_move and now < self.deadline:
+                self.phase = "return"
+                self.note = "Missione accettata. Chiudi i menu e fermati per rientrare."
+                self.deadline = now+35
+            else:
+                self.stop("Missione confermata nel diario.")
+        return True
 
     def _stable(self,value,now):
         if not self.candidate or self.candidate[0]!=value or now-self.candidate[1]>5:
@@ -80,18 +105,25 @@ class SingleQuest:
         def allowed():
             return (self.token is token and monotonic() < self.deadline and
                     live.in_foreground(s.pid))
+        def pending():
+            return allowed() and not self._recorded(s,token,now) and allowed()
+        if self.phase != "return" and self._recorded(s,token,now):
+            return
+        if self.token is not token:
+            return
+        if now >= self.deadline:
+            self.stop(_TIMEOUT[self.phase])
+            return
         if self.phase == "confirm":
-            status = mission_offer.journal(s,player[2]).get(self.marker.mission)
-            if status and status[0] in (1,2,3,4):
-                self._finished(now)
             return
         if not live.in_foreground(s.pid):
             self.candidate = None
-            self.note = "Premi F8 per tornare a BL2 e continua a piedi."
+            self.note = ("Missione accettata. Torna a BL2 con F8 per rientrare."
+                         if self.phase=="return" else "Premi F8 per tornare a BL2 e continua a piedi.")
             return
         if self.phase == "return":
             if not mission_use.clear(s,player):
-                self.note = "Chiudi le offerte e fermati per tornare alla partenza."
+                self.note = "Missione accettata. Chiudi i menu e fermati per rientrare."
                 return
             sdk.tp._stationary(s,player[1])
             trip = self.trip
@@ -106,9 +138,16 @@ class SingleQuest:
             return
         screen = mission_offer._screen(s,player[0])
         if screen is None:
-            if self.phase in ("opening","dialog"):
-                self.note = "Attendo la proposta selezionata."
-                self.candidate = None
+            if self.phase == "dialog":
+                # The menu can close just before the journal update arrives.
+                # Never reopen it or accept a different offer in the meantime.
+                self.phase = "confirm"
+                self.candidate = self.navigation = None
+                self.note = "Proposta chiusa. Controllo il diario."
+                self.deadline = now+2
+                return
+            if self.phase == "opening":
+                self.note = "Attendo l’apertura della proposta selezionata."
                 return
             if not mission_use.clear(s,player):
                 self.candidate = None
@@ -125,7 +164,7 @@ class SingleQuest:
                 # Cancellation may arrive while the surface is being read.
                 if not allowed():
                     return
-                trip = sdk.travel_to_offer(s,self.nav,self.identity,self.quest,marker,allowed)
+                trip = sdk.travel_to_offer(s,self.nav,self.identity,self.quest,marker,pending)
                 with self.lock:
                     if not allowed():
                         self.stop("Spostamento interrotto. Verifica «Torna alla partenza».")
@@ -151,18 +190,24 @@ class SingleQuest:
             if not mission_use.ready(s,player,marker):
                 self.candidate = None
                 return
+            if not pending():
+                return
             with self.lock:
                 if allowed():
                     self.candidate = None
                     self.phase = "opening"
+                    self.note = "Attendo l’apertura della proposta selezionata."
                     self.deadline = now+8
                     keys.press("use")
             return
 
         offer = mission_offer.inspect(s,player,only=self.marker)
         if not offer:
-            self.stop("Proposta diversa o non disponibile. Nessun Invio.")
+            if not self._recorded(s,token,now) and self.token is token:
+                self.stop("Proposta diversa o non disponibile. Nessun Invio.")
             return
+        if self.phase != "dialog":
+            self.deadline = now+10
         self.phase = "dialog"
         self.note = "Verifico il titolo scelto prima di accettare."
         if self.navigation:
@@ -184,6 +229,8 @@ class SingleQuest:
         if mission_offer.inspect(s,player,only=self.marker) != offer:
             self.candidate = None
             return
+        if not pending():
+            return
         with self.lock:
             if not allowed():
                 return
@@ -204,12 +251,9 @@ class SingleQuest:
             return
         try:
             now = monotonic()
-            if now > self.deadline:
-                self.stop("Tempo scaduto. Verifica il diario.")
-                return
             if not steam.get("pid") or steam.get("folder") != self.folder:
                 raise PatchError("Sessione terminata.")
-            change = self.phase=="return" or (self.phase=="arrive" and self.allow_move)
+            change = now < self.deadline and (self.phase=="return" or (self.phase=="arrive" and self.allow_move))
             with live._session(self.folder,change=change) as s:
                 identity,pos = sdk.context(s,steam)
                 if self.identity!=identity:

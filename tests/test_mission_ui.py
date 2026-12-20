@@ -166,6 +166,20 @@ class MissionPickerTests(unittest.TestCase):
             self.buttons["‹"]()
             self.assertIsNone(self.buttons["Accetta"])
 
+    def test_each_step_has_its_own_status_and_only_return_reports_success(self):
+        p = self.panel
+        p.engine.single_active = p.engine.missions_active = True
+        for phase,name in (("arrive","Avvicinamento"),("aim","Mira"),("opening","Apertura"),
+                           ("dialog","Verifica dell’offerta"),("confirm","Verifica nel diario"),
+                           ("return","Missione accettata · Rientro")):
+            p.engine.single.phase = phase
+            self.draw()
+            self.assertTrue(any(label.startswith(name) for label in self.labels()))
+            self.assertEqual("Missione accettata" in " ".join(self.labels()),phase=="return")
+            self.assertIn("F8",p.title.call_args.args[1])
+            self.assertIsNotNone(self.buttons["Interrompi"])
+            self.check_bounds()
+
     def test_only_single_stop_is_available_while_running(self):
         p = self.panel
         dialog = self.buttons["In dialogo"]

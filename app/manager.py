@@ -18,6 +18,7 @@ from surface import Surface
 
 PANEL_TITLE = f"BL2 Mod {VERSION}   •   F8   •   Borderlands 2"
 _OLD_TITLES = (
+    "BL2 Mod 0.5.3   •   F8   •   Borderlands 2",
     "BL2 Mod 0.5.2   •   F8   •   Borderlands 2",
     "BL2 Mod 0.5.1   •   F8   •   Borderlands 2",
     "BL2 Mod 0.5.0   •   F8   •   Borderlands 2",

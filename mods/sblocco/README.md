@@ -2,10 +2,17 @@
 
 Disponibile in singolo o da host di Borderlands 2 su Windows, build Steam 9218157 verificata. In cooperativa lo sblocco riguarda solo il personaggio dell’host. Entrambe le prove sono sperimentali. Avviale dal pannello solo se il personaggio è incastrato e vedi una via d’uscita.
 
-1. Guarda verso un’area libera. Se possibile, orienta la visuale leggermente verso l’alto.
-2. In **Strumenti → Sblocco**, scegli **Passaggio stretto**. Dopo la conferma hai 20 secondi per tornare alla finestra del gioco con **Alt+Tab**.
-3. Il tempo parte quando Borderlands 2 torna in primo piano. Per otto secondi il pannello prova a ridurre a 2 il raggio laterale del personaggio, lasciando intatte altezza e gravità. Muoviti verso lo spazio libero e prova a saltare.
-4. Se non basta, **Noclip breve** tenta di abilitare il volo e disattivare due vincoli di collisione per quattro secondi. Rischi di passare sotto il pavimento. Non attraversare confini di missione. Termina il movimento in una zona libera.
-5. Il pannello tenta il ripristino allo scadere, se cambi finestra o se chiudi l’app normalmente. Evita la chiusura forzata. Se la fisica rimane anomala, salva ed esci dalla partita, poi ricarica.
+## Noclip
+
+1. Guarda verso un’area libera, leggermente in alto. Puoi attraversare il pavimento.
+2. Scegli **F8 → Sblocco → Noclip → Attiva** e conferma. Torna al gioco con **F8** o **Alt+Tab** entro 20 secondi. Durante l’attesa puoi scegliere **Annulla**.
+3. Una volta attivo, il volo rimane disponibile senza scadenza anche se riapri il pannello o cambi finestra. Evita di attraversare confini di missione.
+4. Fermati sopra un terreno libero, vicino al suolo, e scegli **F8 → Sblocco → Disattiva** prima di cambiare mappa. Controlla l’esito del ripristino.
+
+La chiusura normale del pannello, la perdita del ruolo di host o un cambio di stato del personaggio interrompono Noclip. Il pannello tenta di ripristinare le collisioni e il movimento solo se riconosce ancora lo stesso personaggio nella stessa mappa. Evita la chiusura forzata. Se il movimento rimane anomalo, salva ed esci dalla partita, poi ricarica.
+
+## Passaggio stretto
+
+Scegli **F8 → Sblocco → Passaggio stretto** e torna al gioco con **Alt+Tab** entro 20 secondi. Per 8 secondi il pannello riduce il raggio laterale del personaggio a 2, lasciando intatte altezza e gravità. Muoviti verso lo spazio libero e prova a saltare. Cambiando finestra interrompi la prova.
 
 Alcuni ostacoli potrebbero continuare a bloccare il personaggio. Le modifiche sono temporanee. Il gioco può salvare normalmente le conseguenze dello spostamento. Lo sblocco non modifica file, non richiede scorciatoie globali e non parte senza conferma.

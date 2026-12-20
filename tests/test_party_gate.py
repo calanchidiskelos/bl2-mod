@@ -139,7 +139,7 @@ class Fixture:
         return True
 
     @contextmanager
-    def session(self, folder, change=False):
+    def session(self, folder, change=False, *, serialize=True):
         assert not self.change and folder == "fixture"
         self.calls.append(change)
         self.change = change

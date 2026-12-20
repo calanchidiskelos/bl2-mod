@@ -86,6 +86,154 @@ class SingleQuestTests(unittest.TestCase):
         self.assertEqual(self.home.call_args.args[2],self.identity)
         self.assertFalse(self.mod.active)
 
+    def test_external_acceptance_in_aim_opening_or_dialog_ends_even_without_focus(self):
+        s = self.s
+        self.steam["role"] = "host"
+        for phase,status in (("aim",1),("opening",2),("dialog",3),("confirm",4)):
+            with self.subTest(phase=phase):
+                self.press.reset_mock()
+                self.focus.return_value = True
+                s.journal((s.side,0,1))
+                if phase in ("aim","opening"):
+                    self.hide()
+                else:
+                    self.show()
+                self.start()
+                if phase != "aim":
+                    self.tick()
+                if phase in ("opening","confirm"):
+                    self.tick()
+                self.assertEqual(self.mod.phase,phase)
+                previous = self.press.call_args_list.copy()
+                self.hide()
+                self.focus.return_value = False
+                s.journal((s.side,status,1))
+                self.tick()
+                self.assertFalse(self.mod.active)
+                self.assertIn(self.quest.title,self.mod.last)
+                self.tick()
+                self.assertEqual(self.press.call_args_list,previous)
+        self.go.assert_not_called()
+        self.home.assert_not_called()
+
+    def test_external_acceptance_before_travel_prevents_both_directions(self):
+        self.start_far()
+        self.tick()
+        self.s.journal((self.s.side,1,1))
+        self.tick()
+        self.assertFalse(self.mod.active)
+        self.assertIn(self.quest.title,self.mod.last)
+        self.go.assert_not_called()
+        self.home.assert_not_called()
+        self.press.assert_not_called()
+
+    def test_external_acceptance_after_travel_preserves_single_authorized_return(self):
+        self.start_far()
+        self.tick()
+        self.tick()
+        self.go.assert_called_once()
+        self.s.journal((self.s.side,1,1))
+        self.focus.return_value = False
+        self.tick()
+        self.assertEqual(self.mod.phase,"return")
+        self.assertIn(self.quest.title,self.mod.last)
+        self.tick()
+        self.assertIn("accettata",self.mod.note)
+        self.home.assert_not_called()
+        self.focus.return_value = True
+        self.tick()
+        self.tick()
+        self.home.assert_called_once()
+        self.assertFalse(self.mod.active)
+        self.press.assert_not_called()
+
+    def test_closed_dialog_allows_late_journal_update_but_never_reopens(self):
+        self.start()
+        self.tick()
+        self.hide()
+        self.tick()
+        self.assertEqual(self.mod.phase,"confirm")
+        self.assertIn("chiusa",self.mod.note)
+        self.show()
+        self.tick(.6)
+        self.s.journal((self.s.side,1,1))
+        self.tick(2.)
+        self.assertFalse(self.mod.active)
+        self.assertIn(self.quest.title,self.mod.last)
+        self.press.assert_not_called()
+
+    def test_closed_dialog_without_acceptance_expires_promptly(self):
+        self.start()
+        self.tick()
+        self.hide()
+        self.tick()
+        self.s.journal((self.s.side,0,1),(self.s.other,1,1))
+        self.tick(2.1)
+        self.assertFalse(self.mod.active)
+        self.assertIn("non confermata",self.mod.note)
+        self.assertFalse(self.mod.last)
+        self.press.assert_not_called()
+        self.home.assert_not_called()
+
+    def test_acceptance_during_final_recheck_prevents_use_and_accept(self):
+        for stage in ("aim","dialog"):
+            with self.subTest(stage=stage):
+                self.s.journal((self.s.side,0,1))
+                if stage == "aim":
+                    self.hide()
+                    module,fn = sq.mission_use,"ready"
+                else:
+                    self.show()
+                    module,fn = sq.mission_offer,"inspect"
+                self.start()
+                self.tick()
+                original = getattr(module,fn)
+                def complete(*args,**kwargs):
+                    result = original(*args,**kwargs)
+                    if check.call_count == 2:
+                        self.s.journal((self.s.side,1,1))
+                    return result
+                with patch.object(module,fn,side_effect=complete) as check:
+                    self.tick()
+                    self.assertEqual(check.call_count,2)
+                self.assertFalse(self.mod.active)
+                self.assertIn(self.quest.title,self.mod.last)
+                self.press.assert_not_called()
+
+    def test_reused_mission_reference_cannot_authorize_return(self):
+        self.start_far()
+        self.tick()
+        self.tick()
+        self.s.journal((self.s.side,1,1))
+        self.s.put(self.s.side+0x20,"I",self.s._uint(self.s.other+0x20))
+        self.tick()
+        self.assertFalse(self.mod.active)
+        self.assertFalse(self.mod.last)
+        self.home.assert_not_called()
+        self.press.assert_not_called()
+
+    def test_return_timeout_preserves_confirmation_and_recovery(self):
+        self.reach_return()
+        self.tick(36.)
+        self.assertFalse(self.mod.active)
+        self.assertIn(self.quest.title,self.mod.last)
+        self.assertIn("rientro",self.mod.note)
+        self.assertIn("Torna alla partenza",self.mod.note)
+        self.home.assert_not_called()
+
+    def test_expired_trip_can_confirm_the_journal_but_cannot_resume_travel(self):
+        self.start_far()
+        self.tick()
+        self.tick()
+        self.s.journal((self.s.side,1,1))
+        self.tick(60.)
+        self.assertFalse(self.mod.active)
+        self.assertIn(self.quest.title,self.mod.last)
+        self.assertIn("Torna alla partenza",self.mod.note)
+        self.assertFalse(self.open.call_args.kwargs["change"])
+        self.home.assert_not_called()
+        self.press.assert_not_called()
+
     def test_idle_start_backup_and_exclusive_choice(self):
         self.tick()
         self.open.assert_not_called()

@@ -49,9 +49,9 @@ def _screen_stack(s, manager, level_exit):
     ptr,n,cap = header = s._unpack("III",manager+0x58)
     _check(n <= cap <= 128 and (not cap or (ptr and ptr % 4 == 0)))
     if n:
-        # ScreenMovies includes the passive ECHO overlay even with [E] Spostamento.
-        reason = "Chiudi i tuoi menu e torna a mirare all’uscita."
-        _check(level_exit and n == 1, reason)
+        # ScreenMovies includes the passive ECHO overlay during normal play.
+        reason = "Chiudi i tuoi menu e torna a mirare all’uscita." if level_exit else "Chiudi i menu di gioco."
+        _check(n == 1, reason)
         movie = s._uint(ptr)
         _check(movie and s._object(s._uint(movie+0x20)) == movie
                and s._class(movie) == "EchoVersionGFxMovie"
@@ -72,14 +72,15 @@ def _context(s, player, *, level_exit=False):
            and not s._uint(pc+0xAB0) & 0x200000 and not s._uint(pc+0xAB4) & 8
            and not s._uint(pawn+0x10A4) & 0x70018 and s._read(pawn+0x7AA,1) == b"\0")
     flags = s._uint(pc+0x678)
-    if level_exit:
-        # Kismet's 0x80000 can persist after bCinematicMode has cleared.
-        _check(not flags & (0x20000 | 0xE00000 | 0x10000000)
-               and not s._uint(pc+0x67C) & 0x100 and s._read(pc+0x690,1) == b"\0"
-               and not s._uint(pawn+0x10A4) & 0xC000,
-               "Comandi dell’host bloccati. Chiudi i tuoi menu o attendi la fine del filmato.")
-    else:
-        _check(not flags & 0xA0000)
+    # Kismet's 0x80000 can persist after bCinematicMode has cleared.
+    _check(not flags & (0x20000 | 0xE00000 | 0x10000000)
+           and not s._uint(pc+0x67C) & 0x100 and s._read(pc+0x690,1) == b"\0"
+           and not s._uint(pawn+0x10A4) & 0xC000,
+           "Comandi bloccati. Chiudi i tuoi menu o attendi la fine del filmato.")
+    pri = s._uint(pc+0x194)
+    if pri:
+        _identity(s,pri,"WillowPlayerReplicationInfo")
+        _check(s._read(pri+0x3D2,1)==b"\0","Chiudi i tuoi menu di gioco.")
     level = _identity(s,s._uint(world+0x420),"Level")
     manager = _identity(s,s._uint(pc+0x11C8),"WillowGFxUIManager")
     return level,manager,_screen_stack(s,manager,level_exit)
@@ -94,6 +95,7 @@ def clear(s, player):
 
 
 def _prompt(s, player, marker, *, level_exit=False):
+    _check(level_exit or type(marker) is mission_map.Marker)
     pc = player[0]
     context = _context(s,player,level_exit=level_exit)
     _check(context[0] == marker.level)

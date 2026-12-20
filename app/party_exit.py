@@ -1,4 +1,4 @@
-"""One confirmed, host-initiated level exit. No polling daemon or client commands."""
+"""One host-initiated level exit via the panel or an opted-in in-game E press."""
 import ctypes as ct
 from dataclasses import dataclass
 from math import dist
@@ -22,6 +22,9 @@ _MENU = 0x3D2
 _START_WINDOW = 2.5
 _QUIET_WINDOW = .45
 _WATCH_LIMIT = 10.
+_KEY_CAPTURE = .25
+_KEY_WINDOW = 1.25
+_NATIVE_WAIT = .24
 
 
 @dataclass(frozen=True)
@@ -210,6 +213,54 @@ def attempt(steam,ticket,stop):
         return "Tentativo annullato."
     with live._session(steam["folder"]) as s:
         _check(_snapshot(s,steam)==ticket)
+    return _send_once(steam,ticket,stop,deadline)
+
+
+def _use_down():
+    return bool(ct.WinDLL("user32").GetAsyncKeyState(0x45) & 0x8000)
+
+
+def attempt_key(steam,stop,pressed_at):
+    """Let BL2 process the physical E. Assist only the same blocked level exit."""
+    pid = steam.get("pid")
+    if not pid or steam.get("role")!="host" or steam.get("build")!="9218157":
+        return ""
+    deadline = pressed_at + _KEY_WINDOW
+    try:
+        if stop.is_set() or not 0 <= time.monotonic()-pressed_at <= _KEY_CAPTURE or not live.in_foreground(pid):
+            return ""
+        # Capture aim without queuing behind a map scan. This handle cannot write.
+        # _send_once will reacquire the lock and recheck the full ticket.
+        with live._session(steam["folder"],serialize=False) as s:
+            ticket = _snapshot(s,steam)
+            if not ticket.menus or time.monotonic()-pressed_at > _KEY_CAPTURE:
+                return ""
+            _layout(s,ticket.members[0][0])
+            released = False
+            while True:
+                if stop.is_set() or not live.in_foreground(pid):
+                    return ""
+                down = _use_down()
+                if down and released:
+                    return ""
+                released = not down
+                now = time.monotonic()
+                if now >= deadline or any(_travel_state(s,ticket.game)):
+                    return ""
+                if released and now-pressed_at >= _NATIVE_WAIT:
+                    break
+                if stop.wait(.016):
+                    return ""
+            if _snapshot(s,steam)!=ticket or stop.is_set() or not live.in_foreground(pid):
+                return ""
+    except tp._ERRORS:
+        # An unverified interaction is never a request to repeat E.
+        return ""
+    return _send_once(steam,ticket,stop,deadline)
+
+
+def _send_once(steam,ticket,stop,deadline):
+    _check(not stop.is_set() and time.monotonic()<deadline and live.in_foreground(steam["pid"]))
     with live._session(steam["folder"],change=bool(ticket.menus)) as s:
         _check(_snapshot(s,steam)==ticket)
         _layout(s,ticket.members[0][0])

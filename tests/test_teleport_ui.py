@@ -478,6 +478,28 @@ class TeleportTests(unittest.TestCase):
         self.assertEqual(p.travel_category, "objective")
         self.assertIsNone(p.travel_key)
 
+    def test_area_hint_on_other_tabs_preserves_selection_and_does_not_hide_blockers(self):
+        p = self.panel
+        station = Destination("ride",(1,2,3),category="ride")
+        zone = Destination("zone",(15,12,4),label="Incontra Sir Hammerlock",radius=1700)
+        p.travel = Map((station,))
+        p.draw()
+        p.travel = Map((station,zone))
+        p.draw()
+        self.assertIn("Apri Obiettivi",p.title.call_args.args[1])
+        self.assertIn(zone.label,p.title.call_args.args[1])
+        self.assertEqual((p.travel_category,p.travel_key),("ride","ride"))
+        p.travel_reading = True
+        p.draw()
+        self.assertIn("in corso",p.title.call_args.args[1])
+        p.travel_reading = False
+        p.travel = Map((station,replace(zone,allowed=False)),status="Scendi dal veicolo.")
+        p.draw()
+        self.assertEqual(p.title.call_args.args[1],p.travel.status)
+        p.buttons["Obiettivi  ·  1"]()
+        self.assertEqual(p.travel_key,zone.key)
+        p.request_travel.assert_not_called()
+
     def test_selected_key_follows_sort_and_resize_without_using_stale_position(self):
         p = self.panel
         points = tuple(Destination(str(i),(i*100,2,3),category="fast") for i in range(13))

@@ -304,6 +304,91 @@ class HostEscapeTests(unittest.TestCase):
             s.writes.append((addr,new))
         s._float_change = resize
 
+    def test_manual_noclip_requires_game_focus_before_activation(self):
+        s = self.s
+        notify = Mock()
+        with patch.object(live,"in_foreground",return_value=False),self.assertRaises(PatchError):
+            live.ghost_for_escape("fixture",self.stop,s.pid,on_active=notify)
+        notify.assert_not_called()
+        self.stop.wait.assert_not_called()
+        self.assertFalse(s.writes)
+
+    def test_manual_noclip_has_no_timeout_and_survives_focus_change_until_stopped(self):
+        s = self.s
+        now = [0.]
+        flight,blocking = s.pawn+0x9C,s.pawn+0xBF
+        def activated():
+            self.assertEqual(s.writes,[(flight,4),(blocking,8)])
+        notify = Mock(side_effect=activated)
+        def advance(_):
+            notify.assert_called_once_with()
+            self.assertEqual((s.memory[flight],s.memory[blocking]),(4,8))
+            now[0] += 3600.
+            if self.stop.wait.call_count == 2:
+                live.in_foreground.return_value = False
+            if self.stop.wait.call_count >= 5:
+                self.stop.is_set.return_value = True
+                return True
+            return False
+        self.stop.wait.side_effect = advance
+        with patch.object(live.time,"monotonic",side_effect=lambda:now[0]):
+            self.assertTrue(live.ghost_for_escape("fixture",self.stop,s.pid,on_active=notify))
+        notify.assert_called_once_with()
+        self.assertEqual(self.stop.wait.call_count,5)
+        self.assertEqual(s.writes,[(flight,4),(blocking,8),(blocking,0x58),(flight,2)])
+
+    def _interrupt_noclip(self,field,value):
+        s = self.s
+        s.writes.clear()
+        self.stop.wait.reset_mock()
+        def interrupt(_):
+            self.assertEqual(self.stop.wait.call_count,1,"The interrupted flight must stop immediately")
+            self.assertEqual(s.writes,[(s.pawn+0x9C,4),(s.pawn+0xBF,8)])
+            s.memory[field] = value
+            return False
+        self.stop.wait.side_effect = interrupt
+        try:
+            live.ghost_for_escape("fixture",self.stop,s.pid)
+        except PatchError:
+            # A stale session can report an error after the cleanup attempt.
+            pass
+        self.stop.wait.assert_called_once()
+
+    def test_manual_noclip_restores_on_host_loss_or_loading_same_level(self):
+        s = self.s
+        for field,value in ((s.world+0x370,3),(s.world+0x418,1)):
+            with self.subTest(field=field),patch.dict(s.memory):
+                self._interrupt_noclip(field,value)
+                self.assertEqual(s.writes,[(s.pawn+0x9C,4),(s.pawn+0xBF,8),
+                                           (s.pawn+0xBF,0x58),(s.pawn+0x9C,2)])
+
+    def test_manual_noclip_keeps_engine_movement_when_flight_ends(self):
+        s = self.s
+        self._interrupt_noclip(s.pawn+0x9C,3)
+        self.assertEqual(s.memory[s.pawn+0x9C],3)
+        self.assertEqual(s.writes,[(s.pawn+0x9C,4),(s.pawn+0xBF,8),(s.pawn+0xBF,0x58)])
+
+    def test_manual_noclip_never_reapplies_when_game_restores_collision(self):
+        s = self.s
+        self._interrupt_noclip(s.pawn+0xBF,0x58)
+        self.assertEqual(s.memory[s.pawn+0xBF],0x58)
+        self.assertEqual(s.writes,[(s.pawn+0x9C,4),(s.pawn+0xBF,8),(s.pawn+0x9C,2)])
+
+    def test_partial_collision_restore_preserves_unrelated_flags_before_landing(self):
+        s = self.s
+        for bit in (0x10,0x40):
+            with self.subTest(bit=bit),patch.dict(s.memory):
+                self._interrupt_noclip(s.pawn+0xBF,0x88|bit)
+                self.assertEqual(s.writes[-2:],[(s.pawn+0xBF,0xD8),(s.pawn+0x9C,2)])
+
+    def test_manual_noclip_never_restores_on_another_level_or_another_player(self):
+        s = self.s
+        for field,value in ((s.pc+0x190,self.other),(s.world+0x420,s.add("Level")),
+                            (s.pawn+0x3EC,s.guest),(self.cylinder+0x28,self.other)):
+            with self.subTest(field=field),patch.dict(s.memory):
+                self._interrupt_noclip(field,value)
+                self.assertEqual(s.writes,[(s.pawn+0x9C,4),(s.pawn+0xBF,8)])
+
     def test_local_escape_restores_host_or_solo_hunter_without_guest_writes(self):
         s = self.s
         for mode,count in ((0,1),(2,2)):

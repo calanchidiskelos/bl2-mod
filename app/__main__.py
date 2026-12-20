@@ -199,6 +199,9 @@ class Dashboard(EnginePanel, TeleportPanel, MissionPanel, SessionPanel, GatePane
                 self.add(a.get("reason","")+("  "+a["map"] if a.get("map") else ""))
             self.steam,self.area=s,a
             self.last_check=now()
+        if (self.steam.get("pid")!=getattr(self,"exit_key_pid",None)
+                or self.steam.get("role") in ("guest","solo")):
+            self.exit_key_pid=None
         missions=getattr(self.engine,"missions_active",False)
         header=(self.steam.get("status"),self.steam.get("pid"),self.steam.get("role"),
                 self.steam.get("character"),self.area.get("map"))
@@ -210,6 +213,7 @@ class Dashboard(EnginePanel, TeleportPanel, MissionPanel, SessionPanel, GatePane
 
     def reload_sources(self):
         self.revision+=1
+        self.exit_key_pid=None
         self.init_teleport()
         self.steam,self.area={},{}
         self.last_check=""
@@ -351,7 +355,7 @@ class Dashboard(EnginePanel, TeleportPanel, MissionPanel, SessionPanel, GatePane
                 self.box(12,mid-10,3,20,GOLD,1)
             icon(self,k,27,mid-9,GOLD if active else DIM,.85)
             self.txt(60,mid,TITLES[i],15,GOLD if active else DIM,"b")
-            if i==9 and self.engine.missions_active:
+            if (i==9 and self.engine.missions_active) or (i==6 and self.ghost_active):
                 self.oval(172,mid-4,8,8,GREEN)
             if not (self.escaping or self.action_pending or self.confirming):
                 self.hot(12,y,LEFT-24,height,lambda i=i:self.nav(i))
@@ -598,6 +602,9 @@ def main():
         root.mainloop()
     finally:
         overlay.stop()
+        dashboard.stop_ghost.set()
+        if dashboard.ghost_worker is not None and dashboard.ghost_worker.is_alive():
+            dashboard.ghost_worker.join()
         dashboard.engine.stop()
 
 

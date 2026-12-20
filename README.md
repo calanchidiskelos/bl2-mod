@@ -1,4 +1,4 @@
-# BL2 Mod 0.5.3
+# BL2 Mod 0.5.4
 
 Gestore e pannello F8 per **Borderlands 2 su Steam, Windows, build 9218157**. Richiedono Python a 64 bit con Tk. Il modulo locale `bl2_sdk` usa la libreria standard. L’installazione non scarica PythonSDK, non sostituisce file del gioco e non carica codice nel processo di Borderlands 2.
 
@@ -26,19 +26,33 @@ Il gioco gestisce la sincronizzazione dei nemici, degli oggetti e del diario. La
 
 ## Cambio mappa in cooperativa
 
-**Sessione → Cambia mappa** è un tentativo sperimentale dell’host di attraversare un’uscita con la squadra quando un compagno ha un menu aperto. Il comando è riservato all’host in BL2 Mod. I comandi nativi del gioco rimangono disponibili. Non è un’opzione permanente.
+L’host può provare ad attraversare un’uscita con la squadra anche se un compagno ha un menu aperto. Accordati prima con gli altri giocatori. Il viaggio può interrompere le loro operazioni. Chiudi i tuoi menu e disattiva l’accettazione delle missioni prima di usare questa funzione sperimentale.
 
-1. Accordati con i compagni. Il viaggio può interrompere le loro operazioni. Disattiva l’accettazione delle missioni e chiudi i tuoi menu.
+### Con il tasto E
+
+1. Da host apri **F8 → Sessione**, attiva **Spostamento con E** e conferma una volta. Puoi attivarlo anche lontano dall’uscita.
+2. Nascondi il pannello con **F8**. A piedi, mira all’uscita finché compare **[E] Spostamento**. Premi e rilascia **E** una sola volta.
+3. Mantieni la mira e lascia il gioco in primo piano. Potresti vedere per un attimo un avviso di annullamento prima che parta il conto alla rovescia.
+
+Il tasto conserva la sua funzione nel gioco. Se un compagno ha un menu aperto e il viaggio normale non parte, il pannello verifica nuovamente gruppo e uscita e riprova una sola volta dopo il rilascio, senza chiedere altre conferme. Una pressione prolungata, la perdita del primo piano o un cambio di bersaglio possono impedire il tentativo. Serve il comando di interazione predefinito su **E**.
+
+L’opzione è spenta all’avvio. Puoi spegnerla in **Sessione**. Si disattiva se il pannello si chiude, cambia il processo di BL2 o vieni rilevato come ospite o in singolo. Il pannello controlla lo stato di **E** solo col gioco in primo piano e la funzione abilitata. Non registra le pressioni.
+
+### Con il pulsante Cambia mappa
+
+1. Puoi usare il pulsante anche con **Spostamento con E** disattivato.
 2. Mira a un’uscita finché compare **[E] Spostamento**. Premi **F8**, apri **Sessione** e premi **Aggiorna**. Verifica la destinazione e il numero di compagni nei menu.
 3. Premi **Cambia mappa** e conferma. Torna al gioco con **Alt+Tab** entro 15 secondi e mantieni la mira sulla stessa uscita. Lascia che il programma prema **E** una volta. Tieni BL2 in primo piano fino al caricamento.
 
 Durante il conto alla rovescia il pannello riconosce l’uscita scelta anche quando BL2 non indica chi ha avviato il viaggio. Segue entrambi i timer per un massimo di 10 secondi dopo il comando. In **Ultimo tentativo** distingue un avvio non rilevato, un conto interrotto e l’inizio del caricamento. Verifica l’arrivo direttamente nel gioco. Se BL2 segnala nuovamente un menu, il pannello interrompe il tentativo senza inviare altri comandi.
 
-Se il pulsante resta grigio, leggi il messaggio sotto la destinazione. L’indicatore ECHO visibile durante il gioco è compatibile con lo spostamento. L’inventario dell’host, le finestre che catturano i comandi e i filmati in corso bloccano il tentativo. Dopo averli chiusi, mira di nuovo all’uscita e premi **Aggiorna** nel pannello. Premere direttamente **E** nel gioco mantiene i normali controlli di Borderlands 2.
+Se il pulsante resta grigio, leggi il messaggio sotto la destinazione. L’indicatore ECHO visibile durante il gioco è compatibile con lo spostamento. L’inventario dell’host, le finestre che catturano i comandi e i filmati in corso bloccano il tentativo. Dopo averli chiusi, mira di nuovo all’uscita e premi **Aggiorna** nel pannello.
 
 Durante il tentativo il programma modifica per pochi secondi il segnale dei menu nella copia della sessione dell’host. Controlla l’identità dei compagni e interrompe il tentativo se rileva un salvataggio, uno scambio, un duello o un cambio di gruppo. Il gioco decide se il viaggio può partire. Il comando non sblocca DLC o destinazioni. Se il viaggio non parte, il pannello prova a ripristinare i segnali ancora associati agli stessi giocatori nella stessa mappa. Se il blocco persiste dopo un tentativo, fate riaprire e chiudere il menu al compagno. L’annullamento nel pannello non revoca un comando già inviato.
 
 ## Teletrasporto
+
+I rombi con il cerchio si trovano nella scheda **Obiettivi**. Se una zona di ricerca ha un punto di arrivo disponibile mentre guardi un’altra scheda, il pannello te lo segnala sotto il titolo.
 
 Apri **Strumenti → Teletrasporto** in singolo o da host. In cooperativa sia il salto sia il ritorno riguardano il solo personaggio dell’host. Un evento di missione attivato all’arrivo può comunque coinvolgere il gruppo. Il pannello mantiene ferma la vista mentre controlla se sono cambiati zona, obiettivi o registrazioni note. Usa **Aggiorna** o **F5** per ricalcolare le distanze e cercare nuovi punti dopo uno spostamento. Prima di confermare fermati a piedi su terreno stabile. La destinazione viene verificata di nuovo prima del salto.
 
@@ -63,10 +77,12 @@ Per una registrazione scegli **Teletrasporto → ECHO**, controlla la distanza d
 ## Missioni secondarie
 
 - **Dalla mappa** mostra le offerte secondarie riconosciute nella zona caricata. Seleziona un titolo, premi **Accetta** e conferma. Se un personaggio ha altre proposte, apri il dialogo per visualizzarle. La selezione vale per una sola missione.
-- **Ignote** legge le voci non scoperte quando il diario del gioco è aperto. Lascia visibili le righe nel diario, torna con **F8** e premi **Aggiorna**. Questa scheda è di sola consultazione. Il rilevamento delle voci ignote è stato provato su dati simulati.
+- **Ignote** mostra i titoli delle secondarie non scoperte visibili nel diario, comprese le righe che BL2 aggiunge fuori dall’elenco delle missioni iniziate. Lascia aperto il diario, torna con **F8** e premi **Aggiorna**. La scheda è di sola consultazione. Un titolo può apparire qui anche se manca un’offerta raggiungibile nella zona attuale.
 - **In dialogo** offre l’opzione separata **Accetta secondarie**. Se la attivi, lascia BL2 in primo piano con la proposta aperta. Il pannello accetta in sequenza le secondarie finché il gioco le mostra. L’opzione resta attiva per i dialoghi successivi fino alla disattivazione o all’interruzione della sessione.
 
 Dopo la conferma di una singola missione, torna al gioco con **F8**, chiudi il diario e mira al personaggio o alla bacheca. Il pannello usa **E**, le frecce e **Invio** quando riconosce l’offerta. Se sei lontano, la conferma autorizza anche un tentativo di spostamento temporaneo del solo personaggio che controlli, in singolo o da host. Questo sostituisce il precedente punto di ritorno e può esporre il personaggio ai nemici. Dopo l’accettazione chiudi la proposta e fermati per il rientro. Se il rientro si interrompe, controlla **Teletrasporto → Torna alla partenza**.
+
+Il pannello indica separatamente avvicinamento, mira, apertura, verifica nel diario e rientro. Se BL2 ha già registrato la missione, anche tramite un compagno, il pannello smette di inviare comandi per accettarla. **Interrompi** durante il rientro lascia la missione nel diario. Se il tempo scade, leggi **Ultimo esito** prima di riprovare.
 
 Le missioni principali, le consegne e la scelta delle ricompense restano manuali. Evita input simultanei. Una missione accettata può cambiare l’obiettivo seguito, avviare eventi o far partire un timer. Spegnere l’opzione non annulla le missioni già accettate.
 
@@ -78,7 +94,9 @@ Le missioni principali, le consegne e la scelta delle ricompense restano manuali
 | [Deathtrap](mods/deathtrap/README.md) | Salute, danni base e velocità di volo regolabili separatamente per il robot di Gaige. |
 | [Basta Uno](mods/basta-uno/README.md) | Un interruttore per i controlli di presenza riconosciuti, quando ospiti la cooperativa. |
 
-**Strumenti → [Sblocco](mods/sblocco/README.md)** propone due tentativi temporanei se rimani incastrato. **Strumenti → Sessione** permette di scegliere Offline nel gioco dalla pausa in singolo. Steam resta nelle sue impostazioni correnti. Se «Creazione sessione online» impedisce di aprire il menu, il comando esterno non è disponibile.
+**F8 → [Sblocco](mods/sblocco/README.md)** offre **Passaggio stretto** per 8 secondi e **Noclip** senza scadenza. Attiva e disattiva Noclip manualmente. Riattiva le collisioni sopra un terreno libero prima di cambiare mappa.
+
+**Strumenti → Sessione** permette di scegliere Offline nel gioco dalla pausa in singolo. Steam resta nelle sue impostazioni correnti. Se «Creazione sessione online» impedisce di aprire il menu, il comando esterno non è disponibile.
 
 ## Salvataggi e ripristino
 

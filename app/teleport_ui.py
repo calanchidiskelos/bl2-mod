@@ -283,6 +283,12 @@ class TeleportPanel:
         status = data.status if data else "Lettura non riuscita. Premi Aggiorna per riprovare."
         if self.travel_reading:
             status = "Aggiornamento delle destinazioni in corso…"
+        elif self.travel_category != "objective":
+            zones = [p for p in groups["objective"] if getattr(p,"radius",0) and p.allowed]
+            if len(zones)==1:
+                status = f"Apri Obiettivi per vedere la zona «{zones[0].label}»."
+            elif zones:
+                status = f"Apri Obiettivi per vedere le {len(zones)} zone di ricerca."
         self.title("Teletrasporto",status,"Sperimentale")
         if self.w < 950 or self.h < 630:
             self.txt(left,280,"Ingrandisci il pannello per vedere le destinazioni.",15,DIM,limit=width)

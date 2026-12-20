@@ -1,4 +1,4 @@
-"""F8 for the existing Tk panel and the windowed Steam BL2 game."""
+"""F8 for the Tk panel and optional host exit requests from the BL2 window."""
 import ctypes as ct
 from ctypes import wintypes as w
 import os
@@ -6,6 +6,7 @@ import tkinter as tk
 
 
 _F8 = 0x77
+_E = 0x45
 _TIP = "F8 · Mostra o nascondi il pannello in Borderlands 2."
 
 
@@ -64,8 +65,8 @@ class _Windows:
         self._position = bind("SetWindowPos",w.BOOL,w.HWND,w.HWND,ct.c_int,ct.c_int,
                               ct.c_int,ct.c_int,w.UINT)
 
-    def down(self):
-        return bool(self._key(_F8) & 0x8000)
+    def down(self, key=_F8):
+        return bool(self._key(key) & 0x8000)
 
     def owned(self, hwnd, pid):
         owner = w.DWORD()
@@ -128,6 +129,7 @@ class Overlay:
         self._api = self._job = self._panel = None
         self._pid = self._game = self._home = None
         self._armed = self._hidden = self._pinned = self._initial = False
+        self._exit_armed = False
 
     def start(self):
         if self._api is not None or os.name != "nt":
@@ -153,7 +155,7 @@ class Overlay:
             pass
         self._api = self._panel = self._pid = self._game = None
         self._home = None
-        self._hidden = self._pinned = self._armed = False
+        self._hidden = self._pinned = self._armed = self._exit_armed = False
 
     def _pin(self, enabled):
         temporary = enabled and not self.dashboard.pin
@@ -178,7 +180,7 @@ class Overlay:
             self._size(self._home)
         self._home = None
         self._pid = self._game = None
-        self._hidden = self._armed = False
+        self._hidden = self._armed = self._exit_armed = False
 
     def _ready(self, focus):
         api, panel, game = self._api, self._panel, self._game
@@ -214,6 +216,17 @@ class Overlay:
         self._api.show(self._panel,7)  # SW_SHOWMINNOACTIVE, still reachable on the taskbar.
         self._hidden = True
 
+    def _blocked(self):
+        d = self.dashboard
+        return (d.closing or d.confirming or d.escaping or d.action_pending
+                or self.root.grab_current() is not None)
+
+    def _exit_enabled(self, pid):
+        d = self.dashboard
+        return (getattr(d,"exit_key_pid",None) == pid and d.steam.get("role") == "host"
+                and d.steam.get("status") == "running" and d.steam.get("pid") == pid
+                and not d.engine.missions_active)
+
     def _poll(self):
         api, dashboard = self._api, self.dashboard
         steam = dashboard.steam
@@ -222,6 +235,8 @@ class Overlay:
             pid = None
         if self._game and (pid != self._pid or not api.owned(self._game,pid)):
             self._restore()
+        # A release only arms E for the very next eligible poll in this window.
+        exit_armed, self._exit_armed = self._exit_armed, False
         if not pid:
             return 320
         if not self._game:
@@ -230,8 +245,7 @@ class Overlay:
                 return 320
             self._pid, self._initial = pid, True
         focus = api.foreground()
-        blocked = (dashboard.confirming or dashboard.escaping or dashboard.action_pending
-                   or self.root.grab_current() is not None)
+        blocked = self._blocked()
         if blocked or not self._ready(focus):
             self._armed = False
             if not blocked or dashboard.escaping:
@@ -246,11 +260,19 @@ class Overlay:
             self._hidden = False
         current = api.foreground() == focus
         self._pin(bool(self._home) and not minimized and current)
-        # Only the high bit for F8, and only while a verified window has focus.
+        # F8 takes precedence. Never sample E in the panel or forward it to BL2.
         if not current:
             self._armed = False
         elif not api.down():
             self._armed = True
+            if focus == self._game and self._exit_enabled(pid) and api.foreground() == focus:
+                pressed = api.down(_E)
+                if api.foreground() == focus:
+                    self._exit_armed = not pressed
+                    if (pressed and exit_armed and not self._blocked()
+                            and self._exit_enabled(pid) and self._ready(focus)):
+                        dashboard.request_exit_key()
+                    return 15
         elif self._armed:
             self._armed = False
             if minimized:
@@ -262,9 +284,13 @@ class Overlay:
     def _tick(self):
         self._job = None
         if not self._api or self.dashboard.closing:
+            self._exit_armed = False
             return
         try:
-            self._panel = self._api.panel(self.root)
+            panel = self._api.panel(self.root)
+            if panel != self._panel:
+                self._exit_armed = False
+            self._panel = panel
             delay = self._poll() if self._panel else 320
             self._job = self.root.after(delay,self._tick)
         except (OSError,tk.TclError):

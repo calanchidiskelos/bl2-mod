@@ -358,6 +358,8 @@ class EnginePanel:
         self.engine.missions.stop()
         if self.action_pending:
             self.closing = True
+            if hasattr(self,"stop_ghost"):
+                self.stop_ghost.set()
             return
         super().exit_app()
 
@@ -405,7 +407,7 @@ class EnginePanel:
         if self.page == 8 and not self.travel:
             self._travel_refresh()
         if self.closing:
-            self.root.destroy()
+            getattr(self,"_close_after_workers",self.root.destroy)()
             return
         if error:
             self.add(error)
@@ -424,7 +426,9 @@ class EnginePanel:
 
     def cancel_single(self):
         if self.page == 9 and self.engine.single_active:
-            self.missions_last = self.missions_note = self.engine.single.stop()
+            single = self.engine.single
+            self.missions_note = (single.stop("Rientro interrotto.") if single.last else single.stop())
+            self.missions_last = " · ".join(filter(None,(single.last,self.missions_note)))
             self.add(self.missions_note)
             self.tell(self.missions_note)
             self.refresh_now()

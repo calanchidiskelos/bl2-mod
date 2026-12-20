@@ -3,7 +3,7 @@
 Sblocco and shared gameplay settings require a solo session or a verified
 local co-op host. The offline switch retains the strict solo checks.
 """
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import ctypes as ct
 from ctypes import wintypes as w
 from hashlib import sha256
@@ -62,8 +62,9 @@ def _check_path(exe, expected):
 
 
 @contextmanager
-def _session(folder, change=False):
-    with _lock:
+def _session(folder, change=False, *, serialize=True):
+    # A long-lived Noclip handle must not block other mods between checks.
+    with _lock if serialize else nullcontext():
         _require(os.name == "nt", "Serve Windows.")
         info = steam_bl2.probe(folder)
         pid = info["pid"]
@@ -503,7 +504,7 @@ def _physics_flag(session,pawn,*,movement,before,after):
     if movement:
         _require((before,after) in {(1,4),(2,4),(4,2)})
     else:
-        _require((before,after) in {(0x50,0),(0,0x50)})
+        _require((before,after) in {(0x50,0),(0,0x50),(0x10,0x50),(0x40,0x50)})
     v = session._read(pawn+offset,1)[0]
     _require((v & mask) == before,"Movimento cambiato durante lo sblocco.")
     data = bytes([(v & ~mask) | after])
@@ -516,9 +517,9 @@ def _physics_flag(session,pawn,*,movement,before,after):
              "Il gioco non ha confermato il valore temporaneo.")
 
 
-def ghost_for_escape(folder, stop, pid):
-    """Four-second geometry escape for the local player. Always restore blocking first."""
-    with _session(folder, change=True) as session:
+def ghost_for_escape(folder, stop, pid, *, on_active=None):
+    """Keep local flight until stopped or the controlled pawn is no longer valid."""
+    with _session(folder, change=True, serialize=False) as session:
         _require(session.pid == pid and in_foreground(pid), "Torna alla finestra del gioco.")
         identity, radius, mode = session.collision()
         pawn = identity[1]
@@ -536,15 +537,20 @@ def ghost_for_escape(folder, stop, pid):
                 return False
             blocking = True
             _physics_flag(session,pawn,movement=False,before=0x50,after=0)
-            until = time.monotonic()+4
-            while not stop.wait(0.04) and time.monotonic()<until:
+            if on_active is not None:
+                on_active()
+            # Opening F8 or switching windows is how the user gets to Disattiva.
+            # Only observe here. Never force the mode back on after a game change.
+            while not stop.wait(0.10):
                 current,_,physics=session.collision()
-                if current!=identity or physics!=4 or not in_foreground(pid):
+                if current!=identity or physics!=4 or session._read(pawn+0xBF,1)[0] & 0x50:
                     break
         finally:
             _restore_target(session,identity)
-            if blocking and session._read(pawn+0xBF,1)[0] & 0x50 == 0:
-                _physics_flag(session,pawn,movement=False,before=0,after=0x50)
+            # BL2 may already have restored one of the two collision flags.
+            masked = session._read(pawn+0xBF,1)[0] & 0x50
+            if blocking and masked != 0x50:
+                _physics_flag(session,pawn,movement=False,before=masked,after=0x50)
             _require(session._read(pawn+0xBF,1)[0] & 0x50 == 0x50,
                      "Collisioni non confermate. Ricarica la partita.")
             _restore_target(session,identity)

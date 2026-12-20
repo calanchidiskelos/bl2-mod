@@ -14,7 +14,7 @@ class ExitTests(unittest.TestCase):
     def setUp(self):
         self.s = s = TravelSession()
         self.steam = dict(pid=s.pid,folder="fixture",status="running",build="9218157",role="host")
-        self.enterContext(patch.object(ex.live,"_session",side_effect=s.session))
+        self.sessions = self.enterContext(patch.object(ex.live,"_session",side_effect=s.session))
         self.focus = self.enterContext(patch.object(ex.live,"in_foreground",return_value=True))
         self.enterContext(patch.object(ex.tp,"_process",side_effect=lambda s:s.identity))
         self.real_bind = ex.mission_use._bindings
@@ -22,6 +22,7 @@ class ExitTests(unittest.TestCase):
         self.bind = self.enterContext(patch.object(ex.mission_use,"_bindings"))
         self.prompt = self.enterContext(patch.object(ex.mission_use,"_prompt"))
         self.keys = self.enterContext(patch.object(ex,"MissionKeys")).return_value
+        self.down = self.enterContext(patch.object(ex,"_use_down",create=True,return_value=False))
         self.stop = Mock()
         self.stop.wait.return_value = self.stop.is_set.return_value = False
         self.game = game = s.add("WillowCoopGameInfo")
@@ -65,6 +66,92 @@ class ExitTests(unittest.TestCase):
         self.assertFalse(self.s.writes)
         self.keys.press.assert_not_called()
         return ticket
+
+    def test_key_only_retries_after_release_for_an_exit_blocked_by_guest_menu(self):
+        before = self.s.memory.copy()
+        def held():
+            if self.down.call_count <= 2:
+                self.assertFalse(self.s.writes)
+                self.keys.press.assert_not_called()
+            return self.down.call_count == 1
+        self.down.side_effect = held
+        def use(key):
+            self.assertGreaterEqual(self.down.call_count,2)
+            self.assertEqual(self.s.writes,[0])
+        self.keys.press.side_effect = use
+        ex.attempt_key(self.steam,self.stop,self.timer)
+        self.keys.press.assert_called_once_with("use")
+        first,final = self.sessions.call_args_list
+        self.assertEqual(first.kwargs,{"serialize":False})
+        self.assertEqual(final.kwargs,{"change":True})
+        self.assertEqual(self.s.writes,[0,1])
+        self.assertEqual(self.s.memory,before)
+
+    def test_key_preserves_ordinary_use_outside_a_blocked_host_exit(self):
+        s = self.s
+        for field,value in ((s.guest+ex._MENU,0),(s.pc+0xCA4,0),(s.pc+0xCA4,s.other),
+                            (s.pri+ex._MENU,1),(s.world+0x370,3),(self.game+0x48C,2),
+                            (self.game+0x4A4,s.pc),(s.world+0x418,1)):
+            with self.subTest(field=field,value=value), patch.dict(s.memory,{field:value}):
+                self.assertEqual(ex.attempt_key(self.steam,self.stop,self.timer),"")
+        with patch.dict(self.steam,role="guest"):
+            self.assertEqual(ex.attempt_key(self.steam,self.stop,self.timer),"")
+        self.focus.return_value = False
+        self.assertEqual(ex.attempt_key(self.steam,self.stop,self.timer),"")
+        self.focus.return_value = True
+        self.assertEqual(ex.attempt_key(self.steam,self.stop,self.timer-60),"")
+        self.assertFalse(s.writes)
+        self.keys.press.assert_not_called()
+
+    def test_key_never_retries_a_long_press(self):
+        self.down.return_value = True
+        try:
+            ex.attempt_key(self.steam,self.stop,self.timer)
+        except PatchError:
+            pass
+        self.down.assert_called()
+        self.assertFalse(self.s.writes)
+        self.keys.press.assert_not_called()
+
+    def test_key_second_physical_press_cancels_the_previous_attempt(self):
+        self.down.side_effect = lambda:self.down.call_count == 2
+        self.assertEqual(ex.attempt_key(self.steam,self.stop,self.timer),"")
+        self.assertGreaterEqual(self.down.call_count,2)
+        self.assertFalse(self.s.writes)
+        self.keys.press.assert_not_called()
+
+    def test_key_rechecks_same_exit_focus_role_and_native_travel_after_release(self):
+        s = self.s
+        # Both stations are valid and have the same visible name.
+        other = s.add("LevelTravelStation")
+        s.memory.update({other+0xE0:s.world,other+0x28:s.level,other+0x424:s._uint(self.station+0x424)})
+        s.fill(other+0x60,(95.,110.,195.))
+        for event,updates in (
+                ("aim",{s.pc+0xCA4:other}), ("menu closed",{s.guest+ex._MENU:0}),
+                ("host menu",{s.pri+ex._MENU:1}), ("guest",{s.world+0x370:3}),
+                ("countdown",{self.game+0x48C:2}), ("native exit",{self.game+0x4A4:s.pc}),
+                ("focus",{}), ("cancel",{})):
+            with self.subTest(event=event),patch.dict(s.memory):
+                self.down.reset_mock()
+                self.focus.return_value = True
+                self.stop.is_set.return_value = self.stop.wait.return_value = False
+                def release():
+                    if self.down.call_count == 1:
+                        return True
+                    s.memory.update(updates)
+                    if event == "focus":
+                        self.focus.return_value = False
+                    if event == "cancel":
+                        self.stop.is_set.return_value = self.stop.wait.return_value = True
+                    return False
+                self.down.side_effect = release
+                try:
+                    ex.attempt_key(self.steam,self.stop,self.timer)
+                except PatchError:
+                    pass
+                self.assertGreaterEqual(self.down.call_count,2)
+                self.assertFalse(s.writes)
+                self.keys.press.assert_not_called()
 
     def test_exact_exit_one_local_use_then_restore_if_still_in_level(self):
         ticket = self.preview()

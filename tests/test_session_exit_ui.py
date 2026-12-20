@@ -20,7 +20,7 @@ class SessionExitTests(unittest.TestCase):
         p.engine = Mock(missions_active=False)
         p.steam = dict(pid=42,folder="fixture",status="running",build="9218157",role="host")
         for name in ("after", "add", "draw", "poll", "refresh_now", "title", "button",
-                     "box", "oval", "txt", "tag"):
+                     "box", "oval", "txt", "tag", "switch"):
             setattr(p, name, Mock())
         self.enterContext(patch.object(ui,"icon"))
         self.confirm = self.enterContext(patch.object(ui.messagebox,"askokcancel",return_value=True))
@@ -63,6 +63,83 @@ class SessionExitTests(unittest.TestCase):
         self.p.request_offline()
         for fn in (self.recent,self.pause,self.confirm,self.launch,self.offline,self.attempt):
             fn.assert_not_called()
+
+    def test_key_opt_in_does_not_require_aim_and_can_be_switched_off_without_confirmation(self):
+        p = self.p
+        self.inspect.return_value = ("Mira all’uscita.",None)
+        self.assertIsNone(self.refresh()["Cambia mappa"])
+        self.assertIn("Spostamento con E",self.labels())
+        self.assertIsNone(p.exit_key_pid)
+        self.assertFalse(p.switch.call_args.args[2])
+        toggle = p.switch.call_args.args[3]
+        self.confirm.return_value = False
+        toggle()
+        self.assertIsNone(p.exit_key_pid)
+        self.assertEqual(self.confirm.call_args.kwargs["default"],"cancel")
+        self.assertIn("senza altre conferme",self.confirm.call_args.args[1])
+        self.confirm.return_value = True
+        toggle()
+        self.assertEqual(p.exit_key_pid,42)
+        self.buttons()
+        self.assertTrue(p.switch.call_args.args[2])
+        toggle()
+        self.assertIsNone(p.exit_key_pid)
+        self.assertEqual(self.confirm.call_count,2)
+        self.launch.assert_not_called()
+
+    def test_key_skips_disabled_wrong_session_missions_and_pending_actions(self):
+        p = self.p
+        p.request_exit_key()
+        p.exit_key_pid = 42
+        for field,value in (("role","guest"),("role","solo"),("pid",43),("build","other"),("status","installed")):
+            with patch.dict(p.steam,{field:value}):
+                p.request_exit_key()
+        for field in ("escaping","action_pending","closing","confirming","exit_pending","offline_pending"):
+            with patch.object(p,field,True):
+                p.request_exit_key()
+        p.engine.missions_active = True
+        p.request_exit_key()
+        self.launch.assert_not_called()
+
+    def test_key_operates_from_other_tab_without_opening_a_dialog_or_repeating(self):
+        p = self.p
+        p.page,p.exit_key_pid,p.busy = 4,42,True
+        with patch.object(party_exit,"attempt_key",return_value="Caricamento rilevato.") as run:
+            p.request_exit_key()
+            p.request_exit_key()
+            self.assertTrue(p.escaping and p.exit_key_pending)
+            self.launch.assert_called_once()
+            self.finish()
+            run.assert_called_once()
+            self.assertEqual(run.call_args.args[:2],(p.steam,p.stop_escape))
+            self.assertIsNot(run.call_args.args[0],p.steam)
+        self.assertEqual(p.exit_result,"E · Caricamento rilevato.")
+        self.assertFalse(p.escaping or p.exit_pending or p.exit_key_pending)
+        self.assertEqual(p.page,4)
+        self.confirm.assert_not_called()
+        self.attempt.assert_not_called()
+
+    def test_ordinary_use_keeps_the_previous_result_and_log(self):
+        p = self.p
+        p.exit_key_pid,p.exit_result = 42,"Risultato precedente"
+        with patch.object(party_exit,"attempt_key",return_value=""):
+            p.request_exit_key()
+            self.finish()
+        self.assertFalse(p.escaping or p.exit_pending or p.exit_key_pending)
+        self.assertEqual(p.exit_result,"Risultato precedente")
+        p.add.assert_not_called()
+        p.poll.assert_not_called()
+
+    def test_close_cancels_pending_key_and_waits_for_cleanup(self):
+        p = self.p
+        p.exit_key_pid = 42
+        with patch.object(party_exit,"attempt_key",return_value=""):
+            p.request_exit_key()
+            p.exit_app()
+            self.assertTrue(p.stop_escape.is_set())
+            p.root.destroy.assert_not_called()
+            self.finish()
+            p.root.destroy.assert_called_once()
 
     def test_guest_sees_only_notice_and_cannot_reuse_host_action(self):
         action = self.refresh()["Cambia mappa"]

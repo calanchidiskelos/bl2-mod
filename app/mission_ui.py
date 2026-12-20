@@ -1,4 +1,4 @@
-"""Single-player side mission panel. Drawing the page never sends input."""
+"""Solo/host side mission panel. Drawing the page never sends input."""
 from collections import Counter
 
 from art import TILE, LINE, TEXT, DIM, GOLD, GREEN, icon
@@ -38,6 +38,8 @@ class MissionPanel:
             "unknown":"Apri il diario di BL2 con le missioni ignote visibili, torna con F8 e premi Aggiorna.",
             "dialog":"Parla con un personaggio o apri la bacheca. Il pannello non avvia dialoghi.",
         }[self.quest_mode]
+        if active and self.quest_mode == "map":
+            detail = "Premi F8 per tornare a BL2. Chiudi il diario e segui le indicazioni qui sotto."
         self.title("Missioni secondarie", detail, "Singolo o host")
         tabs = (("map","Dalla mappa"),("unknown","Ignote"),("dialog","In dialogo"))
         step = (end-left+8)/len(tabs)
@@ -161,14 +163,24 @@ class MissionPanel:
         self.box(left,top,width,bottom-top,TILE,12,LINE)
         if active:
             self._quest_selection = None
-            self.txt(left+18,top+27,"Accettazione in corso",16,GREEN,"b")
+            phase = getattr(self.engine.single,"phase","")
+            title = {
+                "arrive":"Avvicinamento all’offerta",
+                "aim":"Mira al personaggio o alla bacheca",
+                "opening":"Apertura della proposta",
+                "dialog":"Verifica dell’offerta",
+                "confirm":"Verifica nel diario",
+                "return":"Missione accettata · Rientro",
+            }.get(phase,"Verifica della missione")
+            self.txt(left+18,top+27,title,16,GREEN,"b")
             self.txt(left+18,top+62," ".join(self.missions_offer.split()) or "Missione selezionata",
                      18,TEXT,"b",limit=width-36)
             self.txt(left+18,top+90," ".join(self.missions_note.split()) or "Segui le istruzioni nel gioco.",
                      15,TEXT,anchor="nw",wrap=width-36,limit=(width-36)*3)
             action = self._quest_stop if self._mission_idle() else None
             label = "Interrompi"
-            hint = "La mod segue solo la missione scelta. Puoi interrompere l’operazione in qualsiasi momento."
+            hint = ("Interrompi ferma il rientro. La missione rimane nel diario." if phase=="return" else
+                    "La mod segue solo la missione scelta. Puoi interrompere l’operazione in qualsiasi momento.")
         else:
             selected = self._quest_table(left,end,top,bottom,context,ready)
             action = None
