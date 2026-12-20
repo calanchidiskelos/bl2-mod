@@ -1,11 +1,11 @@
 """Read-only SDK and coordinator regressions on simulated BL2 objects."""
+import ast
 from contextlib import nullcontext
 from dataclasses import replace
 from pathlib import Path
-import struct
 import sys
 import unittest
-from unittest.mock import patch, Mock
+from unittest.mock import patch
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"app"))
 import bl2_sdk as sdk
@@ -23,7 +23,6 @@ class SdkTests(unittest.TestCase):
         self.ident=(((77,35),s.level,1,"Map_P.TheWorld.PersistentLevel"),*s.player(),s.gri)
         self.pos=(40.,50.,20.)
         s.put(s.source+0x60,"fff",140.,50.,20.)
-        s.put(s.pc+0x7F8,"f",512.)
         self.marker=Marker(s.level,s.source,s.side,"Una città sul ghiaccio",(140.,50.,20.),True)
         s.show(((0,0,0),(s.side,0,0),(s.other,0,0)),selected=1,eligible=2)
         self.connect=self.enterContext(patch.object(sdk.live,"_session",return_value=nullcontext(s)))
@@ -37,10 +36,10 @@ class SdkTests(unittest.TestCase):
         by_name={q.title:q for q in menu.quests}
         other=by_name["Seconda opportunità"]
         self.assertEqual(sdk.resolve(self.s,self.ident,self.pos,other).mission,self.s.other)
-        self.assertTrue(sdk.nearby(self.s,self.ident,self.pos,self.marker))
+        self.assertEqual(other.distance,100)
         self.assertEqual(bytes(self.s.memory),before)
         self.s.put(self.s.manager+0x58,"III",0,0,0)
-        self.assertEqual(sdk.menu(self.steam).quests,(by_name[self.marker.title],))
+        self.assertEqual(sdk.menu(self.steam).quests,(replace(by_name[self.marker.title],dialog=False),))
         with self.assertRaises(PatchError):
             sdk.resolve(self.s,self.ident,self.pos,other)
 
@@ -78,7 +77,7 @@ class SdkTests(unittest.TestCase):
         self.assertEqual(sdk.role(steam),"waiting")
         self.assertFalse(s.writes)
 
-    def test_open_dialog_cannot_downgrade_to_travel_when_closed(self):
+    def test_closed_dialog_invalidates_selection_even_if_icon_remains(self):
         quest = next(q for q in sdk.menu(self.steam).quests if q.title==self.marker.title)
         self.assertTrue(quest.dialog)
         self.assertEqual(quest.mission,self.s.side)
@@ -87,56 +86,77 @@ class SdkTests(unittest.TestCase):
             sdk.resolve(self.s,self.ident,self.pos,quest)
         self.assertFalse(sdk.menu(self.steam).quests[0].dialog)
 
-    def test_angles_follow_verified_offer_and_camera_height(self):
-        self.assertEqual(sdk._angles((1,1,1),50,(1,101,1),50),(0,16384))
-        self.assertEqual(sdk._angles((1,1,1),50,(101,1,1),50),(0,0))
-        self.assertEqual(sdk._angles((1,1,1),100,(1,-99,1),0),(57344,49152))
-        for goal in ((1,1,31),(float("nan"),1,1),(32,1,1000)):
-            with self.assertRaises(PatchError):
-                sdk._angles((1,1,1),50,goal,50)
-
-    def test_view_adjustment_targets_local_controller_only_after_final_checks(self):
+    def test_from_the_map_to_one_open_proposal_and_journal_on_host(self):
+        import engine
+        import single_quest
+        from unittest.mock import call
         s = self.s
-        s.handle = object()
-        s.put(s.source+0x350,"f",80.)
-        s.put(s.actor[1]+0x354,"f",44.)
-        s.put(s.pc+0x6C,"iii",1,2,0)
-        s.put(s.manager+0x58,"III",0,0,0)
-        quest = sdk.menu(self.steam).quests[0]
-        def write(handle,addr,raw,size,result):
-            self.assertIs(handle,s.handle)
-            self.assertEqual((addr,raw,size),(s.pc+0x6C,struct.pack("<ii",0,0),8))
-            result._obj.value = 8
-            return True
-        s._put = Mock(side_effect=write)
-        focus = self.enterContext(patch.object(sdk.live,"in_foreground",return_value=True))
-        self.enterContext(patch.object(sdk.tp,"_stationary",return_value=82))
-        clear = self.enterContext(patch.object(sdk.mission_use,"clear",return_value=True))
-        for enabled,free,allowed,dialog in ((False,True,True,False),(True,False,True,False),
-                                           (True,True,False,False),(True,True,True,True)):
-            focus.return_value,clear.return_value = enabled,free
+        s.show(((0,0,0),(s.side,0,0)),single=True)
+        other = replace(self.marker,mission=s.other,title="Seconda opportunità")
+        self.icons.return_value = (other,self.marker)
+        steam = dict(self.steam,role="host")
+        game = engine.Engine()
+        menu = game.poll(steam,quests=True).quests
+        self.assertEqual([(q.mission,q.dialog) for q in menu.quests],[(s.side,True),(s.other,False)])
+        before = bytes(s.memory)
+        with patch.object(engine,"_backup") as backup, patch.object(single_quest,"MissionKeys") as keys, \
+                patch.object(single_quest,"monotonic",return_value=10.) as clock, \
+                patch.object(sdk.live,"in_foreground",return_value=False) as focus:
             with self.assertRaises(PatchError):
-                sdk.face_offer(s,self.ident,replace(quest,dialog=dialog),self.marker,lambda:allowed)
-        s._put.assert_not_called()
-        sdk.face_offer(s,self.ident,quest,self.marker,lambda:True)
-        s._put.assert_called_once()
+                game.choose_one(steam,menu.quests[1])
+            backup.assert_not_called()
+            game.choose_one(steam,menu.quests[0])
+            backup.assert_called_once_with()
+            game.poll(steam,quests=True)
+            keys.assert_not_called()
+            focus.return_value = True
+            for now in (11.,11.7,12.4):
+                clock.return_value = now
+                game.poll(steam,quests=True)
+            self.assertEqual(s.memory,before)
+            self.assertTrue(game.single_active)
+            self.assertFalse(game.mission_status.last)
+            s.journal((s.side,1,1),(s.other,0,1))
+            s.put(s.manager+0x58,"III",0,0,0)
+            self.icons.return_value = (other,)
+            remaining = game.poll(steam,quests=True).quests
+            self.assertEqual([q.mission for q in remaining.quests],[s.other])
+            self.assertFalse(game.missions_active)
+            self.assertEqual(game.mission_status.last,"Accettata · "+self.marker.title)
+            keys.return_value.press.assert_called_once_with("accept")
+            self.assertTrue(all(c==call("fixture") for c in self.connect.call_args_list))
 
-    def test_arrival_requires_clearance_and_reachable_ground(self):
-        with patch.object(sdk.tp,"_size",return_value=(80.,42.)), \
-             patch.object(sdk.travel_stations,"_levels",return_value={self.s.level}), \
-             patch.object(sdk.travel_floor,"_snapshot",return_value=True), \
-             patch.object(sdk.travel_floor,"_candidates") as candidates:
-            candidates.return_value=[(145.,50.,20.), (350.,50.,300.),(510.,50.,20.)]
-            with self.assertRaises(PatchError):
-                sdk._arrive(self.s,self.ident,self.marker)
-            candidates.return_value.append((340.,50.,20.))
-            self.assertEqual(sdk._arrive(self.s,self.ident,self.marker),(340.,50.,20.))
+    def test_same_mission_on_other_source_does_not_make_remote_marker_actionable(self):
+        s = self.s
+        s.show(((0,0,0),(s.side,0,0)),single=True)
+        remote=replace(self.marker,source=s.obj("WillowAIPawn"))
+        self.icons.return_value = (remote,)
+        here,there = sdk.menu(self.steam).quests
+        self.assertTrue(here.dialog)
+        self.assertFalse(there.dialog)
+        self.assertNotEqual(here.key,there.key)
+        self.assertEqual(sdk.resolve(s,self.ident,self.pos,here).source,s.source)
+        with self.assertRaises(PatchError):
+            sdk.resolve(s,self.ident,self.pos,replace(there,dialog=True))
 
-    def test_no_return_to_a_different_origin_or_after_moving_away(self):
-        nav=sdk.tp.Navigator()
-        nav._step=Mock()
-        nav._return=(self.ident,(0.,1.,2.))
-        for trip in ((self.pos,None),(self.pos,(self.ident,(0.,1.,3.))),((900.,50.,20.),nav._return)):
-            with self.assertRaises(PatchError):
-                sdk.return_from_offer(self.s,nav,self.ident,trip,lambda:True)
-        nav._step.assert_not_called()
+    def test_sdk_has_no_movement_or_write_commands(self):
+        source = Path(sdk.__file__).read_text(encoding="utf-8")
+        allowed = {
+            "tp": {"_world","_vector"},
+            "live": {"_session","character","authority","authority_driver","party_size"},
+            "s": {"_read","_unpack","_uint","_class"},
+        }
+        forbidden = {"_step","_relocate","move","face_offer","travel_to_offer",
+                     "return_from_offer","_put","_write","WriteProcessMemory","SendInput","press"}
+        for node in ast.walk(ast.parse(source)):
+            if not isinstance(node,ast.Call):
+                continue
+            owner,_,method = ast.unparse(node.func).rpartition(".")
+            with self.subTest(line=node.lineno,method=method):
+                self.assertNotIn(method,forbidden)
+                if owner in allowed:
+                    self.assertIn(method,allowed[owner])
+                if method == "_session":
+                    # The single-argument form opens a read-only session.
+                    self.assertEqual(len(node.args),1)
+                    self.assertFalse(node.keywords)

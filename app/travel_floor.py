@@ -3,7 +3,7 @@
 Used only when there is no suitable navigation actor. A navmesh can describe
 walkable ground but cannot guarantee that a moving obstacle is absent.
 """
-from math import dist, hypot, isfinite, sqrt
+from math import dist, hypot, isfinite
 import struct
 
 from deathtrap import PatchError
@@ -88,7 +88,7 @@ def _connected(faces, i, face, count):
     return False
 
 
-def _walkable(data, height, radius, inset):
+def _candidates(data, height, radius, inset=False):
     vertices, faces, sizes = data
     count = len(vertices)//_VERTEX.size
     last = len(faces)//_FACE.size
@@ -107,48 +107,9 @@ def _walkable(data, height, radius, inset):
             vs = tuple(_VERTEX.unpack_from(vertices,k*_VERTEX.size) for k in face[:3])
             if not all(isfinite(x) and abs(x) < 1_000_000 for p in vs for x in p):
                 continue
-            clearance = radius+4+margin
-            ground = _ground(*vs,clearance)
+            ground = _ground(*vs,radius+4+margin)
             if ground and _connected(faces,i,face,count):
-                yield ground,vs,clearance
-
-
-def _candidates(data, height, radius, inset=False):
-    for (x,y,z),_,_ in _walkable(data,height,radius,inset):
-        yield (x,y,z+height+15)
-
-
-def offer_points(data, height, radius, goal):
-    """Extra landings on faces whose incenter is too close to the quest giver."""
-    _require(35 <= height <= 140 and 20 <= radius <= 70)
-    minimum = 3*radius
-    for (x,y,z),vs,clearance in _walkable(data,height,radius,inset=True):
-        gx,gy = x-goal[0],y-goal[1]
-        gap = hypot(gx,gy)
-        if not gap < minimum:
-            continue
-        # Shrink about the incenter so every point keeps the required distance
-        # from all three edges, with a small buffer for float32 coordinates.
-        a,b,_ = vs
-        ux,uy = b[0]-a[0],b[1]-a[1]
-        inradius = (ux*(y-a[1])-uy*(x-a[0]))/hypot(ux,uy)
-        limit = 1-(clearance+.125)/inradius
-        if limit <= 0:
-            continue
-        for vx,vy,vz in vs:
-            dx,dy = vx-x,vy-y
-            dot = gx*dx+gy*dy
-            if dot < 0:
-                continue
-            # Intersect the outward segment with the desired XY distance.
-            # The same fraction along Z follows the slope of this exact face.
-            length2 = dx*dx+dy*dy
-            for target in (minimum+.125,180.):
-                step = min(limit,(sqrt(dot*dot+length2*(target*target-gap*gap))-dot)/length2)
-                if hypot(gx+step*dx,gy+step*dy) >= minimum:
-                    yield x+step*dx,y+step*dy,z+step*(vz-z)+height+15
-                if step == limit or minimum+.125 >= 180:
-                    break
+                yield (ground[0],ground[1],ground[2]+height+15)
 
 
 def arrivals(s, world, level, height, radius, targets, *, inset=False):

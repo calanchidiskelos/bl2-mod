@@ -1,5 +1,5 @@
 """Offline side mission panel tests. No windows, key events or game access."""
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 import sys
 import unittest
@@ -18,7 +18,7 @@ class Quest:
     distance: int = 10203
     more: bool = False
     mission: int = 0
-    dialog: bool = False
+    dialog: bool = field(default=False,compare=False)
 
 
 @dataclass(frozen=True)
@@ -33,12 +33,12 @@ class MissionPickerTests(unittest.TestCase):
         p = self.panel = MissionPanel()
         p.page, p.revision, p.w, p.h = 9, 1, 968, 650
         p.busy = p.confirming = p.escaping = p.closing = p.action_pending = False
-        p.steam = {"pid":42}
+        p.steam = {"pid":42,"role":"solo"}
         p.engine = Mock(missions_active=False,single_active=False)
         p.missions_note = p.missions_offer = p.missions_last = ""
         p.quest_status, p.unknown_status = "Offerte a Sanctuary","Dal diario"
-        self.a = Quest("a","Una seconda occasione",more=True)
-        self.b = Quest("b","Un lavoro","Bacheca")
+        self.a = Quest("a","Una seconda occasione",dialog=True)
+        self.b = Quest("b","Un lavoro","Bacheca",dialog=True)
         p.quest_list = self.a,self.b
         for name in ("request_missions","request_single","cancel_single","refresh_now","switch",
                      "title","txt","box","line","oval","rect"):
@@ -78,8 +78,7 @@ class MissionPickerTests(unittest.TestCase):
         p = self.panel
         self.assertEqual(p.quest_mode,"map")
         self.assertIsNone(self.buttons["Accetta"])
-        self.assertIn("Altre proposte", " ".join(self.labels()))
-        self.assertIn("Bacheca",self.labels())
+        self.assertIn("Proposta aperta  ·  Bacheca",self.labels())
         self.assertEqual(self.labels().count("!"),2)
         self.assertIn("10 203 unità",self.labels())
         self.assertIn(p.quest_status,self.labels())
@@ -94,6 +93,42 @@ class MissionPickerTests(unittest.TestCase):
         accept()
         p.request_single.assert_called_once_with(self.b)
         p.request_missions.assert_not_called()
+
+    def test_map_only_markers_remain_visible_and_selectable_without_an_accept_action(self):
+        p = self.panel
+        marker = Quest("remote","Quattro passi",more=True,distance=45678)
+        p.quest_list = self.a,marker
+        self.draw()
+        self.assertEqual(len(self.rows),2)
+        self.assertIn(marker.title,self.labels())
+        self.assertIn("45 678 unità",self.labels())
+        self.assertIn("Altre proposte", " ".join(self.labels()))
+        self.rows[1]()
+        self.assertIsNone(self.buttons["Accetta"])
+        self.assertIn("[Invio] Accetta"," ".join(self.labels()))
+        self.assertIn("F8"," ".join(self.labels()))
+        p._quest_pick(p._quest_context(),marker.key,accept=True)
+        p.request_single.assert_not_called()
+        p.quest_list = self.a,replace(marker,dialog=True)
+        self.draw()
+        self.assertIsNotNone(self.buttons["Accetta"])
+        p.request_single.assert_not_called()
+        self.buttons["Accetta"]()
+        p.request_single.assert_called_once_with(p.quest_list[1])
+
+    def test_close_offer_or_lose_role_invalidates_click_even_before_redraw(self):
+        p = self.panel
+        self.rows[0]()
+        stale = self.buttons["Accetta"]
+        for field,value in (("quest_list",(replace(self.a,dialog=False),)),
+                            ("quest_list",(replace(self.a,dialog=1),)),
+                            ("steam",{"pid":42,"role":"guest"}),
+                            ("steam",{"pid":42,"role":"waiting"}),("steam",{"pid":42})):
+            with self.subTest(field=field,value=value),patch.object(p,field,value):
+                stale()
+                self.draw()
+                self.assertIsNone(self.buttons["Accetta"])
+        p.request_single.assert_not_called()
 
     def test_never_select_automatically_even_a_sole_offer(self):
         self.panel.quest_list = (self.a,)
@@ -149,7 +184,7 @@ class MissionPickerTests(unittest.TestCase):
 
     def test_pagination_all_offers_keep_clicks_in_bounds(self):
         p = self.panel
-        p.quest_list = tuple(Quest(str(i),f"Missione {i}") for i in range(13))
+        p.quest_list = tuple(Quest(str(i),f"Missione {i}",dialog=True) for i in range(13))
         for p.w,p.h in ((968,650),(1120,798)):
             p._quest_page = 0
             self.draw()
@@ -170,16 +205,14 @@ class MissionPickerTests(unittest.TestCase):
             self.buttons["‹"]()
             self.assertIsNone(self.buttons["Accetta"])
 
-    def test_each_step_has_its_own_status_and_only_return_reports_success(self):
+    def test_only_offer_and_journal_checks_are_shown_without_premature_success(self):
         p = self.panel
         p.engine.single_active = p.engine.missions_active = True
-        for phase,name in (("arrive","Avvicinamento"),("aim","Orientamento"),("opening","Apertura"),
-                           ("dialog","Verifica dell’offerta"),("confirm","Verifica nel diario"),
-                           ("return","Missione accettata · Rientro")):
+        for phase,name in (("dialog","Verifica della proposta"),("confirm","Verifica nel diario")):
             p.engine.single.phase = phase
             self.draw()
             self.assertTrue(any(label.startswith(name) for label in self.labels()))
-            self.assertEqual("Missione accettata" in " ".join(self.labels()),phase=="return")
+            self.assertNotIn("Missione accettata"," ".join(self.labels()))
             self.assertIn("F8",p.title.call_args.args[1])
             self.assertIsNotNone(self.buttons["Interrompi"])
             self.check_bounds()
@@ -189,8 +222,8 @@ class MissionPickerTests(unittest.TestCase):
         dialog = self.buttons["In dialogo"]
         p.engine.single_active = p.engine.missions_active = True
         p.busy, p.steam = True,{}
-        p.missions_note = "Mira alla bacheca"
-        p.missions_last = "Spostamento verificato"
+        p.missions_note = "Controllo la proposta"
+        p.missions_last = "Offerta aperta"
         self.draw()
         dialog()
         self.assertEqual(p.quest_mode,"map")
@@ -225,7 +258,7 @@ class MissionPickerTests(unittest.TestCase):
         self.assertIsNone(self.buttons["Dalla mappa"])
         self.assertIsNone(self.buttons["Ignote"])
 
-    def test_unknown_accept_only_links_one_verified_offer_and_rechecks_at_click(self):
+    def test_unknown_diary_indicates_only_exact_unambiguous_availability_and_never_acts(self):
         p = self.panel
         entry = Unknown(self.a.title,"Zona",42)
         p.unknown_list = (entry,)
@@ -236,28 +269,29 @@ class MissionPickerTests(unittest.TestCase):
             p.quest_list = rows
             self.draw()
             self.assertNotIn("Accetta",self.buttons)
-        p.quest_list = (match,)
-        self.draw()
-        self.check_bounds()
-        click = self.buttons["Accetta"]
-        with patch.object(p,"quest_list",(replace(match,key="new"),)):
-            click()
-        with patch.object(p,"unknown_list",()):
-            click()
-        with patch.object(p,"steam",dict(pid=42,role="guest")):
-            click()
+            self.assertNotIn("! Disponibile",self.labels())
+        for opened in (True,False):
+            p.quest_list = (replace(match,dialog=opened),)
             self.draw()
+            self.check_bounds()
+            self.assertIn("! Disponibile",self.labels())
+            self.assertIn("sola lettura"," ".join(self.labels()))
             self.assertNotIn("Accetta",self.buttons)
+            self.assertFalse(self.rows)
+            p.switch.assert_not_called()
+        with patch.object(p,"steam",dict(pid=42,role="guest")):
+            self.draw()
+            self.assertNotIn("! Disponibile",self.labels())
         p.request_single.assert_not_called()
-        click()
-        click()
-        p.request_single.assert_called_once_with(match)
+        p.request_missions.assert_not_called()
 
     def test_open_offer_displays_no_travel_hint(self):
         self.panel.quest_list = (replace(self.a,dialog=True),)
         self.draw()
         self.rows[0]()
-        self.assertIn("senza spostarti"," ".join(self.labels()))
+        self.assertIn("Proposta aperta"," ".join(self.labels()))
+        for term in ("avvicina","orienta","visuale","spostamento","rientro"):
+            self.assertNotIn(term," ".join(self.labels()).lower())
 
     def test_unmatched_unknown_journal_is_read_only_even_with_map_offers(self):
         p = self.panel
@@ -306,7 +340,7 @@ class ConfirmedPickerTests(unittest.TestCase):
         p.steam = {"pid":42,"role":"host"}
         p.busy = True
         p.escaping = p.confirming = p.closing = False
-        p.quest_list = (Quest("one","Tra i ghiacci",mission=22),)
+        p.quest_list = (Quest("one","Tra i ghiacci",mission=22,dialog=True),)
         for name in ("after","draw","tell","engine_report","add","poll","return_to_game"):
             setattr(p,name,Mock())
         self.confirm = self.enterContext(patch.object(engine.messagebox,"askokcancel",return_value=True))
@@ -321,7 +355,8 @@ class ConfirmedPickerTests(unittest.TestCase):
             return engine.Report({},"",message="Attivata")
         p.engine.choose_one.side_effect = start
         p.request_single(p.quest_list[0])
-        self.assertIn("orienta",self.confirm.call_args.args[1])
+        self.assertIn("resta fermo",self.confirm.call_args.args[1].lower())
+        self.assertNotIn("orienta",self.confirm.call_args.args[1])
         p.return_to_game.assert_not_called()
         p._receive_action()
         p.return_to_game.assert_called_once_with(42)
@@ -330,13 +365,26 @@ class ConfirmedPickerTests(unittest.TestCase):
     def test_cancelled_dialog_or_guest_never_starts_or_switches_windows(self):
         p = self.panel
         self.confirm.return_value = False
-        p.quest_list = (replace(p.quest_list[0],dialog=True),)
         p.request_single(p.quest_list[0])
-        self.assertIn("resta fermo",self.confirm.call_args.args[1])
+        self.assertIn("resta fermo",self.confirm.call_args.args[1].lower())
         p.steam["role"] = "guest"
         self.confirm.return_value = True
         p.request_single(p.quest_list[0])
         self.confirm.assert_called_once()
+        p.engine.choose_one.assert_not_called()
+        p.return_to_game.assert_not_called()
+
+    def test_never_confirm_from_unknown_tab_closed_or_stale_dialog(self):
+        p = self.panel
+        opened = p.quest_list[0]
+        closed = replace(opened,dialog=False)
+        self.assertEqual(opened,closed)
+        p.request_single(closed)
+        with patch.object(p,"quest_mode","unknown"):
+            p.request_single(opened)
+        with patch.object(p,"quest_list",(closed,)):
+            p.request_single(opened)
+        self.confirm.assert_not_called()
         p.engine.choose_one.assert_not_called()
         p.return_to_game.assert_not_called()
 

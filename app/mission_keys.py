@@ -2,6 +2,7 @@
 import ctypes as ct
 from ctypes import wintypes as w
 from functools import wraps
+from time import sleep
 
 from deathtrap import PatchError
 from solo_bl2 import _api
@@ -50,10 +51,10 @@ class MissionKeys:
         self._thread = self._owner_thread()
         self.check()
 
-    def _owner_thread(self):
+    def _owner_thread(self, *, require_focus=True):
         owner = w.DWORD()
         thread = self._owner(self.window, ct.byref(owner))
-        if not thread or owner.value != self.pid or self._focus() != self.window:
+        if not thread or owner.value != self.pid or (require_focus and self._focus() != self.window):
             raise PatchError(_FOCUS)
         return thread
 
@@ -75,8 +76,16 @@ class MissionKeys:
         vk, scan = _ACTIONS[action]
         key = 1 | (scan << 16)
         self.check()
-        # Keep down and up together on the same queue, with no global fallback.
-        if not self._post(self.window, 0x0100, vk, key):
+        target = self.window
+        if not self._post(target, 0x0100, vk, key):
             raise PatchError("Windows non ha accettato il comando di missione.")
-        if not self._post(self.window, 0x0101, vk, key | 0xC0000000):
-            raise PatchError("Rilascio del tasto non confermato. Controlla la proposta in gioco.")
+        try:
+            if action == "accept":
+                sleep(.075)
+        finally:
+            # Balance Enter on its original queue even if focus moved during the hold.
+            if action == "accept" and (target != self.window
+                    or self._owner_thread(require_focus=False) != self._thread):
+                raise PatchError(_FOCUS)
+            if not self._post(target, 0x0101, vk, key | 0xC0000000):
+                raise PatchError("Rilascio del tasto non confermato. Controlla la proposta in gioco.")

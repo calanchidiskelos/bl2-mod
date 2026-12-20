@@ -19,6 +19,7 @@ class MissionKeysTests(unittest.TestCase):
         self.api.GetAsyncKeyState.return_value = 0
         self.post = self.api.PostMessageW
         self.post.return_value = 1
+        self.sleep = self.enterContext(patch.object(keys,"sleep"))
         self.dll = self.enterContext(patch.object(keys.ct, "WinDLL", create=True, return_value=self.api))
 
     def owner(self, window, result):
@@ -34,12 +35,56 @@ class MissionKeysTests(unittest.TestCase):
     def test_exact_key_pairs_on_one_window_only(self):
         window = keys.MissionKeys(self.pid)
         self.api.GetAsyncKeyState.return_value = 1  # Pressed earlier, now released
-        for action, vk, bits in (("accept",13,0x001C0001), ("up",38,0x01480001), ("down",40,0x01500001)):
+        for action, vk, bits in (("accept",13,0x001C0001), ("up",38,0x01480001),
+                                 ("down",40,0x01500001), ("use",69,0x00120001)):
             with self.subTest(action=action):
                 self.post.reset_mock()
+                self.sleep.reset_mock()
                 self.assertIsNone(window.press(action))
                 self.assertEqual(self.post.call_args_list, [
                     call(self.window,0x100,vk,bits), call(self.window,0x101,vk,bits | 0xC0000000)])
+                if action != "accept":
+                    self.sleep.assert_not_called()
+
+    def test_enter_held_once_between_down_and_up(self):
+        window = keys.MissionKeys(self.pid)
+        order = Mock()
+        order.attach_mock(self.post,"post")
+        order.attach_mock(self.sleep,"sleep")
+        window.press("accept")
+        self.assertEqual(order.mock_calls,[
+            call.post(self.window,0x100,13,0x001C0001),call.sleep(.075),
+            call.post(self.window,0x101,13,0xC01C0001)])
+
+    def test_focus_lost_during_hold_only_releases_on_original_window(self):
+        window = keys.MissionKeys(self.pid)
+        def lose_focus(_):
+            self.api.GetForegroundWindow.return_value = self.window+1
+        self.sleep.side_effect = lose_focus
+        window.press("accept")
+        self.assertEqual(self.post.call_args_list,[
+            call(self.window,0x100,13,0x001C0001),call(self.window,0x101,13,0xC01C0001)])
+
+    def test_changed_owner_or_thread_during_hold_prevents_release(self):
+        for pid,thread in ((544,927),(543,928),(543,0)):
+            with self.subTest(pid=pid,thread=thread):
+                self.pid,self.thread = 543,927
+                window = keys.MissionKeys(self.pid)
+                self.post.reset_mock()
+                def replace_owner(_):
+                    self.pid,self.thread = pid,thread
+                self.sleep.side_effect = replace_owner
+                with self.assertRaises(PatchError):
+                    window.press("accept")
+                self.post.assert_called_once_with(self.window,0x100,13,0x001C0001)
+
+    def test_interrupted_hold_still_releases_and_reports_failure(self):
+        window = keys.MissionKeys(self.pid)
+        self.sleep.side_effect = OSError("interrupted")
+        with self.assertRaises(PatchError):
+            window.press("accept")
+        self.assertEqual(self.post.call_args_list,[
+            call(self.window,0x100,13,0x001C0001),call(self.window,0x101,13,0xC01C0001)])
 
     def test_invalid_pid_never_binds(self):
         for pid in (0,-1,None,True,"543",543.0,2**32):
@@ -122,7 +167,9 @@ class MissionKeysTests(unittest.TestCase):
         window = keys.MissionKeys(self.pid)
         for outcomes in ((0,), (1,0), (OSError(),), (1,OSError())):
             self.post.reset_mock()
+            self.sleep.reset_mock()
             self.post.side_effect = outcomes
             with self.subTest(outcomes=outcomes), self.assertRaises(PatchError):
                 window.press("accept")
             self.assertEqual(self.post.call_count,len(outcomes))
+            self.assertEqual(self.sleep.call_count,len(outcomes)-1)

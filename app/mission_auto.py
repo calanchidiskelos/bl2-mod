@@ -145,9 +145,9 @@ class SideQuests:
             return
         try:
             window = MissionKeys(s.pid)
-        except PatchError:
+        except PatchError as exc:
             self._candidate = None
-            self.note = "Lascia l’offerta in primo piano senza premere tasti."
+            self.note = str(exc)
             return
         # A change in the selection, source, mission type or game mode cancels
         # the pending action. Only one key is ever sent before a fresh poll.

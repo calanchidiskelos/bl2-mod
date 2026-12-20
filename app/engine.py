@@ -61,7 +61,7 @@ class Engine:
         from teleport import Navigator
         self.travel = Navigator()
         self.missions = mission_auto.SideQuests()
-        self.single = single_quest.SingleQuest(self.travel)
+        self.single = single_quest.SingleQuest()
         self.mission_status = self.missions
         self._lock = RLock()
         self._mods = {"enemies": den_scale.DenScale(), "loot": gear_pools.GearPools(),
@@ -100,7 +100,7 @@ class Engine:
                 raise PatchError("Concludi le altre operazioni prima di scegliere una missione.")
             if self.gate_active:
                 self._require_host(steam)
-            message = self.single.start(steam,quest,_backup,orient=True)
+            message = self.single.start(steam,quest,_backup)
             self.mission_status = self.single
             return self.report(message)
 
@@ -434,29 +434,26 @@ class EnginePanel:
     def cancel_single(self):
         if self.page == 9 and self.engine.single_active:
             single = self.engine.single
-            self.missions_note = (single.stop("Rientro interrotto.") if single.last else single.stop())
+            self.missions_note = single.stop()
             self.missions_last = " · ".join(filter(None,(single.last,self.missions_note)))
             self.add(self.missions_note)
             self.tell(self.missions_note)
             self.refresh_now()
 
     def request_single(self,quest):
-        if (self.page != 9 or self.quest_mode not in ("map","unknown") or self.engine.missions_active
+        if (self.page != 9 or self.quest_mode != "map" or self.engine.missions_active
                 or quest not in self.quest_list or not self.steam.get("pid")):
             return
         if self.steam.get("role","solo") not in ("solo","host"):
             self.tell("Solo l’host può accettare missioni per la squadra.")
             return
-        if not quest.dialog and (getattr(self,"ghost_active",False) or getattr(self,"ghost_pending",False)):
-            self.tell("Disattiva Noclip in Sblocco prima di raggiungere l’offerta.")
+        matches = [q for q in self.quest_list if q.key==quest.key]
+        if not quest.dialog or len(matches)!=1 or not matches[0].dialog or matches[0]!=quest:
+            self.tell("Apri la proposta in BL2 e premi Aggiorna. Il personaggio resta fermo.")
             return
-        detail = ("La proposta è aperta. Il pannello torna a BL2 e usa le frecce e Invio "
-                  "solo se riconosce la missione. Il personaggio resta fermo." if quest.dialog else
-                  "Il pannello torna a BL2, prova ad avvicinarti se sei distante e orienta la visuale "
-                  "verso l’offerta. Usa E, le frecce e Invio solo per la missione scelta.\n\n"
-                  "Chiudi il diario e resta fermo a piedi. Lo spostamento può avviare eventi o esporti "
-                  "ai nemici e sostituisce il punto di ritorno. Dopo l’accettazione chiudi l’eventuale "
-                  "dialogo rimasto aperto per consentire il rientro.")
+        detail = ("Lascia la proposta aperta e rilascia tasti e mouse. Il pannello torna a BL2 "
+                  "e usa le frecce e Invio solo se riconosce la missione. "
+                  "Il personaggio resta fermo e la visuale rimane invariata.")
         prompt = (f"Accettare solo «{quest.title}»?\n\n"+detail+
                   "\n\nPrima di procedere il pannello verifica una copia dell’ultimo salvataggio.")
         if self.steam.get("role")=="host":

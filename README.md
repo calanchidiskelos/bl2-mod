@@ -1,4 +1,4 @@
-# BL2 Mod 0.5.5
+# BL2 Mod 0.5.6
 
 Gestore e pannello F8 per **Borderlands 2 su Steam, Windows, build 9218157**. Richiedono Python a 64 bit con Tk. Il modulo locale `bl2_sdk` usa la libreria standard. L’installazione non scarica PythonSDK, non sostituisce file del gioco e non carica codice nel processo di Borderlands 2.
 
@@ -18,7 +18,7 @@ Puoi ospitare la partita con **Axton, Maya, Salvador, Zer0, Gaige o Krieg**. La 
 | Nemici e bottino | Sì | Modifica gruppi e tabelle del mondo condiviso | Sola lettura |
 | Basta Uno | Richiede un gruppo | Solo nei punti di raduno riconosciuti | Sola lettura |
 | Deathtrap in partita | Con Gaige | Con almeno una Gaige nella squadra | Sola lettura |
-| Missioni secondarie | Una alla volta o in dialogo | Anche con avvicinamento del solo host | Nessuna accettazione |
+| Missioni secondarie | Una alla volta o in dialogo | Su proposta aperta, per il gruppo | Nessuna accettazione |
 | Teletrasporto e Sblocco | Sì | Solo sul personaggio dell’host | Disabilitati |
 | Sessione | Passa offline | Cambia mappa da un’uscita | Sola lettura |
 
@@ -76,24 +76,23 @@ Per una registrazione scegli **Teletrasporto → ECHO**, controlla la distanza d
 
 ## Missioni secondarie
 
-### Accettare una missione da F8
+### Scegliere una sola missione da F8
 
-1. In singolo o da host, apri **F8 → Missioni → Dalla mappa**. Se avevi attivato **In dialogo → Accetta secondarie**, spegni prima quella modalità. Scegli un titolo, premi **Accetta** e controlla la richiesta di conferma.
-2. Se la riga indica **Proposta aperta**, BL2 Mod prova a confermare solo quell’offerta, senza spostarti o girare la visuale. Se il dialogo cambia o sparisce, controlla il diario. Per vedere tutte le proposte di una stessa bacheca, aprila prima di premere F8.
-3. Per un’offerta sulla mappa, la conferma autorizza anche un avvicinamento temporaneo, se necessario, e un singolo orientamento della visuale. Lo spostamento riguarda solo il personaggio locale, sostituisce il precedente punto di ritorno e può esporlo ai nemici o attivare eventi. La visuale può restare ruotata dopo il rientro.
-4. Il pannello prova a ridare il controllo a BL2. Se resta visibile premi **F8**. Lascia BL2 in primo piano, chiudi il diario e resta fermo a piedi con Noclip disattivato. La mod controlla l’interazione prima di usare **E** e riconosce la missione nel dialogo prima di usare le frecce e **Invio**. Se dopo qualche secondo non compare la proposta, puoi mirare al personaggio o aprirla manualmente.
-5. Controlla **Ultimo esito**. Se il gioco ha registrato la missione, chiudi l’eventuale dialogo rimasto aperto e resta fermo per il rientro. Se il rientro si interrompe, controlla **Teletrasporto → Torna alla partenza**.
+1. In singolo o da host, lascia spenta l’opzione **In dialogo → Accetta secondarie**. Parla con un personaggio o apri una bacheca. Lascia visibile la schermata con **[Invio] Accetta** in basso.
+2. Premi **F8 → Missioni → Dalla mappa → Aggiorna**. Le offerte del dialogo aperto sono in cima. Scegli la riga con **Proposta aperta**, premi **Accetta** e conferma il titolo.
+3. Il pannello prova a tornare a BL2. Se rimane visibile, premi **F8**. Lascia il gioco in primo piano e rilascia tasti e pulsanti del mouse.
+4. Controlla **Ultimo esito**. Il pannello indica **Accettata** solo quando trova la missione nel diario. Se il gioco non conferma entro otto secondi, controlla il diario prima di riprovare.
+
+Il pannello usa le frecce se deve selezionare una riga e preme **Invio** una sola volta per la missione scelta. Se perde la proposta per un istante attende di riconoscerla di nuovo. Puoi usare **Interrompi** per fermare l’operazione. Le missioni già accettate restano nel diario.
+
+La sezione Missioni lascia invariati posizione, visuale e punto di ritorno del teletrasporto. Non preme **E** e non scrive nel diario. I punti esclamativi lontani restano consultabili. BL2 deve mostrare la proposta per consentire la conferma.
 
 ### Altre schede
 
-- **Ignote** mostra i titoli delle secondarie non scoperte nel diario aperto. Torna con **F8** e premi **Aggiorna**. Il pulsante **Accetta** compare solo se la mod riconosce una singola offerta corrispondente nella zona caricata. Dopo la conferma chiudi il diario in BL2.
-- **In dialogo → Accetta secondarie** automatizza la sequenza di proposte quando parli con un personaggio o apri una bacheca. Lascia BL2 in primo piano. L’opzione rimane attiva per i dialoghi successivi fino alla disattivazione o all’interruzione della sessione.
+- **Ignote** mostra i titoli delle secondarie non scoperte quando lasci aperto il diario di BL2 e premi **F8 → Missioni → Ignote → Aggiorna**. La scritta **! Disponibile** indica una corrispondenza con un’offerta nella zona. La scheda è di sola lettura.
+- **In dialogo → Accetta secondarie** accetta in sequenza le secondarie disponibili finché il gioco le mostra. Si applica anche ai dialoghi successivi fino alla disattivazione o all’interruzione della sessione. Lascia il gioco in primo piano e rilascia i comandi.
 
-Il pannello esterno usa l’interazione di BL2. Non scrive nel diario e non sblocca offerte assenti o missioni in altre mappe.
-
-Il pannello indica separatamente avvicinamento, mira, apertura, verifica nel diario e rientro. Se BL2 ha già registrato la missione, anche tramite un compagno, il pannello smette di inviare comandi per accettarla. **Interrompi** durante il rientro lascia la missione nel diario. Se il tempo scade, leggi **Ultimo esito** prima di riprovare.
-
-Le missioni principali, le consegne e la scelta delle ricompense restano manuali. Evita input simultanei. Una missione accettata può cambiare l’obiettivo seguito, avviare eventi o far partire un timer. Spegnere l’opzione non annulla le missioni già accettate.
+Le missioni principali, le consegne e la scelta delle ricompense restano manuali. Una missione accettata può cambiare l’obiettivo seguito, avviare eventi o far partire un timer per il gruppo.
 
 ## Libreria mod
 
