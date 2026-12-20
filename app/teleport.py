@@ -7,6 +7,7 @@ import struct
 from threading import RLock
 
 import travel_floor
+import travel_echo
 import travel_stations
 import solo_bl2 as live
 from auto_collect import _process
@@ -217,17 +218,19 @@ def _points(s, identity, origin):
         points = list(_mission(s,identity,origin,nodes))
     except _ERRORS:
         points = []
-    kinds = {"exit":"Uscita a piedi","fast":"Viaggio rapido","ride":"Terminale veicoli"}
-    for st in travel_stations.stations(s,world,level):
+    kinds = {"exit":"Uscita a piedi","fast":"Viaggio rapido","ride":"Terminale veicoli",
+             "echo":"Registrazione"}
+    local = travel_stations.stations(s,world,level) + travel_echo.recordings(s,world,level)
+    for st in local:
         key = sha256(repr((identity,st.category,st.key)).encode()).hexdigest()
         landing = st.landing
-        if st.category == "ride":
+        if st.category in ("ride","echo"):
             node = _landing(st.position,nodes)
             if node and (not landing or dist(node,st.position) < dist(landing,st.position)):
                 landing = node
         p = Point(key,st.position,st.label,kinds[st.category],round(dist(origin,st.position)),
                   bool(landing),"",landing,st.category)
-        points.append((p,1600 if st.category=="ride" else 0))
+        points.append((p,1600 if st.category in ("ride","echo") else 0))
     pending = {i:(p.position,limit) for i,(p,limit) in enumerate(points)
                if limit and (not p.landing or dist(p.landing,p.position)>400)}
     if pending:

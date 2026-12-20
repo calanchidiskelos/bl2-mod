@@ -16,6 +16,7 @@ import deathtrap
 import solo_bl2
 from engine import EnginePanel
 from teleport_ui import TeleportPanel
+from mission_ui import MissionPanel
 from gate_ui import GatePanel
 from farm_ui import FarmPanel
 from robot_ui import RobotPanel
@@ -32,7 +33,7 @@ STATUS = {"missing":"Gioco non rilevato", "downloading":"Download Steam",
           "updating":"Aggiornamento Steam", "running":"Gioco in esecuzione",
           "installed":"Gioco installato"}
 TITLES = ("Controlli", "Guida alla mod", "Registro", "Impostazioni", "Libreria mod",
-          "Sessione", "Sblocco", "Guida a Sblocco", "Teletrasporto")
+          "Sessione", "Sblocco", "Guida a Sblocco", "Teletrasporto", "Missioni")
 SRC = {"live":"Sessione corrente","manual":"Registro importato","history":"Ultima traccia",
        "none":"Mappa","package":"Mappa in uso","transition":"Cambio mappa",
        "estimate":"Ultima zona stimata"}
@@ -46,7 +47,7 @@ def num(n):
     return f"{n:.1f}".replace(".",",")
 
 
-class Dashboard(EnginePanel, TeleportPanel, SessionPanel, GatePanel, FarmPanel, RobotPanel, Surface):
+class Dashboard(EnginePanel, TeleportPanel, MissionPanel, SessionPanel, GatePanel, FarmPanel, RobotPanel, Surface):
     def __init__(self,root,scale=1,autostart=True):
         super().__init__(root,scale)
         self.page=4 if len(PACKS)>1 else 0
@@ -182,7 +183,8 @@ class Dashboard(EnginePanel, TeleportPanel, SessionPanel, GatePanel, FarmPanel, 
             self.steam,self.area=s,a
             self.last_check=now()
         self.draw()
-        self.cycle=self.after(1500 if self.engine.active else 5000,self.poll)
+        wait=600 if getattr(self.engine,"missions_active",False) else 1500 if self.engine.active else 5000
+        self.cycle=self.after(wait,self.poll)
 
     def reload_sources(self):
         self.revision+=1
@@ -198,7 +200,7 @@ class Dashboard(EnginePanel, TeleportPanel, SessionPanel, GatePanel, FarmPanel, 
 
     def nav(self,page):
         if self.confirming or self.action_pending or self.escaping:return
-        refresh=page in (0,5,6,7,8) or self.page in (5,6,7,8)
+        refresh=page in (0,5,6,7,8,9) or self.page in (5,6,7,8,9)
         if page!=self.page and (page==8 or self.page==8):
             self.init_teleport()
         self.page=page
@@ -295,7 +297,8 @@ class Dashboard(EnginePanel, TeleportPanel, SessionPanel, GatePanel, FarmPanel, 
         self.sidebar()
         self.header()
         (self.control_view,self.guide_view,self.log_view,self.config_view,self.library_view,
-         self.session_view,self.escape_view,lambda:self.escape_view(guide=True),self.teleport_view)[self.page]()
+         self.session_view,self.escape_view,lambda:self.escape_view(guide=True),self.teleport_view,
+         self.mission_view)[self.page]()
         if self.notice:
             w=min(self.w-LEFT-38,self.size(self.notice,14,"b")+44)
             middle=(LEFT+self.w)/2
@@ -308,12 +311,12 @@ class Dashboard(EnginePanel, TeleportPanel, SessionPanel, GatePanel, FarmPanel, 
         self.line(((LEFT,0),(LEFT,self.h)),LINE)
         mark(self,20,25)
         self.txt(66,42,"BL2 Mod",23,TEXT,"h")
-        step=max(32,min(48,(self.h-370)//8))
+        step=max(30,min(48,(self.h-370)//9))
         height=step-4
         self.txt(24,87,"MOD",11,QUIET,"b")
         self.txt(24,112+3*step,"STRUMENTI",11,QUIET,"b")
         for row,(i,k) in enumerate(((4,"library"),(0,"controls"),(1,"info"),(8,"crosshair"),
-                                    (6,"flight"),(5,"ring"),(2,"logs"),(3,"settings"))):
+                                    (9,"logs"),(6,"flight"),(5,"ring"),(2,"logs"),(3,"settings"))):
             y=103+row*step+(27 if row>=3 else 0)
             mid=y+height/2
             active=i==self.page or (self.page==7 and i==6)
@@ -322,6 +325,8 @@ class Dashboard(EnginePanel, TeleportPanel, SessionPanel, GatePanel, FarmPanel, 
                 self.box(12,mid-10,3,20,GOLD,1)
             icon(self,k,27,mid-9,GOLD if active else DIM,.85)
             self.txt(60,mid,TITLES[i],15,GOLD if active else DIM,"b")
+            if i==9 and self.engine.missions_active:
+                self.oval(172,mid-4,8,8,GREEN)
             if not (self.escaping or self.action_pending or self.confirming):
                 self.hot(12,y,LEFT-24,height,lambda i=i:self.nav(i))
         y=self.h-231
@@ -530,7 +535,7 @@ def main():
                           "mod":[p.key for p in PACKS], "manifest_non_validi":INVALID,
                           "steam":system["status"], "fonte_mappa":area["source"],
                           "mappa":area["map"], "deathtrap":dt.detail,
-                          "strumenti":["teletrasporto","sblocco","sessione"]}))
+                          "strumenti":["teletrasporto","missioni","sblocco","sessione"]}))
         valid=not INVALID and len(PACKS)==3 and {p.kind for p in PACKS}=={"farm","party_gate","deathtrap"}
         raise SystemExit(0 if valid else 1)
     if sys.argv[1:]:

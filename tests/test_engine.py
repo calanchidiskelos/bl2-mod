@@ -24,6 +24,7 @@ class EngineTests(unittest.TestCase):
         self.session._path.return_value = "Ice_P.TheWorld.PersistentLevel"
         self.session.vehicle_driver.return_value = None
         self.stamp = fake(engine.auto_collect, "_process",return_value=(55,1))
+        fake(engine.mission_auto,"_process",return_value=(55,1))
         self.connect = fake(engine.live, "_session", return_value=nullcontext(self.session))
         self.backup = fake(engine.save_backup, "snapshot", return_value="Backup verificato")
         self.write = fake(engine.mod_config, "write")
@@ -114,6 +115,39 @@ class EngineTests(unittest.TestCase):
                 self.assertEqual(set(r.farm), {name,"chance"} if config.loot>1 else {name})
                 self.mods[name].start.assert_called_with(self.steam, *args)
                 self.coordinator.stop()
+
+    def test_auto_missions_is_independent_of_farm_but_excludes_party_mode(self):
+        c = self.coordinator
+        with patch.object(engine.mission_auto.mission_offer,"journal",return_value={}):
+            c.set_missions(self.steam,True)
+            self.assertTrue(c.active and c.missions_active)
+            self.backup.assert_called_once()
+            self.farm(self.steam,self.choice)
+            self.farm(self.steam,None)
+            self.assertTrue(c.missions_active)
+            with self.assertRaises(PatchError):
+                c.gate(self.steam,True)
+            c.set_missions(self.steam,False)
+            c.gate(self.steam,True)
+            with self.assertRaises(PatchError):
+                c.set_missions(self.steam,True)
+            c.stop()
+            self.assertFalse(c.active)
+
+    def test_mission_panel_cancel_before_arming_and_stop_during_poll(self):
+        panel = engine.EnginePanel()
+        panel.init_engine()
+        panel.page, panel.root = 9,object()
+        panel.busy = panel.escaping = panel.confirming = panel.closing = False
+        panel.steam, panel.add, panel.tell = self.steam,Mock(),Mock()
+        with patch.object(engine.messagebox,"askokcancel",return_value=False),patch.object(engine,"Thread") as thread:
+            panel.request_missions()
+            thread.assert_not_called()
+        with patch.object(engine.mission_auto.mission_offer,"journal",return_value={}):
+            panel.engine.set_missions(self.steam,True)
+        panel.busy = True
+        panel.request_missions()
+        self.assertFalse(panel.engine.missions_active)
 
     def test_noop_invalid_or_changed_session_fails_before_backup(self):
         for choice in (object(), engine.FarmSettings(1,1,False,False,False)):

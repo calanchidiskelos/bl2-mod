@@ -56,6 +56,9 @@ class Panel(ui.TeleportPanel):
     def hot(self, x, y, width, height, fn):
         self.zones.append((x, y, width, height, fn))
 
+    def size(self, label, sz=14, b=""):
+        return sum(4 if char == " " else 8 for char in label)
+
     def button(self, x, y, w, label, fn, *args, h=36):
         self.buttons[label] = fn
         self.shapes.append((x, y, w, h))
@@ -240,7 +243,7 @@ class TeleportTests(unittest.TestCase):
     def test_all_categories_and_all_pages_are_reachable(self):
         p = self.panel
         categories = (("exit","Uscite",10), ("fast","Viaggio rapido",7),
-                      ("ride","Catch-A-Ride",11), ("objective","Obiettivi",9))
+                      ("ride","Catch-A-Ride",11), ("echo","ECHO",12), ("objective","Obiettivi",9))
         destinations = tuple(Destination(f"{name}{i}",(i,i*10,3),category=name)
                              for name,_,count in categories for i in range(count))
         p.travel = Map(destinations,can_return=True)
@@ -277,6 +280,43 @@ class TeleportTests(unittest.TestCase):
             self.assertEqual(seen, {d.key for d in destinations})
             self.assertIsNotNone(p.buttons["Torna alla partenza"])
         p.request_travel.assert_not_called()
+
+    def test_tab_labels_and_counts_fit_at_small_width(self):
+        p = self.panel
+        p.travel = Map(tuple(Destination(f"{name}{i}",(i,0,0),category=name)
+                             for name in ("objective","exit","fast","ride","echo")
+                             for i in range(12)))
+        p.draw()
+        labels = [label for label in p.buttons if "  ·  " in label]
+        self.assertEqual(labels, [f"{name}  ·  12" for name in
+                                  ("Obiettivi","Uscite","Viaggio rapido","Catch-A-Ride","ECHO")])
+        tabs = [shape for shape in p.shapes if shape[1] == 254]
+        self.assertEqual(len(tabs), 5)
+        edge = 232
+        for label,(left,_,width,_) in zip(labels,tabs):
+            self.assertEqual(left,edge)
+            self.assertGreaterEqual(width,p.size(label,14,"b")+16)
+            edge = left+width+8
+        self.assertEqual(edge-8,968-28)
+
+    def test_echo_selection_requires_explicit_travel_and_drops_stale_target(self):
+        p = self.panel
+        echo = Destination("echo1",(1,2,3),label="Diario ECHO",category="echo")
+        p.travel = Map((self.a,echo))
+        p.draw()
+        p.buttons["ECHO  ·  1"]()
+        self.assertEqual(p.travel_key,echo.key)
+        self.assertIn(echo.label,p.labels)
+        p.request_travel.assert_not_called()
+        move = p.buttons["Teletrasporto"]
+        move()
+        p.request_travel.assert_called_once_with(echo)
+        p.travel = Map((self.a,))
+        p.draw()
+        self.assertIsNone(p.buttons["ECHO  ·  0"])
+        self.assertEqual(p.travel_category,"objective")
+        move()
+        p.request_travel.assert_called_once()
 
     def test_tabs_clear_old_selection_and_handle_missing_categories(self):
         p = self.panel

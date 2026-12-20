@@ -7,7 +7,8 @@ from art import TILE, LINE, TEXT, DIM, QUIET, GOLD, GREEN, icon
 
 _MAP = "#111921"
 _GRID = "#1c2a35"
-_TABS = {"objective": "Obiettivi", "exit": "Uscite", "fast": "Viaggio rapido", "ride": "Catch-A-Ride"}
+_TABS = {"objective": "Obiettivi", "exit": "Uscite", "fast": "Viaggio rapido",
+         "ride": "Catch-A-Ride", "echo": "ECHO"}
 _BLOCKED = "#dfa684"
 
 
@@ -120,14 +121,18 @@ class TeleportPanel:
         self.draw()
 
     def _travel_tabs(self, left, width, groups, selectable):
-        step = (width+8)/len(_TABS)
-        for i, (name, label) in enumerate(_TABS.items()):
-            count = len(groups[name])
+        labels = {name: f"{label}  ·  {len(groups[name])}" for name, label in _TABS.items()}
+        # Give each label the same padding, including the longer travel station names.
+        sizes = {name: round(self.size(label,14,"b")) for name, label in labels.items()}
+        padding, extra = divmod(width-8*(len(labels)-1)-sum(sizes.values()),len(labels))
+        for i, (name, label) in enumerate(labels.items()):
+            tab_width = sizes[name]+padding+(i < extra)
             action = None
-            if selectable and count:
+            if selectable and groups[name]:
                 action = lambda tab=name: self._travel_filter(tab)
             style = "primary" if name == self.travel_category else "soft"
-            self.button(left+i*step,254,step-8,f"{label}  ·  {count}",action,style,h=32)
+            self.button(left,254,tab_width,label,action,style,h=32)
+            left += tab_width+8
 
     def _travel_select(self, key):
         if not self._travel_selectable() or not any(p.key == key for p in self._travel_points()):

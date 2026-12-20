@@ -1,4 +1,4 @@
-# BL2 Mod 0.4.1
+# BL2 Mod 0.4.2
 
 Pannello esterno per **Borderlands 2 su Steam, Windows, build 9218157**. Usa Python a 64 bit con Tk e la libreria standard. Non richiede PythonSDK e non scarica o installa componenti nel gioco.
 
@@ -18,6 +18,7 @@ Apri **Strumenti → Teletrasporto** in singolo. Finché questa pagina è aperta
 | Uscite | Punti pedonali presso i passaggi visibili. Attraversa tu il passaggio per cambiare zona. |
 | Viaggio rapido | Stazioni visibili nella zona attuale. L'arrivo alla stazione non sblocca nuove destinazioni. |
 | Catch-A-Ride | Terminali dei veicoli con ricerca di un arrivo a piedi nelle vicinanze. |
+| ECHO | Registrazioni perdute e notiziari riconosciuti, visibili e raccoglibili nella zona caricata. |
 
 Le stazioni si possono cercare anche senza una missione selezionata. Le frecce dell’elenco cambiano pagina. Lo schema mostra i punti della pagina corrente. Una destinazione grigia rimane bloccata quando manca un arrivo verificabile.
 
@@ -26,6 +27,17 @@ Le stazioni si possono cercare anche senza una missione selezionata. Le frecce d
 - **Torna alla partenza** permette un solo ritorno al punto precedente all’ultimo salto finché restano disponibili personaggio, partita e mappa. Il ritorno si perde chiudendo il pannello.
 
 Lo schema mostra le posizioni relative sul piano. I simboli molto vicini vengono distanziati. Terreno, dislivelli e ostacoli non sono disegnati. Il teletrasporto è sperimentale e non verifica le collisioni. Il gioco può correggere la posizione o lasciarti incastrato. Saltare una tappa può impedire il proseguimento della missione. Tornare indietro ripristina solo la posizione.
+
+Per una registrazione scegli **Teletrasporto → ECHO**, controlla la distanza di arrivo e conferma il salto. Raggiungi il registratore e premi **E** per raccoglierlo. Il programma rilegge gli oggetti presenti nella zona. Dopo la raccolta i numeri possono cambiare. I registratori nascosti di missioni non attive e le varianti non riconosciute sono esclusi.
+
+## Missioni secondarie
+
+1. Entra in una partita in singolo a piedi, apri **Strumenti → Missioni** e attiva **Accetta secondarie**. Alla conferma il pannello verifica una copia locale dell’ultimo salvataggio su disco. L’opzione parte spenta a ogni avvio.
+2. Torna al gioco, parla con un personaggio o apri una bacheca. Lascia BL2 in primo piano e attendi senza usare i comandi della finestra delle offerte. Anche una proposta già aperta può essere accettata.
+3. Il pannello confronta la selezione con il diario. Se ci sono più secondarie, usa le frecce e **Invio** nella finestra di BL2. Dopo ogni invio attende la conferma nel diario. Se il gioco chiude la finestra, riaprila manualmente per le altre proposte. L’automazione rimane disponibile per il dialogo successivo.
+4. In **Missioni** puoi leggere l’ultimo esito o spegnere l’interruttore. L’opzione resta attiva passando ad altre schede. Si ferma quando cambia la sessione, si entra in cooperativa o la conferma non riesce.
+
+Le missioni principali, le consegne e la scelta delle ricompense restano manuali. Se sono presenti ricompense da ritirare, risolvile prima di proseguire con le nuove offerte. Il comando usa la selezione del gioco e può interferire con input manuali simultanei. Una missione accettata può cambiare l’obiettivo seguito, avviare eventi o far partire un timer. Spegnere l’opzione non annulla le missioni già accettate.
 
 ## Libreria mod
 
@@ -39,7 +51,7 @@ Lo schema mostra le posizioni relative sul piano. I simboli molto vicini vengono
 
 ## Salvataggi e ripristino
 
-Prima di applicare **Nemici e bottino** o di partire verso un rombo il programma verifica una copia locale dell’ultimo file `.sav` scritto su disco e del relativo `.bak`, se presente. I file ZIP sono in `%LOCALAPPDATA%\BL2 Mod\Backup\Salvataggi`. Copie identiche vengono riutilizzate. Se la copia fallisce, l’operazione viene interrotta. Il ritorno alla partenza resta indipendente dal backup.
+Prima di applicare **Nemici e bottino**, attivare **Accetta secondarie** o partire verso un rombo il programma verifica una copia locale dell’ultimo file `.sav` scritto su disco e del relativo `.bak`, se presente. I file ZIP sono in `%LOCALAPPDATA%\BL2 Mod\Backup\Salvataggi`. Copie identiche vengono riutilizzate. Se la copia fallisce, l’operazione viene interrotta. Il ritorno alla partenza resta indipendente dal backup.
 
 Il salvataggio più recente potrebbe appartenere a un altro personaggio. Le copie escludono il deposito condiviso e i progressi ancora in memoria. Il programma non riscrive i salvataggi. Il gioco può salvare le conseguenze di ciò che fai. Conserva una copia separata prima delle prove e controlla l’inventario dopo un’uscita normale e un nuovo caricamento.
 

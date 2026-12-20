@@ -8,6 +8,7 @@ import auto_collect
 import den_scale
 import drop_chance
 import gear_pools
+import mission_auto
 import mob_observer
 import mod_config
 import party_gate
@@ -56,6 +57,7 @@ class Engine:
     def __init__(self):
         from teleport import Navigator
         self.travel = Navigator()
+        self.missions = mission_auto.SideQuests()
         self._lock = RLock()
         self._mods = {"enemies": den_scale.DenScale(), "loot": gear_pools.GearPools(),
                       "chance": drop_chance.DropChance(),
@@ -77,7 +79,18 @@ class Engine:
 
     @property
     def active(self):
-        return self.gate_active or self.farm_active
+        return self.gate_active or self.farm_active or self.missions_active
+
+    @property
+    def missions_active(self):
+        return self.missions.active
+
+    def set_missions(self, steam, enabled):
+        with self._lock:
+            if enabled and self.gate_active:
+                raise PatchError("Disattiva Basta Uno e torna in singolo.")
+            msg = self.missions.start(steam,_backup) if enabled else self.missions.stop()
+            return self.report(msg)
 
     def report(self, message="", travel=None):
         return Report(self._notes.copy(), self._gate_note, self._stats, travel, message)
@@ -114,7 +127,7 @@ class Engine:
         with self._lock:
             if choice is None:
                 return self.report(self._end_farm())
-            if type(choice) is not FarmSettings or self.active:
+            if type(choice) is not FarmSettings or self.gate_active or self.farm_active:
                 raise PatchError("Disattiva prima la mod già in uso.")
             requests = {}
             if choice.enemies > 1:
@@ -162,8 +175,8 @@ class Engine:
 
     def gate(self, steam, enable):
         with self._lock:
-            if enable and self.farm_active:
-                raise PatchError("Disattiva Nemici e bottino prima di giocare in cooperativa.")
+            if enable and (self.farm_active or self.missions_active):
+                raise PatchError("Disattiva le opzioni in singolo prima di giocare in cooperativa.")
             self._gate_note = self._gate.start(steam) if enable else self._stop(self._gate)
             return self.report(self._gate_note)
 
@@ -210,6 +223,8 @@ class Engine:
 
     def poll(self, steam, observe=False, travel=False):
         with self._lock:
+            if self.missions_active:
+                self.missions.tick(steam)
             notes = self._notes
             if self._check_zone(steam):
                 return self.report(travel=self.travel.inspect(steam) if travel else None)
@@ -253,6 +268,7 @@ class Engine:
             return self.report(msg, self.travel.inspect(steam))
 
     def stop(self):
+        self.missions.stop()
         with self._lock:
             self._end_farm()
             if self.gate_active:
@@ -265,8 +281,16 @@ class EnginePanel:
         self.engine = Engine()
         self.action_pending = False
         self._actions = Queue()
+        self.missions_note = self.missions_offer = self.missions_last = ""
 
     def engine_report(self, report):
+        missions = getattr(self.engine,"missions",None)
+        if missions is not None:
+            if missions.last and missions.last != self.missions_last:
+                self.add(missions.last)
+            self.missions_note = missions.note
+            self.missions_offer = missions.title
+            self.missions_last = missions.last
         for key, note in report.farm.items():
             if note and self.farm_notes.get(key) != note:
                 self.add(note)
@@ -279,6 +303,7 @@ class EnginePanel:
             self.add(report.message)
 
     def exit_app(self):
+        self.engine.missions.stop()
         if self.action_pending:
             self.closing = True
             return
@@ -330,7 +355,7 @@ class EnginePanel:
         elif report.message.startswith("Ripristino"):
             messagebox.showwarning("BL2 Mod", report.message, parent=self.root)
         elif report.message:
-            if report.message.startswith("Backup"):
+            if report.message.startswith("Backup") and self.page != 9:
                 self.farm_error = ""
                 msg = "Backup verificato. Controlla l’esito di ogni opzione."
             else:
@@ -338,6 +363,22 @@ class EnginePanel:
             self.tell(msg)
         self.draw()
         self.poll()
+
+    def request_missions(self):
+        if self.page != 9:
+            return
+        if self.engine.missions_active:
+            self.missions_note = self.engine.missions.stop()
+            self.add(self.missions_note)
+            self.tell(self.missions_note)
+            return
+        prompt = ("Parla con un personaggio o apri una bacheca, poi lascia BL2 in primo piano. "
+                  "Il pannello userà le frecce e Invio per accettare le secondarie disponibili, "
+                  "una alla volta, anche se la proposta è già aperta.\n\n"
+                  "Verrà creata una copia dell’ultimo salvataggio su disco. Le missioni accettate "
+                  "entreranno nel diario e possono avviare eventi o timer. Spegnere l’opzione "
+                  "non annulla le missioni.\n\nAttivare per questa partita in singolo?")
+        self._action("Missioni secondarie",prompt,self.engine.set_missions,True)
 
     def request_farm(self, choice):
         prompt = ""

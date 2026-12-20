@@ -341,6 +341,22 @@ class TeleportTests(unittest.TestCase):
         self.assertFalse(s.writes)
         self.assertFalse(self.nav.inspect(self.steam).can_return)
 
+    def test_collectible_is_rechecked_before_travel_and_never_automatically_picked_up(self):
+        s = self.s
+        s.mem[s.tracker+0x1DC] = 0
+        echo = tp.travel_stations.Station((77,1),s.target,"ECHO perduta · 1","echo",())
+        with patch.object(tp.travel_echo,"recordings",return_value=(echo,)) as available:
+            p = self.point()
+            self.assertEqual(p.category,"echo")
+            self.assertTrue(p.allowed)
+            available.return_value = ()
+            with self.assertRaises(PatchError):
+                self.nav.move(self.steam,p)
+            self.assertFalse(s.writes)
+            available.return_value = (echo,)
+            self.nav.move(self.steam,p)
+            self.assertEqual(s.writes,[p.landing])
+
     def test_disappearing_station_during_confirmation_never_opens_for_changes(self):
         self._station_without_mission()
         panel = engine.EnginePanel()
