@@ -1,4 +1,4 @@
-"""Editable proposals for the combined solo panel. Only the main button submits."""
+"""Combined solo and host panel. Only the main button submits."""
 from dataclasses import asdict, replace
 
 from art import BG, TILE, LINE, TEXT, DIM, GOLD, GREEN, icon
@@ -62,7 +62,7 @@ class FarmPanel:
             return
         if was_active:
             self.request_farm(None)
-        elif self.steam.get("pid"):
+        elif self.steam.get("pid") and self.steam.get("role","solo") in ("solo","host"):
             self.request_farm(self.farm_draft)
 
     def _farm_multiplier(self, end, mid, key, editable):
@@ -93,14 +93,15 @@ class FarmPanel:
         x, end = 232, self.w-28
         width = end-x
         active = self.engine.farm_active
-        connected = bool(self.steam.get("pid"))
+        role = self.steam.get("role","solo")
+        connected = bool(self.steam.get("pid")) and role in ("solo","host")
         ready = self._farm_ready()
         editable = ready and not active
         self.txt(x, 201, "Nemici e bottino", 25, TEXT, "h")
-        self.tag(x+self.size("Nemici e bottino", 25, "h")+18, 201, "Sperimentale · In singolo", "grey")
+        self.tag(x+self.size("Nemici e bottino", 25, "h")+18, 201, "Singolo o host", "grey")
         self.button(end-112, 183, 112, "Guida", lambda: self.nav(1), "soft", "info")
         status = self.farm_stats or ("Il gioco determina le quantità effettive."
-                                     if connected else "In attesa di una partita in singolo.")
+                                     if connected else "In attesa di una partita in singolo o da host.")
         self.oval(x+1, 230, 8, 8, GREEN if active else GOLD if connected else DIM)
         self.txt(x+18, 234, " ".join(status.split()), 14, DIM, limit=width-20)
 
@@ -134,12 +135,16 @@ class FarmPanel:
             hint = "Operazione in corso…"
         elif active:
             hint = "Disattiva la mod per modificare i valori."
+        elif role == "guest":
+            hint = "Ospite · Solo chi ospita può modificare il mondo condiviso."
+        elif connected and role == "host":
+            hint = "Host · Nuovi gruppi e bottino condiviso per la squadra."
         elif self.farm_error:
             hint = self.farm_error
         elif connected:
             hint = "Controlla i valori e conferma con Applica."
         else:
-            hint = "Apri BL2 e carica una partita in singolo."
+            hint = "Carica una partita in singolo o da host."
         self.txt(x, y+20, hint, 14, GOLD if self.farm_error and not active else DIM, wrap=width-190)
         can_submit = ready and not self.busy and (active or connected)
         self.button(end-164, y, 164, "Disattiva" if active else "Applica",

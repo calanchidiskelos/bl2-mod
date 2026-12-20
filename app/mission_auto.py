@@ -39,7 +39,7 @@ class SideQuests:
         if (s.pid != steam.get("pid") or steam.get("build") != "9218157"
                 or steam.get("status") != "running"):
             raise PatchError(_CHANGED)
-        pc,pawn,world = s.player()
+        pc,pawn,world = live.authority(s)
         return (_process(s),steam["folder"],pc,pawn,world)
 
     def start(self,steam,backup):
@@ -48,7 +48,7 @@ class SideQuests:
                 return self.note
             epoch = self._epoch
         if not steam.get("pid") or not steam.get("folder"):
-            raise PatchError("Carica una partita in singolo.")
+            raise PatchError("Carica una partita in singolo o ospita una partita cooperativa.")
         with live._session(steam["folder"]) as s:
             owner = self._context(s,steam)
             mission_offer.journal(s,owner[-1])
@@ -133,8 +133,12 @@ class SideQuests:
             self._candidate = None
             self.note = "La proposta è cambiata. Rileggo la lista."
             return
+        current = live.authority(s)
         with self._lock:
             if self._owner is not owner:
+                return
+            if current != player:
+                self.stop(_CHANGED)
                 return
             self._candidate = None
             self._steps += 1
@@ -163,7 +167,7 @@ class SideQuests:
                 if s.pid != steam["pid"] or _process(s) != owner[0]:
                     self.stop(_CHANGED)
                     return
-                if s.vehicle_driver() == owner[2:]:
+                if live.authority_driver(s) == owner[2:]:
                     self._candidate = None
                     self.note = "In attesa del ritorno a piedi."
                     return
@@ -174,4 +178,4 @@ class SideQuests:
                     self._observe(s,owner,monotonic())
         except _ERRORS:
             if self._owner is owner:
-                self.stop(_MANUAL if self._pending else "Lettura interrotta. Riattiva in singolo.")
+                self.stop(_MANUAL if self._pending else "Lettura interrotta. Riattiva in singolo o come host.")

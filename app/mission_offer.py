@@ -3,6 +3,7 @@ from dataclasses import dataclass
 import struct
 
 from deathtrap import PatchError
+import solo_bl2 as live
 
 
 @dataclass(frozen=True)
@@ -90,7 +91,7 @@ def _rewards(s,movie):
                 or s._uint(movie+0x3E0) & 2)
 
 
-def inspect(s, player, sent=()):
+def inspect(s, player, sent=(), *, only=None):
     """No call to the game, only the visible mission list and current journal."""
     pc,_,world = player
     screen = _screen(s,pc)
@@ -98,7 +99,7 @@ def inspect(s, player, sent=()):
         return None
     manager,movie = screen
     source = _source(s,movie,world)
-    if not source:
+    if not source or (only is not None and source != only.source):
         return None
     # Stay out of reward selection, redemption screens and pending confirmations.
     if _rewards(s,movie):
@@ -117,6 +118,8 @@ def inspect(s, player, sent=()):
     book = journal(s,world)
     valid = []
     for i,(mission,status,flags) in enumerate(rows):
+        if only is not None and mission != only.mission:
+            continue
         if not mission or status != 0 or flags & 3 or mission in sent:
             continue
         _identity(s,mission,"MissionDefinition")
@@ -133,10 +136,12 @@ def inspect(s, player, sent=()):
     mission = rows[target][0]
     title = _name(s,mission)
     level = _identity(s,s._uint(world+0x420),"Level")
+    if only is not None and (level != only.level or title != only.title):
+        return None
     _check(not s._uint(world+0x418) and s._unpack("III",movie+0x3C4) == header
            and s._read(ptr,count*12) == raw and s._uint(lst+0x70) == index
            and s._uint(movie+0x394) == lst and _source(s,movie,world) == source
            and s._unpack("III",movie+0x3B8) == counts and not _rewards(s,movie)
            and s._uint(movie+0x3E0) & 7 == mode and not s._uint(mission+0xA4) & 1
-           and _screen(s,pc) == screen and s.player() == player)
+           and _screen(s,pc) == screen and live.authority(s) == player)
     return Offer((level,manager,movie,lst,source),index,target,mission,title,rows)

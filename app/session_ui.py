@@ -153,8 +153,9 @@ class SessionPanel:
             return
         self.confirming = True
         self.revision += 1
-        question = ("Le modifiche valgono dalla prossima evocazione in singolo. "
-                    "Ripristina ×1 o riavvia il gioco prima di giocare con altri." if live else
+        question = ("Le modifiche valgono dalla prossima evocazione di Gaige nella tua partita. "
+                    "Da host modifichi la classe del robot per la squadra. "
+                    "Ripristina ×1 o riavvia il gioco prima di entrare come ospite." if live else
                     "La modifica riguarda il pacchetto di Gaige su questo PC. "
                     "La copia originale resta in %LOCALAPPDATA%\\BL2 Mod\\Backup.")
         title = "Ripristina Deathtrap" if choice == deathtrap.DEFAULT else "Applica a Deathtrap"
@@ -165,7 +166,7 @@ class SessionPanel:
             if live:
                 updated = solo_bl2.apply_robot(folder,choice,state.digest)
                 self.update_live(updated)
-                msg = "Valori riletti in memoria. Evoca di nuovo Deathtrap."
+                msg = "Valori riletti in memoria. Vale la prossima evocazione di Deathtrap."
             else:
                 updated = deathtrap.apply(folder,choice,state.digest)
                 self.update_robot(updated)

@@ -109,7 +109,8 @@ def _array(s, field, low, high):
     return ptr, count
 
 
-def _host(s):
+def _host(s, *, allow_driver=False):
+    """Basta Uno requires an on-foot host. Shared observers can also identify the driver."""
     # The local controller must own one active player on a listen server.
     local, _ = _array(s, s.engine + 0x48C, 1, 1)
     player = _obj(s, s._uint(local), "LocalPlayer")
@@ -128,8 +129,25 @@ def _host(s):
         # Reject spectators, bots, inactive and departing players.
         _check(s._uint(pri + 0xE0) == world and not s._uint(pri + 0xB8) & 0x10
                and not s._uint(pri + 0x1C4) & 0x346, _HOST)
-    pawn = _obj(s, s._uint(pc + 0x190), "WillowPlayerPawn")
+    controlled = s._uint(pc + 0x190)
+    driving = allow_driver and s._class(controlled) != "WillowPlayerPawn"
+    if driving:
+        kind = s._class(controlled)
+        _check(kind in ("WillowVehicle_WheeledVehicle","WillowVehicle_Tank",
+                        "WillowVehicle_ChopperVehicle","WillowVehicle"), _HOST)
+        vehicle = _obj(s, controlled, kind)
+        _check(s._uint(vehicle + 0xE0) == world and not s._uint(vehicle + 0xB8) & 0x10, _HOST)
+        pawn = _obj(s,s._uint(vehicle + 0x694),"WillowPlayerPawn")
+    else:
+        pawn = _obj(s,controlled,"WillowPlayerPawn")
     _check(s._uint(pawn + 0xE0) == world and not s._uint(pawn + 0xB8) & 0x10, _HOST)
+    if allow_driver:
+        _check(s._uint(pc+0x190) == controlled and (not driving or s._uint(controlled+0x694) == pawn)
+               and s._uint(pc+0x194) == host and s._uint(world+0x36C) == gri
+               and s._read(world+0x370,1) == b"\x02"
+               and _array(s,gri+0x1C4,2,4) == (start,count)
+               and s._unpack(f"{count}I",start) == players, _HOST)
+        return (pc,pawn,world),driving,count
     return world, gri, pc, host
 
 

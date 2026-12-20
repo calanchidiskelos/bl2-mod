@@ -41,7 +41,7 @@ _SHARES = {"03_rare":50, "04_rare":50, "04_veryrare":35, "05_veryrare":35,
 _QUANTITY, _ROWS, _STRIDE, _SCALE = 0x5C, 0x50, 28, 20
 _UNSAFE = "Tabella di equipaggiamento non riconosciuta."
 _STOP = "Bottino disattivato."
-_RESTART = "Ripristino del bottino incompleto. Riavvia BL2 prima della cooperativa."
+_RESTART = "Ripristino del bottino incompleto. Riavvia BL2 prima di continuare."
 
 
 def _check(ok):
@@ -202,12 +202,14 @@ class _Change:
     original: float
     wanted: float
 
-    def switch(self, s, undo=False, owned=None):
+    def switch(self, s, undo=False, owned=None, *, player=None):
         address, current = self.pool.slot(s, self.row)
         before, after = (self.wanted,self.original) if undo else (self.original,self.wanted)
         if undo and current == after:
             return
         _check(current == before)
+        if not undo:
+            _check(owned is not None and player is not None and live.authority(s) == player)
         try:
             s._float_change(address, before, after)
         except live._FloatUnconfirmed:
@@ -316,19 +318,20 @@ class GearPools:
         with self._lock:
             if self.active:
                 return self.tick(steam)
-            if not steam.get("pid") or not steam.get("folder") or steam.get("build") != "9218157":
-                return "Carica una partita Steam in singolo."
+            if (not steam.get("pid") or not steam.get("folder") or steam.get("status") != "running"
+                    or steam.get("build") != "9218157"):
+                return "Carica una partita Steam in singolo o come host."
             try:
                 with live._session(steam["folder"]) as s:
                     _check(s.pid == steam["pid"])
-                    owner, player = _process(s), s.player()
+                    owner, player = _process(s), live.authority(s)
                     lockers = {}
                     changes = plan(s, quantity, blue, lockers)
-                    _check(s.player() == player)
+                    _check(live.authority(s) == player)
                 if not changes:
                     return "Nessuna tabella compatibile. Bottino invariato."
                 with live._session(steam["folder"], change=True) as s:
-                    _check(owner == _process(s) and player == s.player())
+                    _check(owner == _process(s) and player == live.authority(s))
                     _layout(s)
                     self._folder, self._owner, self._player = steam["folder"],owner,player
                     self._quantity, self._blue, self._lockers = quantity, blue, lockers
@@ -337,9 +340,8 @@ class GearPools:
                         if change.pool.ptr not in checked:
                             change.pool.validate_children(s)
                             checked.add(change.pool.ptr)
-                        _check(player == s.player())
-                        change.switch(s, owned=self._changed)
-                    _check(s.player() == player)
+                        change.switch(s, owned=self._changed, player=player)
+                    _check(live.authority(s) == player)
                     return self._report(s)
             except (KeyError, *live._ERRORS) as exc:
                 if self.active and self.stop() == _RESTART:
@@ -351,12 +353,14 @@ class GearPools:
             if not self.active:
                 return _STOP
             try:
-                _check(steam.get("pid") == self._owner[0] and steam.get("folder") == self._folder)
+                _check(steam.get("pid") == self._owner[0] and steam.get("folder") == self._folder
+                       and steam.get("status") == "running" and steam.get("build") == "9218157")
                 with live._session(self._folder) as s:
-                    _check(self._owner == _process(s) and self._player == s.player())
+                    _check(self._owner == _process(s) and self._player == live.authority(s))
                     pools = {c.pool.ptr:c.pool for c in self._changed}
                     current = {ptr:pool.validate_children(s, applied=True) for ptr,pool in pools.items()}
                     _check(all(c.pool.slot(s,c.row)[1] == c.wanted for c in self._changed))
+                    _check(self._player == live.authority(s))
                     return self._report(s, current)
             except live._ERRORS:
                 return self.stop()

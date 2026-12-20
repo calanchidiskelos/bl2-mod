@@ -132,7 +132,7 @@ class RobotPanel:
         if self.confirming or self._current() is None:
             return False
         if self.robot_mode == "live":
-            return bool(self.steam.get("pid"))
+            return bool(self.steam.get("pid")) and self.steam.get("role","solo") in ("solo","host")
         return not self.steam.get("pid") and self.steam.get("status") == "installed"
 
     def _submit_robot(self, restore):
@@ -192,7 +192,7 @@ class RobotPanel:
                 self.box(left, y + 16, w, 34, "#423722", 8)
             self.txt(left + w / 2, y + 33, title, 14, GOLD if active else DIM, "b", "center")
             self.hot(left, y + 16, w, 34, lambda m=mode: self._choose_mode(m))
-        text = ("Solo in singolo. Le modifiche valgono dalla prossima evocazione di Deathtrap."
+        text = ("In singolo o da host con Gaige in squadra. Vale la prossima evocazione."
                 if live else "Chiudi il gioco. Prima della modifica viene salvata una copia del pacchetto di Gaige.")
         self.txt(x, y + 72, text, 14, DIM, limit=width)
         self.box(x, y + 94, width, 43, "#192b29" if ready else "#20252e", 9)
@@ -201,7 +201,7 @@ class RobotPanel:
         if not live and self.steam.get("pid"):
             detail = "Chiudi Borderlands 2 per applicare o ripristinare il file."
         elif live and not self.steam.get("pid") and state is None:
-            detail = "Avvia Borderlands 2 e carica Gaige in singolo."
+            detail = "Gioca con Gaige o ospita una squadra con Gaige."
         self.txt(x + 35, y + 115, detail, 14, TEXT, "b", limit=width - 51)
         height = min(96, max(67, (self.h - y - 271) // 3))
         top = y + 150
@@ -225,7 +225,7 @@ class RobotPanel:
         self.button(end - 170, y + 16, 170, "Torna ai controlli", lambda: self.nav(0), "soft", "back")
         self.txt(x, y + 68, "I cursori preparano i moltiplicatori. Per applicarli occorre confermare.", 14, DIM)
         cards = (
-            ("robot", "In partita", "Carica Gaige in singolo e premi Applica prima di evocare Deathtrap. "
+            ("robot", "In partita", "Con Gaige in squadra, premi Applica prima di evocare Deathtrap. "
              "Il robot già presente mantiene i suoi valori. Le modifiche in memoria terminano alla chiusura del gioco."),
             ("save", "A gioco chiuso", "Chiudi il gioco e seleziona Applica per aggiornare il pacchetto di Gaige. "
              "La copia originale resta sul PC. Usa Ripristina ×1 in questa scheda per recuperarla."),

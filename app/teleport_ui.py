@@ -76,16 +76,48 @@ class TeleportPanel:
         self.travel = None
         self.travel_key = None
         self.travel_reading = False
+        self.travel_checking = False
+        self._travel_requested = True
         self.travel_category = "objective"
         self.travel_page = 0
 
+    def _travel_refresh(self):
+        if self.page == 8:
+            self._travel_requested = True
+            if self.travel_checking:
+                # F5 supersedes the pending watch. Disable travel immediately.
+                self.travel_checking = False
+                self.travel_reading = True
+
+    def _travel_begin(self):
+        """Only opening the page or asking for a refresh starts a full scan here."""
+        self.travel_reading = self.page == 8 and self._travel_requested
+        self.travel_checking = self.page == 8 and not self.travel_reading
+        return "watch" if self.travel_checking else self.travel_reading
+
+    def _travel_receive(self, view):
+        """Keep the original snapshot and its button callbacks on a quiet poll."""
+        checking = self.travel_checking
+        self.travel_reading = self.travel_checking = False
+        if self.page != 8:
+            self.travel = None
+            return True
+        self._travel_requested = False
+        if checking and self.travel == view:
+            return False
+        self.travel = view
+        if not view or not _position(view.origin):
+            self.travel_key = None
+        return True
+
     def _travel_selectable(self):
-        # A local highlight is safe during an objective scan. Never queue a move.
-        return (self.page == 8 and (not self.busy or self.travel_reading) and not self.escaping
+        # A local highlight is safe even while a manual scan is in progress.
+        return (self.page == 8 and (not self.busy or self.travel_reading or self.travel_checking)
+                and not self.escaping
                 and not self.confirming and not self.action_pending and not getattr(self,"closing",False))
 
     def _travel_idle(self):
-        return not self.busy and self._travel_selectable()
+        return (not self.busy or self.travel_checking) and self._travel_selectable()
 
     def _travel_groups(self):
         groups = {name: [] for name in _TABS}
@@ -231,7 +263,7 @@ class TeleportPanel:
         data, groups = self.travel, self._travel_groups()
         idle = self._travel_idle()
         selectable = self._travel_selectable()
-        if not groups[self.travel_category]:
+        if not groups[self.travel_category] and any(groups.values()):
             self.travel_category = next((name for name in _TABS if groups[name]), "objective")
             self.travel_key, self.travel_page = None, 0
         group, rows = groups[self.travel_category], self._travel_rows()
@@ -245,7 +277,7 @@ class TeleportPanel:
         points = self._travel_points(groups)
         selected = next((p for p in points if p.key == self.travel_key), None)
         status = data.status if data else "Lettura non riuscita. Premi Aggiorna per riprovare."
-        if self.busy:
+        if self.travel_reading:
             status = "Aggiornamento delle destinazioni in corso…"
         self.title("Teletrasporto",status,"Sperimentale")
         if self.w < 950 or self.h < 630:

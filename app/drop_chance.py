@@ -1,4 +1,4 @@
-"""Reversible solo-only changes to BL2's standard GunsAndGear draw."""
+"""Reversible changes to the local host's standard GunsAndGear draw."""
 from dataclasses import dataclass
 from struct import pack, unpack
 from threading import RLock
@@ -16,8 +16,8 @@ _STRIDE = 28
 _ON = "Rilascio standard al 100%"
 _OFF = "Rilascio standard disattivato."
 _LAYOUT = "Probabilità di rilascio non riconosciute."
-_SESSION = "Carica una partita Steam in singolo."
-_RESTART = "Ripristino del rilascio incompleto. Riavvia BL2 prima della cooperativa."
+_SESSION = "Carica una partita Steam in singolo o come host."
+_RESTART = "Ripristino del rilascio incompleto. Riavvia BL2 prima di continuare."
 _ERRORS = live._ERRORS + (LookupError, TypeError, RuntimeError)
 
 
@@ -156,17 +156,17 @@ class DropChance:
             try:
                 with live._session(steam["folder"]) as s:
                     _check(s.pid == steam["pid"], _SESSION)
-                    owner, player = _process(s), s.player()
+                    owner, player = _process(s), live.authority(s)
                     changes = plan(s)
-                    _check(s.player() == player, _SESSION)
+                    _check(live.authority(s) == player, _SESSION)
                 with live._session(steam["folder"], change=True) as s:
-                    _check(_process(s) == owner and s.player() == player, _SESSION)
+                    _check(_process(s) == owner and live.authority(s) == player, _SESSION)
                     self._owner, self._folder, self._player = owner, steam["folder"], player
                     for change in changes:
                         change.table.validate(s)
                         _check(all(c.current(s) == (c.wanted if c.index < change.index else c.original)
                                    for c in changes))
-                        _check(s.player() == player, _SESSION)
+                        _check(live.authority(s) == player, _SESSION)
                         try:
                             s._float_change(change.address, change.original, change.wanted)
                         except live._FloatUnconfirmed:
@@ -174,7 +174,7 @@ class DropChance:
                             raise
                         self._owned.append(change)
                     changes[0].table.validate(s)
-                    _check(s.player() == player and all(c.current(s) == c.wanted for c in changes))
+                    _check(all(c.current(s) == c.wanted for c in changes) and live.authority(s) == player)
                 return _ON
             except _ERRORS as exc:
                 if self.active and self.stop() == _RESTART:
@@ -188,7 +188,7 @@ class DropChance:
             try:
                 _check(_running(steam) and steam["pid"] == self._owner[0] and steam["folder"] == self._folder)
                 with live._session(self._folder) as s:
-                    _check(_process(s) == self._owner and self._player == s.player())
+                    _check(_process(s) == self._owner and self._player == live.authority(s))
                     self._owned[0].table.validate(s)
                     _check(all(c.current(s) == c.wanted for c in self._owned))
                 return _ON

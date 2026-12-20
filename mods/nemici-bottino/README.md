@@ -1,6 +1,6 @@
 # Nemici e bottino
 
-Entra in partita da solo, apri **Libreria mod → Nemici e bottino**, regola le opzioni e conferma **Applica**. Per cambiarle di nuovo premi **Disattiva**. La prima proposta è ×3 per nemici e bottino, con le tre opzioni abilitate. Puoi provare un solo effetto scegliendo ×1 per le quantità da lasciare invariate e spegnendo gli altri interruttori.
+Entra in partita in singolo o da host con uno qualsiasi dei sei personaggi, apri **Libreria mod → Nemici e bottino**, regola le opzioni e conferma **Applica**. Per cambiarle di nuovo premi **Disattiva**. La prima proposta è ×3 per nemici e bottino, con le tre opzioni abilitate. Puoi provare un solo effetto scegliendo ×1 per le quantità da lasciare invariate e spegnendo gli altri interruttori.
 
 ## Cosa cambia
 
@@ -17,4 +17,4 @@ Quando il pannello riconosce lo stesso giocatore alla guida, sospende gli interv
 
 Prima di **Applica** viene verificata una copia dell’ultimo salvataggio su disco. Controlla che l’oggetto raccolto sia nello zaino. Disattiva la mod, salva ed esci normalmente dal gioco, quindi ricarica il personaggio per verificarne la presenza. Se l’oggetto manca, conserva il backup e annota tipo, nome, livello e origine.
 
-Le modifiche sono sperimentali. Tieni il pannello aperto. Ricontrolla lo stato dopo ogni caricamento e disattiva la mod prima di passare alla cooperativa.
+Le modifiche sono sperimentali. Tieni il pannello aperto. Ricontrolla lo stato dopo ogni caricamento. In cooperativa i nuovi incontri e il bottino generato nella partita dell’host possono cambiare per tutto il gruppo. La raccolta al contatto da parte dei compagni è da verificare. Disattiva la mod prima di entrare come ospite.

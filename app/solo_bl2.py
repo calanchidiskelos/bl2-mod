@@ -1,8 +1,7 @@
-"""BL2 Steam 9218157, single player only. No injected code or remote commands.
+"""BL2 Steam 9218157. No injected code or remote commands.
 
-The UI supplies validated gameplay settings and checks the detected game PID.
-Only open a writable handle for an explicit button press, inside the verified
-game session. No file writes, saved addresses or administrator privileges.
+Personal actions retain the strict single-player checks. Shared gameplay
+settings require a solo session or a verified local co-op host.
 """
 from contextlib import contextmanager
 import ctypes as ct
@@ -22,6 +21,14 @@ _GAME_HASH = "1231b384aea791bc51286664627d03e27d6a77ffd4ec3bb5001186c136504c17"
 _CLASS = "GD_Tulip_DeathTrap.Character.CharClass_DeathTrap"
 _ENGINE = "Transient.WillowGameEngine"
 _GAIGE = "GD_Tulip_Mechromancer.Character.CharClass_Mechromancer"
+CHARACTERS = {
+    "GD_Soldier.Character.CharClass_Soldier": "Axton",
+    "GD_Siren.Character.CharClass_Siren": "Maya",
+    "GD_Mercenary.Character.CharClass_Mercenary": "Salvador",
+    "GD_Assassin.Character.CharClass_Assassin": "Zer0",
+    _GAIGE: "Gaige",
+    "GD_Lilac_PlayerClass.Character.CharClass_LilacPlayerClass": "Krieg",
+}
 _DT_AI = "GD_Tulip_DeathTrap.AI.WillowAIDef_DeathTrap"
 _PREFIX = "GD_Balance_HealthAndDamage.AIParameters.Attribute_"
 _lock = threading.RLock()
@@ -60,7 +67,7 @@ def _session(folder, change=False):
         _require(os.name == "nt", "Serve Windows.")
         info = steam_bl2.probe(folder)
         pid = info["pid"]
-        _require(pid and info["exe"], "Avvia Borderlands 2 e carica una partita in singolo.")
+        _require(pid and info["exe"], "Avvia Borderlands 2 e carica una partita.")
         _require(info["build"] == "9218157", "Build Steam non supportata.")
         kernel = ct.WinDLL("kernel32", use_last_error=True)
         op = _api(kernel.OpenProcess, [w.DWORD,w.BOOL,w.DWORD], w.HANDLE)
@@ -164,7 +171,7 @@ class _Session:
                     return obj
             except PatchError:
                 continue
-        raise PatchError("Entra in partita e seleziona Gaige." if cls == "AIClassDefinition"
+        raise PatchError("Attendi il caricamento di Gaige nella squadra." if cls == "AIClassDefinition"
                          else "Attendi il caricamento della partita.")
 
     def _controlled(self):
@@ -204,8 +211,8 @@ class _Session:
         return pc,driver,world
 
     def robot(self):
-        pc,pawn,world = self.player()
-        _require(self._path(self._uint(pc+0x35C)) == _GAIGE, "Per usare Deathtrap entra in partita con Gaige.")
+        pc,pawn,world = authority(self)
+        gaige = _gaige_owner(self,(pc,pawn,world))
         dt = self._definition(5156,"AIClassDefinition",_CLASS)
         _require(self._path(self._uint(dt+0x294)) == _DT_AI)
         _require(self._unpack("f",dt+0x2B8)[0] == 360 and self._unpack("f",dt+0x2E0)[0] == 4000)
@@ -220,7 +227,11 @@ class _Session:
         _require(all(math.isfinite(x) for x in raw))
         tuning = Tuning(round(raw[0]/10),round(raw[1]/4.5),round(raw[2]/120))
         _require(tuning.values() == raw, "Valori inattesi. Nessuna modifica applicata.")
-        token = sha256(struct.pack("<7I3f",self.pid,self.base,pc,pawn,world,dt,values,*raw)).hexdigest()
+        token = sha256(struct.pack("<8I3f",self.pid,self.base,pc,pawn,world,gaige,dt,values,*raw)).hexdigest()
+        _require(authority(self) == (pc,pawn,world) and _gaige_owner(self,(pc,pawn,world)) == gaige,
+                 "Squadra cambiata. Aggiorna il pannello.")
+        if gaige != pc:
+            return State(tuning,"Host · Gaige nel gruppo. Valori per la prossima evocazione.",token), locations
         note = "Gaige collegata. Valori per la prossima evocazione."
         try:
             ability = self._uint(pawn+0xCB8)
@@ -286,10 +297,95 @@ class _Session:
             raise
 
 
+_SHARED = "Gioca in singolo o ospita la partita in cooperativa."
+
+
+def _authority(s, *, driver=False):
+    """Keep solo checks intact. Only a verified listen server can add guests."""
+    try:
+        try:
+            read_driver = getattr(s,"vehicle_driver",None) if driver else None
+            seated = read_driver() if read_driver else None
+            actor = seated if seated is not None else s.player()
+        except (PatchError, AttributeError):
+            # Local import keeps the low-level session independent of the mod
+            # at module initialization. The host path revalidates the roster.
+            from party_gate import _host
+            return _host(s,allow_driver=True)
+        _require(type(actor) is tuple and len(actor) == 3
+                 and all(type(ref) is int and 0 < ref < 2**32 for ref in actor),_SHARED)
+        return actor,seated is not None,1
+    except (*_ERRORS, LookupError, TypeError, RuntimeError) as exc:
+        raise PatchError(_SHARED) from exc
+
+
+def authority(s):
+    """Return the local on-foot player for shared settings only."""
+    player,driving,_ = _authority(s)
+    _require(not driving,"Scendi dal veicolo prima di applicare la modifica.")
+    return player
+
+
+def authority_driver(s):
+    """Return the authorized driver, or None for a verified player on foot."""
+    player,driving,_ = _authority(s,driver=True)
+    return player if driving else None
+
+
+def party_size(s, player):
+    """Count a fresh, authorized roster only for the same local player."""
+    current,_,count = _authority(s,driver=True)
+    _require(current == player,"Giocatore o partita cambiati.")
+    return count
+
+
+def _character_path(s,pc):
+    try:
+        klass = s._uint(pc+0x35C)
+        if (klass and s._class(klass) == "PlayerClassDefinition"
+                and s._object(s._uint(klass+0x20)) == klass):
+            path = s._path(klass)
+            if s._uint(pc+0x35C) == klass:
+                return path
+    except (*_ERRORS, LookupError, TypeError):
+        pass
+    return ""
+
+
+def character(s,pc):
+    """Local display label only. A class can never grant host permissions."""
+    return CHARACTERS.get(_character_path(s,pc),"")
+
+
+def _gaige_owner(s,player):
+    """Look up class membership on the host. Never write to another player."""
+    pc,_,world = player
+    if _character_path(s,pc) == _GAIGE:
+        return pc
+    count = party_size(s,player)
+    if count > 1:
+        gri = s._uint(world+0x36C)
+        ptr,n,cap = s._unpack("III",gri+0x1C4)
+        _require(ptr and n==count and count<=cap<=128)
+        for ref in s._unpack(f"{count}I",ptr):
+            owner = s._uint(ref+0xA4)
+            if not owner or owner == pc:
+                continue
+            _require(s._class(owner)=="WillowPlayerController" and s._object(s._uint(owner+0x20))==owner
+                     and s._uint(owner+0x194)==ref and s._uint(owner+0xE0)==world
+                     and not s._uint(owner+0xB8)&0x10)
+            klass = s._uint(owner+0x35C)
+            if klass and s._class(klass)=="PlayerClassDefinition" and s._path(klass)==_GAIGE:
+                _require(s._object(s._uint(klass+0x20))==klass and party_size(s,player)==count
+                         and s._uint(owner+0x35C)==klass and s._uint(ref+0xA4)==owner)
+                return owner
+    raise PatchError("Serve Gaige in partita, sul tuo personaggio o nella squadra che ospiti.")
+
+
 def inspect(steam, disk, want_robot=True):
     """Return read-only robot and unstick states. Do not retain native handles."""
     if not steam.get("pid"):
-        return State(None, "Apri Borderlands 2 con Gaige."), "Apri una partita in singolo.", False
+        return State(None, "Avvia una partita con Gaige in squadra."), "Apri una partita in singolo.", False
     try:
         with _session(steam["folder"]) as s:
             try:

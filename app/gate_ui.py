@@ -16,7 +16,7 @@ class GatePanel:
         self.tag(x+142, 201, "Host in cooperativa", "grey")
         self.button(end-112, 183, 112, "Guida", lambda: self.nav(1), "soft", "info")
         enabled = self.engine.gate_active
-        connected = bool(self.steam.get("pid"))
+        connected = bool(self.steam.get("pid")) and self.steam.get("role","host")=="host"
         self.box(x, 242, width, 166, TILE, 12, LINE)
         self.box(x+18, 265, 48, 48, "#393022", 10)
         icon(self, "party", x+29, 276, GOLD, 1.16)
@@ -41,7 +41,7 @@ class GatePanel:
         self.txt(x,201,"Guida a Basta Uno",24,TEXT,"h")
         self.button(end-170,183,170,"Torna ai controlli",lambda:self.nav(0),"soft","back")
         rows = (("party","Partita ospitata","L’interruttore richiede una partita locale da host con almeno "
-                 "un altro giocatore attivo. Prima disattiva Nemici e bottino."),
+                 "un altro giocatore attivo. Puoi usarlo insieme a Nemici e bottino."),
                 ("gate","Controlli riconosciuti","Il motore cerca 45 controlli in 24 pacchetti di mappa. "
                  "Le sequenze di missione, i pagamenti e le interazioni restano necessari."),
                 ("controls","Ripristino","La mod tenta il ripristino quando la spegni, esci dal pannello o cambia "

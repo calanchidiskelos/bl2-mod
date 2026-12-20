@@ -10,6 +10,7 @@ from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
 import teleport_ui as ui
+import engine
 
 spec = spec_from_file_location("test_dashboard", Path(ui.__file__).with_name("__main__.py"))
 dashboard = module_from_spec(spec)
@@ -107,6 +108,108 @@ class TravelPollingTests(unittest.TestCase):
         self.panel.travel = Map((self.a, self.b), can_return=True)
         self.panel.draw()
 
+    def test_idle_watches_preserve_interactive_buttons_without_redraw(self):
+        p = self.panel
+        p.poll()
+        self.assertTrue(p.travel_reading)
+        p.finish(p.travel)
+        p.zones[1][-1]()
+        view = p.travel
+        move = p.buttons["Teletrasporto"]
+        with patch.object(p,"draw",wraps=p.draw) as draw:
+            for result in (view,replace(view),view):
+                p.poll()
+                self.assertTrue(p.travel_checking)
+                self.assertFalse(p.travel_reading)
+                self.assertTrue(p._travel_idle())
+                p.finish(result)
+                self.assertFalse(p.travel_checking)
+                self.assertIs(p.travel,view)
+                self.assertIs(p.buttons["Teletrasporto"],move)
+            draw.assert_not_called()
+        move()
+        p.request_travel.assert_called_once_with(self.b)
+
+    def test_manual_refresh_during_watch_replaces_it_and_preserves_valid_selection(self):
+        p = self.panel
+        p.refresh_now = dashboard.Dashboard.refresh_now.__get__(p)
+        p.notify_id = None
+        echo = Destination("echo",(1,2,3),category="echo")
+        other = replace(echo,key="other")
+        view = Map((self.a,echo,other))
+        p.poll()
+        p.finish(view)
+        p.buttons["ECHO  ·  2"]()
+        p.zones[0][-1]()
+        move = p.buttons["Teletrasporto"]
+        p.poll()
+        self.assertTrue(p.travel_checking)
+        p.buttons["Aggiorna"]()
+        move()
+        p.request_travel.assert_not_called()
+        p.finish(Map((self.b,)))
+        self.assertTrue(p.travel_reading)
+        self.assertFalse(p.travel_checking)
+        self.assertIsNone(p.buttons["Teletrasporto"])
+        self.assertEqual(p.travel_key,echo.key)
+        fresh = replace(echo,position=(4,5,6))
+        p.finish(Map((self.a,other,fresh)),revision=p.revision)
+        self.assertEqual(p.travel_category,"echo")
+        self.assertEqual(p.travel_key,echo.key)
+        p.buttons["Teletrasporto"]()
+        p.request_travel.assert_called_once_with(fresh)
+
+    def test_cancel_reenables_buttons_after_watch_finishes_inside_confirmation(self):
+        p = self.panel
+        p.root, p.engine.jump = Mock(), Mock()
+        p.request_travel = dashboard.Dashboard.request_travel.__get__(p)
+        p.poll()
+        p.finish(p.travel)
+        p.zones[1][-1]()
+        p.poll()
+        self.assertTrue(p.travel_checking)
+        fresh = replace(p.travel,origin=(0,30,1))
+
+        def cancel(*args, **kwargs):
+            self.assertTrue(p.confirming)
+            p.finish(fresh)
+            self.assertIsNone(p.buttons["Teletrasporto"])
+            return False
+
+        with patch.object(engine.messagebox,"askokcancel",side_effect=cancel) as confirm, \
+                patch.object(engine,"Thread") as worker:
+            p.buttons["Teletrasporto"]()
+            confirm.assert_called_once()
+            worker.assert_not_called()
+        p.engine.jump.assert_not_called()
+        self.assertFalse(p.action_pending or p.confirming)
+        self.assertIs(p.travel,fresh)
+        self.assertEqual(p.travel_key,self.b.key)
+        self.assertIsNotNone(p.buttons["Teletrasporto"])
+        self.assertIsNotNone(p.buttons["Aggiorna"])
+
+    def test_zone_transition_clears_stale_actions_and_keeps_category(self):
+        p = self.panel
+        echo = Destination("echo1",(1,2,3),category="echo")
+        p.poll()
+        p.finish(Map((self.a,echo),can_return=True))
+        p.buttons["ECHO  ·  1"]()
+        move = p.buttons["Teletrasporto"]
+        back = p.buttons["Torna alla partenza"]
+        p.poll()
+        p.finish(Map((),status="Cambio zona",origin=None))
+        self.assertIsNone(p.travel_key)
+        self.assertNotIn("Torna alla partenza",p.buttons)
+        self.assertIsNone(p.buttons["Teletrasporto"])
+        p.poll()
+        self.assertTrue(p.travel_checking)
+        p.finish(Map((self.b,replace(echo,key="echo2"),replace(echo,key="echo3"))))
+        self.assertEqual(p.travel_category,"echo")
+        self.assertIsNone(p.travel_key)
+        move()
+        back()
+        p.request_travel.assert_not_called()
+
     def test_failed_poll_clears_previous_mission_and_return(self):
         p = self.panel
         p.zones[1][-1]()
@@ -191,6 +294,24 @@ class TeleportTests(unittest.TestCase):
         self.a = Point("alpha", (-200., 5., 8.))
         self.b = Point("beta", (700., 300., 200.))
         self.panel.travel = Map((self.a, self.b))
+
+    def test_scan_modes_on_open_manual_refresh_and_navigation(self):
+        p = self.panel
+        view = p.travel
+        self.assertIs(p._travel_begin(),True)
+        self.assertTrue(p._travel_receive(view))
+        self.assertEqual(p._travel_begin(),"watch")
+        self.assertFalse(p._travel_receive(replace(view)))
+        self.assertIs(p.travel,view)
+        p._travel_refresh()
+        self.assertIs(p._travel_begin(),True)
+        self.assertTrue(p._travel_receive(replace(view)))
+        p.page = 4
+        p.init_teleport()
+        self.assertIs(p._travel_begin(),False)
+        self.assertTrue(p._travel_receive(None))
+        p.page = 8
+        self.assertIs(p._travel_begin(),True)
 
     def test_select_diamond_then_row_only_button_can_request(self):
         p = self.panel

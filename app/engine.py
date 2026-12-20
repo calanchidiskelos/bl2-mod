@@ -5,6 +5,8 @@ from threading import RLock, Thread
 from tkinter import messagebox
 
 import auto_collect
+import bl2_sdk
+import single_quest
 import den_scale
 import drop_chance
 import gear_pools
@@ -50,14 +52,17 @@ class Report:
     info: str = ""
     travel: object = None
     message: str = ""
+    quests: object = None
 
 
 class Engine:
-    """Coordinate mutually exclusive solo and host changes, including cleanup."""
+    """Keep local tools separate from rules controlled by the verified host."""
     def __init__(self):
         from teleport import Navigator
         self.travel = Navigator()
         self.missions = mission_auto.SideQuests()
+        self.single = single_quest.SingleQuest(self.travel)
+        self.mission_status = self.missions
         self._lock = RLock()
         self._mods = {"enemies": den_scale.DenScale(), "loot": gear_pools.GearPools(),
                       "chance": drop_chance.DropChance(),
@@ -83,17 +88,34 @@ class Engine:
 
     @property
     def missions_active(self):
-        return self.missions.active
+        return self.missions.active or self.single_active
+
+    @property
+    def single_active(self):
+        return self.single.active
+
+    def choose_one(self, steam, quest):
+        with self._lock:
+            if self.missions_active:
+                raise PatchError("Concludi le altre operazioni prima di scegliere una missione.")
+            if self.gate_active:
+                self._require_host(steam)
+            message = self.single.start(steam,quest,_backup)
+            self.mission_status = self.single
+            return self.report(message)
 
     def set_missions(self, steam, enabled):
         with self._lock:
+            if enabled and self.single_active:
+                raise PatchError("Concludi la selezione in corso.")
             if enabled and self.gate_active:
-                raise PatchError("Disattiva Basta Uno e torna in singolo.")
+                self._require_host(steam)
             msg = self.missions.start(steam,_backup) if enabled else self.missions.stop()
+            self.mission_status = self.missions
             return self.report(msg)
 
-    def report(self, message="", travel=None):
-        return Report(self._notes.copy(), self._gate_note, self._stats, travel, message)
+    def report(self, message="", travel=None, quests=None):
+        return Report(self._notes.copy(), self._gate_note, self._stats, travel, message, quests)
 
     @staticmethod
     def _stop(mod):
@@ -123,12 +145,23 @@ class Engine:
             return None
         return level,session._uint(level+0x20),name
 
+    @staticmethod
+    def _require_host(steam):
+        try:
+            with live._session(steam["folder"]) as s:
+                live._require(s.pid == steam.get("pid"))
+                party_gate._host(s)
+        except live._ERRORS + (LookupError,TypeError):
+            raise PatchError("Solo l’host con almeno un compagno può usare Basta Uno.") from None
+
     def farm(self, steam, choice):
         with self._lock:
             if choice is None:
                 return self.report(self._end_farm())
-            if type(choice) is not FarmSettings or self.gate_active or self.farm_active:
+            if type(choice) is not FarmSettings or self.farm_active:
                 raise PatchError("Disattiva prima la mod già in uso.")
+            if self.gate_active:
+                self._require_host(steam)
             requests = {}
             if choice.enemies > 1:
                 requests["enemies"] = (choice.enemies, choice.variants)
@@ -143,7 +176,7 @@ class Engine:
             with live._session(steam.get("folder")) as session:
                 if session.pid != steam.get("pid"):
                     raise PatchError("Partita cambiata. Premi F5.")
-                player = session.player()
+                player = live.authority(session)
                 zone = self._loaded_zone(session,player)
                 stamp = auto_collect._process(session)
             backup = _backup()
@@ -176,7 +209,7 @@ class Engine:
     def gate(self, steam, enable):
         with self._lock:
             if enable and (self.farm_active or self.missions_active):
-                raise PatchError("Disattiva le opzioni in singolo prima di giocare in cooperativa.")
+                self._require_host(steam)
             self._gate_note = self._gate.start(steam) if enable else self._stop(self._gate)
             return self.report(self._gate_note)
 
@@ -191,10 +224,10 @@ class Engine:
             with live._session(folder) as s:
                 if s.pid != pid or auto_collect._process(s) != stamp:
                     return False
-                if s.vehicle_driver() == player:
+                if live.authority_driver(s) == player:
                     self._stats = "In veicolo · Nuove modifiche sospese fino al ritorno a piedi."
                     return True
-                if s.player() != player:
+                if live.authority(s) != player:
                     return False
                 zone = self._loaded_zone(s,player)
         except live._ERRORS:
@@ -214,20 +247,33 @@ class Engine:
                     try:
                         with live._session(folder) as s:
                             live._require(s.pid == pid and auto_collect._process(s) == stamp and
-                                          s.player() == player and self._loaded_zone(s,player) == zone)
+                                          live.authority(s) == player and self._loaded_zone(s,player) == zone)
                         self._notes["enemies"] = mod.start(steam,choice.enemies,choice.variants)
                     except Exception:
                         self._notes["enemies"] = self._stop(mod)
         self._zone = zone
         return False
 
-    def poll(self, steam, observe=False, travel=False):
+    def _travel_view(self, steam, mode):
+        if mode == "watch":
+            return self.travel.watch(steam)
+        return self.travel.inspect(steam) if mode else None
+
+    def poll(self, steam, observe=False, travel=False, quests=False):
         with self._lock:
-            if self.missions_active:
+            if self.single_active:
+                self.single.tick(steam)
+            elif self.missions.active:
                 self.missions.tick(steam)
+            menu = bl2_sdk.menu(steam) if quests and not self.missions_active else None
             notes = self._notes
+            if self.gate_active:
+                try:
+                    self._gate_note = self._gate.tick(steam)
+                except Exception:
+                    self._gate_note = self._stop(self._gate)
             if self._check_zone(steam):
-                return self.report(travel=self.travel.inspect(steam) if travel else None)
+                return self.report(travel=self._travel_view(steam,travel),quests=menu)
             for key, mod in self._mods.items():
                 if mod.active:
                     if key == "chance" and not self._mods["loot"].active:
@@ -237,29 +283,28 @@ class Engine:
                         notes[key] = mod.tick(steam)
                     except Exception:
                         notes[key] = self._stop(mod)
-            if self.gate_active:
-                try:
-                    self._gate_note = self._gate.tick(steam)
-                except Exception:
-                    self._gate_note = self._stop(self._gate)
             if not steam.get("pid"):
                 self._stats = ""
             elif observe:
                 try:
                     with live._session(steam["folder"]) as s:
                         live._require(s.pid == steam["pid"])
-                        _, _, world = s.player()
+                        _, _, world = live.authority(s)
                         stats = mob_observer.observe(s, world)
-                        self._stats = (f"Partita in singolo    ·    Personaggi IA caricati {stats.total}"
+                        mode = "Host" if steam.get("role")=="host" else "In singolo"
+                        self._stats = (f"{mode}    ·    Personaggi IA caricati {stats.total}"
                                        f"    ·    Varianti comuni riconosciute {stats.common}")
                 except live._ERRORS:
-                    self._stats = "In attesa di una partita in singolo con personaggio a piedi."
+                    self._stats = ("Ospite · Solo l’host può modificare nemici e bottino."
+                                   if steam.get("role")=="guest" else "Entra a piedi in singolo o da host.")
             if self._farm_session and "loot" in notes and not self._mods["loot"].active:
-                self._stats = "Filtro del bottino spento. Controlla il registro e riapplica la mod in singolo."
-            return self.report(travel=self.travel.inspect(steam) if travel else None)
+                self._stats = "Filtro del bottino spento. Controlla il registro e riapplica la mod."
+            return self.report(travel=self._travel_view(steam,travel),quests=menu)
 
     def jump(self, steam, point):
         with self._lock:
+            if self.single_active:
+                raise PatchError("Interrompi prima la selezione in Missioni.")
             if self.gate_active:
                 raise PatchError("Teletrasporto disponibile solo in singolo.")
             if point is not None:
@@ -268,6 +313,7 @@ class Engine:
             return self.report(msg, self.travel.inspect(steam))
 
     def stop(self):
+        self.single.stop()
         self.missions.stop()
         with self._lock:
             self._end_farm()
@@ -284,13 +330,16 @@ class EnginePanel:
         self.missions_note = self.missions_offer = self.missions_last = ""
 
     def engine_report(self, report):
-        missions = getattr(self.engine,"missions",None)
+        missions = getattr(self.engine,"mission_status",None)
         if missions is not None:
-            if missions.last and missions.last != self.missions_last:
-                self.add(missions.last)
+            last = missions.last
+            if missions is self.engine.single and not missions.active:
+                last = " · ".join(filter(None,(missions.last,missions.note)))
+            if last and last != self.missions_last:
+                self.add(last)
             self.missions_note = missions.note
             self.missions_offer = missions.title
-            self.missions_last = missions.last
+            self.missions_last = last
         for key, note in report.farm.items():
             if note and self.farm_notes.get(key) != note:
                 self.add(note)
@@ -303,6 +352,7 @@ class EnginePanel:
             self.add(report.message)
 
     def exit_app(self):
+        self.engine.single.stop()
         self.engine.missions.stop()
         if self.action_pending:
             self.closing = True
@@ -310,14 +360,18 @@ class EnginePanel:
         super().exit_app()
 
     def _action(self, title, prompt, func, argument):
-        if self.action_pending or self.busy or self.escaping or self.confirming or self.closing:
+        watching = (self.page == 8 and getattr(self,"travel_checking",False)) or self.page == 9
+        if self.action_pending or (self.busy and not watching) or self.escaping or self.confirming or self.closing:
             return
         self.confirming = True
         try:
-            if prompt and not messagebox.askokcancel(title, prompt, parent=self.root, default="cancel"):
-                return
+            accepted = not prompt or messagebox.askokcancel(title, prompt, parent=self.root, default="cancel")
         finally:
             self.confirming = False
+        if not accepted:
+            if watching and hasattr(self,"draw"):
+                self.draw()
+            return
         self.action_pending = True
         self.keyboard = None
         self.revision += 1
@@ -346,6 +400,8 @@ class EnginePanel:
         self.action_pending = False
         self.engine_report(report)
         self.travel = report.travel
+        if self.page == 8 and not self.travel:
+            self._travel_refresh()
         if self.closing:
             self.root.destroy()
             return
@@ -364,6 +420,32 @@ class EnginePanel:
         self.draw()
         self.poll()
 
+    def cancel_single(self):
+        if self.page == 9 and self.engine.single_active:
+            self.missions_last = self.missions_note = self.engine.single.stop()
+            self.add(self.missions_note)
+            self.tell(self.missions_note)
+            self.refresh_now()
+
+    def request_single(self,quest):
+        if (self.page != 9 or self.quest_mode != "map" or self.engine.missions_active
+                or quest not in self.quest_list or not self.steam.get("pid")):
+            return
+        prompt = (f"Accettare solo «{quest.title}»?\n\n"
+                  "Il pannello salva una copia dell’ultimo salvataggio. Se sei distante, proverà "
+                  "a spostarti vicino al punto esclamativo. Questo sostituisce il precedente punto "
+                  "di ritorno e può avviare eventi o esporti ai nemici.\n\n"
+                  "Torna al gioco con F8, chiudi il diario, fermati e mira al personaggio o alla bacheca. "
+                  "Il pannello usa E, le frecce e Invio solo per l’offerta scelta. "
+                  "Dopo l’accettazione chiudi il dialogo per tentare il rientro.\n\n"
+                  "Confermi la missione e l’eventuale spostamento in singolo?")
+        if self.steam.get("role")=="host":
+            prompt = (f"Accettare solo «{quest.title}» come host?\n\n"
+                      "Torna al gioco, avvicinati e mira all’offerta. La mod userà E, le frecce e Invio "
+                      "per la missione indicata, senza teletrasporto. BL2 gestisce i progressi del gruppo. "
+                      "Il pannello salva una copia dell’ultimo salvataggio locale prima di iniziare.")
+        self._action("Missione singola",prompt,self.engine.choose_one,quest)
+
     def request_missions(self):
         if self.page != 9:
             return
@@ -377,7 +459,8 @@ class EnginePanel:
                   "una alla volta, anche se la proposta è già aperta.\n\n"
                   "Verrà creata una copia dell’ultimo salvataggio su disco. Le missioni accettate "
                   "entreranno nel diario e possono avviare eventi o timer. Spegnere l’opzione "
-                  "non annulla le missioni.\n\nAttivare per questa partita in singolo?")
+                  "non annulla le missioni. In cooperativa solo l’host può attivarla e le scelte "
+                  "possono coinvolgere la squadra.\n\nAttivare per questa partita?")
         self._action("Missioni secondarie",prompt,self.engine.set_missions,True)
 
     def request_farm(self, choice):
@@ -390,8 +473,9 @@ class EnginePanel:
                       f"Raccolta al contatto {flag(choice.collect)}\n\n"
                       "Il pannello crea una copia dell’ultimo salvataggio su disco. Le tabelle del bottino "
                       "possono essere condivise da più fonti. I risultati dipendono dalla mappa.\n\n"
-                      "Nella stessa partita in singolo i gruppi vengono ricontrollati quando cambi zona. "
-                      "Disattiva la mod prima della cooperativa. Applicare ora?")
+                      "I gruppi vengono ricontrollati al cambio di zona. Se ospiti la partita, "
+                      "i nuovi nemici e il bottino condiviso possono cambiare per tutta la squadra. "
+                      "La raccolta dei compagni è da verificare. Applicare ora?")
         self._action("Nemici e bottino", prompt, self.engine.farm, choice)
 
     def request_gate(self):

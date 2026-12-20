@@ -74,6 +74,11 @@ class Fixture:
         return self.mem[address]
 
     def _read(self, address, size):
+        if address == self.gri+0x1EC and size == 224:
+            markers = b"".join(struct.pack("<fffIII",*self.mem[address+i*24]) for i in range(6))
+            areas = b"".join(struct.pack("<fffII",*self.mem.get(self.gri+0x27C+i*20,(0.,0.,0.,0,0)))
+                             for i in range(4))
+            return markers+areas
         value = self.mem[address]
         data = struct.pack("<fff",*value) if isinstance(value,tuple) else value
         assert len(data) == size
@@ -111,6 +116,178 @@ class TeleportTests(unittest.TestCase):
 
     def point(self):
         return self.nav.inspect(self.steam).points[0]
+
+    def test_watch_ignores_player_motion_and_manual_inspect_always_rebuilds(self):
+        s = self.s
+        initial = self.nav.inspect(self.steam)
+        s.mem[s.pawn+0x60] = (450.,450.,300.)
+        s.mem[s.pawn+0x104] = (55.,0.,0.)
+        s.mem[s.pawn+0x6C] = (1,2,3)
+        s.marker(1,s.target,s.pawn)
+        with patch.object(tp,"_points",wraps=tp._points) as scan:
+            for _ in range(3):
+                self.assertIs(self.nav.watch(self.steam),initial)
+            scan.assert_not_called()
+            refreshed = self.nav.inspect(self.steam)
+            self.assertEqual(scan.call_count,1)
+            self.assertIsNot(refreshed,initial)
+            self.assertEqual(refreshed.origin,s.mem[s.pawn+0x60])
+            self.assertNotEqual(refreshed.points[0].distance,initial.points[0].distance)
+            self.assertIs(self.nav.watch(self.steam),refreshed)
+            self.assertEqual(scan.call_count,1)
+        self.assertEqual(s.opens,[False]*6)
+        self.assertFalse(s.writes)
+        self.backup.assert_not_called()
+
+    def test_watch_initial_load_mission_and_empty_map(self):
+        s = self.s
+        with patch.object(tp,"_points",wraps=tp._points) as scan:
+            first = self.nav.watch(self.steam)
+            self.assertEqual(len(first.points),1)
+            s.mem[s.tracker+0x1DC] = 0
+            empty = self.nav.watch(self.steam)
+            self.assertFalse(empty.points)
+            self.assertIs(self.nav.watch(self.steam),empty)
+            other = 0x38000
+            s.classes[other], s.ids[71] = "MissionDefinition",other
+            s.mem.update({other+0x20:71, other+0xE0:s.mem[s.mission+0xE0],
+                          s.tracker+0x1DC:other})
+            changed = self.nav.watch(self.steam)
+            self.assertNotEqual(changed.points[0].key,first.points[0].key)
+            self.assertIs(self.nav.watch(self.steam),changed)
+            self.assertEqual(scan.call_count,3)
+
+    def test_watch_refreshes_each_fixed_marker_area_and_definition_change_once(self):
+        s = self.s
+        previous = self.nav.inspect(self.steam)
+        with patch.object(tp,"_points",wraps=tp._points) as scan:
+            for step,(address,value,length) in enumerate((
+                    (s.gri+0x1EC,(945.,300.,200.,0,s.objective,0),1),
+                    (s.gri+0x1EC+24*5,(*s.target,s.actor,s.objective,0),2),
+                    (s.gri+0x27C+20*3,(*s.target,130,s.objective),3),
+                    (s.gri+0x27C+20*3,(*s.target,220,s.objective),3),
+                    (0x30000,(s.actor,),0)),1):
+                with self.subTest(step=step):
+                    s.mem[address] = value
+                    changed = self.nav.watch(self.steam)
+                    self.assertIsNot(changed,previous)
+                    self.assertEqual(len(changed.points),length)
+                    self.assertIs(self.nav.watch(self.steam),changed)
+                    self.assertEqual(scan.call_count,step)
+                    previous = changed
+        self.assertFalse(s.writes)
+
+    def test_watch_new_process_and_level_with_same_player_and_map_name(self):
+        s = self.s
+        start = self.nav.inspect(self.steam)
+        s.stamp = (43,888)
+        restarted = self.nav.watch(self.steam)
+        self.assertNotEqual(restarted.points[0].key,start.points[0].key)
+        s.level = 0x48000
+        s.classes[s.level], s.ids[71] = "Level",s.level
+        s.mem.update({s.level+0x20:71, s.world+0x420:s.level})
+        refreshed = self.nav.watch(self.steam)
+        self.assertNotEqual(refreshed.points[0].key,restarted.points[0].key)
+        self.assertIs(self.nav.watch(self.steam),refreshed)
+
+    def test_watch_expires_markers_when_actor_or_objective_slot_is_reused(self):
+        s = self.s
+        s.marker(0,(0.,0.,0.),actor=s.actor)
+        first = self.nav.watch(self.steam)
+        s.mem[s.actor+0x60] = (920.,320.,200.)
+        self.assertIs(self.nav.watch(self.steam),first)
+        for obj in (s.actor,s.objective):
+            with self.subTest(obj=obj), patch.dict(s.ids,{s.mem[obj+0x20]:s.node}):
+                expired = self.nav.watch(self.steam)
+                self.assertFalse(expired.points)
+                self.assertIs(self.nav.watch(self.steam),expired)
+            self.assertEqual(self.nav.watch(self.steam).points[0].position,s.mem[s.actor+0x60])
+
+    def test_watch_vehicle_entry_exit_rebuild_permissions(self):
+        s = self.s
+        driver = s.player()
+        original = self.nav.watch(self.steam)
+        with patch.object(s,"player",side_effect=PatchError("Veicolo")), \
+                patch.object(s,"vehicle_driver",return_value=driver,create=True), \
+                patch.dict(s.mem,{driver[0]+0x190:0x51000}):
+            seated = self.nav.watch(self.steam)
+            self.assertFalse(seated.points[0].allowed)
+            self.assertIs(self.nav.watch(self.steam),seated)
+        walking = self.nav.watch(self.steam)
+        self.assertTrue(walking.points[0].allowed)
+        self.assertIsNot(walking,original)
+        self.assertNotIn(True,s.opens)
+
+    def test_watch_drops_stale_view_on_errors_and_rebuilds_after_recovery(self):
+        s = self.s
+        for error in ("left","wrong_pid","coop","loading","read"):
+            previously = self.nav.watch(self.steam)
+            steam = dict(self.steam)
+            with self.subTest(error=error), patch.object(s,"solo",True), patch.dict(s.mem), \
+                    patch.object(s,"_read",wraps=s._read) as read:
+                if error == "left":
+                    steam["pid"] = None
+                elif error == "wrong_pid":
+                    steam["pid"] = 99
+                elif error == "coop":
+                    s.solo = False
+                elif error == "loading":
+                    s.mem[s.world+0x418] = 1
+                else:
+                    read.side_effect = OSError("read")
+                failed = self.nav.watch(steam)
+                self.assertFalse(failed.points or failed.can_return)
+            recovered = self.nav.watch(self.steam)
+            self.assertIsNot(recovered,previously)
+            self.assertTrue(recovered.points)
+
+    def test_watch_discards_objective_changing_during_heavy_scan(self):
+        s = self.s
+        scan = tp._points
+        def mutate(*args):
+            points = scan(*args)
+            s.marker(0,(1095.,320.,200.))
+            return points
+        with patch.object(tp,"_points",side_effect=mutate):
+            self.assertFalse(self.nav.watch(self.steam).points)
+        self.assertEqual(self.nav.watch(self.steam).points[0].position,(1095.,320.,200.))
+
+    def test_watch_rechecks_known_echo_without_scanning_all_pickups(self):
+        s = self.s
+        pickup,usable,item = 0x51000,0x52000,0x53000
+        s.ids[73] = pickup
+        s.mem.update({pickup+0xE0:s.world, pickup+0x224:1, pickup+0x18C:usable, usable+0x8A8:item})
+        echo = tp.travel_stations.Station((s.world,s.level,pickup,73,usable,item),s.target,
+                                          "ECHO perduta · 1","echo",())
+        with patch.object(tp.travel_echo,"recordings",return_value=(echo,)) as available:
+            first = self.nav.watch(self.steam)
+            self.assertEqual(first.points[-1].category,"echo")
+            self.assertIs(self.nav.watch(self.steam),first)
+            self.assertEqual(available.call_count,1)
+            s.mem[pickup+0xB8] = 4
+            available.return_value = ()
+            after = self.nav.watch(self.steam)
+            self.assertIs(self.nav.watch(self.steam),after)
+            self.assertEqual(available.call_count,2)
+            self.assertEqual([p.category for p in after.points],["objective"])
+        self.assertFalse(s.writes)
+
+    def test_move_rebuilds_even_if_preview_is_cached_and_invalidates_after_jump(self):
+        s = self.s
+        initial = self.nav.watch(self.steam)
+        s.mem[s.node+0x60] = (1080.,320.,180.)
+        self.assertIs(self.nav.watch(self.steam),initial)
+        with self.assertRaises(PatchError):
+            self.nav.move(self.steam,initial.points[0])
+        self.assertNotIn(True,s.opens)
+        refreshed = self.nav.watch(self.steam)
+        self.assertNotEqual(initial.points[0].landing,refreshed.points[0].landing)
+        self.nav.move(self.steam,refreshed.points[0])
+        moved = self.nav.watch(self.steam)
+        self.assertTrue(moved.can_return)
+        self.assertEqual(moved.origin,refreshed.points[0].landing)
+        self.nav.move(self.steam,None)
+        self.assertFalse(self.nav.watch(self.steam).can_return)
 
     def test_only_active_mission_objectives_and_valid_locations(self):
         s = self.s

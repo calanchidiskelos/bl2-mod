@@ -16,7 +16,8 @@ class Fixture:
     def __init__(self):
         self.memory, self.kinds, self.names, self.table, self.arrays = {}, {}, {}, {}, {}
         self.meta, self.schema, self.writes = {}, {}, []
-        self.change = self.foreign = False
+        self.change = False
+        self.role = "solo"
         self.identity = (self.pid, 12, 42, 0, 5)
         self.reject = None
         self.player_obj = self.make("WillowPlayerPawn")
@@ -145,9 +146,9 @@ class Fixture:
         finally:
             self.change = False
 
-    def player(self):
-        if self.foreign:
-            raise PatchError("Partita in cooperativa.")
+    def authority(self):
+        if self.role not in ("solo", "host"):
+            raise PatchError("Partita da ospite.")
         return (12, self.player_obj, self.world)
 
 
@@ -156,6 +157,7 @@ class DenTests(unittest.TestCase):
         self.s = s = Fixture()
         self.steam = {"folder":"fixture", "pid":s.pid, "build":"9218157", "status":"running"}
         self.enterContext(patch.object(ds.live, "_session", side_effect=s.session))
+        self.enterContext(patch.object(ds.live, "authority", side_effect=Fixture.authority))
         self.enterContext(patch.object(ds, "_process", side_effect=lambda s: s.identity))
         self.enterContext(patch.object(ds.steam_bl2, "_process_id", return_value=s.pid))
         self.scan = self.enterContext(patch.object(ds.objects, "instances", return_value=[s.den]))
@@ -207,22 +209,58 @@ class DenTests(unittest.TestCase):
             self.assertEqual(self.scan.call_count, 2)
             self.assertEqual(ds._limits(self.s,self.s.den), self.s.original)
 
-    def test_reject_wrong_build_coop_and_invalid_settings(self):
+    def test_reject_wrong_build_guest_and_invalid_settings(self):
         for value in (0, True, 4, 1.5):
             self.mod.start(self.steam, value, False)
         self.mod.start(dict(self.steam,build="unknown"), 2, False)
-        self.s.foreign = True
+        self.s.role = "guest"
         self.mod.start(self.steam, 2, False)
         self.assertFalse(self.mod.active or self.s.writes)
 
-    def test_stop_on_join_and_rollback_on_write_error(self):
+    def test_host_loses_authority_during_activation(self):
+        self.s.role = "host"
+        put = self.s._put
+
+        def lose_host(*args):
+            result = put(*args)
+            self.s.role = "guest"
+            return result
+
+        with patch.object(self.s, "_put", side_effect=lose_host):
+            self.mod.start(self.steam, 2, False)
+        self.assertFalse(self.mod.active)
+        self.assertEqual(self.s.writes, [self.s.den+0x250]*2)
+        self.assertEqual(ds._limits(self.s,self.s.den), self.s.original)
+
+    def test_abort_new_discovery_when_host_becomes_guest(self):
+        self.s.role = "host"
+        self.scan.return_value = []
+        with patch.object(ds, "monotonic", return_value=100.) as clock:
+            self.mod.start(self.steam, 2, False)
+            self.assertTrue(self.mod.active)
+            self.assertFalse(self.s.writes)
+
+            def lose_host(*args):
+                self.s.role = "guest"
+                return [self.s.den]
+
+            self.scan.side_effect = lose_host
+            clock.return_value = 121.
+            self.mod.tick(self.steam)
+            self.assertEqual(self.scan.call_count, 2)
+        self.assertFalse(self.mod.active or self.s.writes)
+
+    def test_stop_on_authority_loss_and_rollback_on_write_error(self):
         self.s.reject = self.s.den + 0x1F8
         self.mod.start(self.steam, 2, False)
         self.assertFalse(self.mod.active)
         self.assertEqual(ds._limits(self.s,self.s.den), self.s.original)
         self.s.reject = None
         self.mod.start(self.steam, 2, False)
-        self.s.foreign = True
+        self.s.role = "host"
+        self.mod.tick(self.steam)
+        self.assertTrue(self.mod.active)
+        self.s.role = "guest"
         self.mod.tick(self.steam)
         self.assertFalse(self.mod.active)
         self.assertEqual(ds._limits(self.s,self.s.den), self.s.original)

@@ -42,9 +42,9 @@ _BANDITS = {
 _LIMITS = (0x250, 0x1F4, 0x1F8, 0x270)
 _RESCAN = 20.
 _OFF = "Moltiplicatore disattivato."
-_STALE = "La partita o i gruppi sono cambiati. Riprova in singolo."
+_STALE = "La partita o i gruppi sono cambiati. Riprova in singolo o come host."
 _LAYOUT = "Struttura dei gruppi non riconosciuta. Moltiplicatore sospeso."
-_INCOMPLETE = "Ripristino dei gruppi non confermato. Riavvia BL2 prima della cooperativa."
+_INCOMPLETE = "Ripristino dei gruppi non confermato. Riavvia BL2 prima di continuare."
 
 
 def _check(value, reason=_STALE):
@@ -302,11 +302,12 @@ class _Record:
                 if current != after:
                     continue
                 before, after = after, before
-            else:
-                _check(s.player() == player)
             if before == after:
                 continue
-            _check(self.group.same(f) and s._uint(target) == before)
+            _check(self.group.same(f))
+            if not undo:
+                _check(live.authority(s) == player)
+            _check(s._uint(target) == before)
             count = ct.c_size_t()
             _check(s._put(s.handle, target, after.to_bytes(4, "little"), 4, ct.byref(count))
                    and count.value == 4)
@@ -345,19 +346,19 @@ class DenScale:
                 return _OFF
             if (not steam.get("pid") or not steam.get("folder") or steam.get("status") != "running"
                     or steam.get("build") != "9218157"):
-                return "Carica una partita Steam in singolo."
+                return "Carica una partita Steam in singolo o come host."
             try:
                 with live._session(steam["folder"]) as s:
                     _check(s.pid == steam["pid"])
-                    owner, player = _process(s), s.player()
+                    owner, player = _process(s), live.authority(s)
                 self._owner, self._folder, self._player = owner, steam["folder"], player
                 self._scale, self._randomize = multiplier, randomize
                 return self.tick(steam)
-            except live._ERRORS:
-                return "Impossibile verificare una partita in singolo."
+            except live._ERRORS as exc:
+                return str(exc) if isinstance(exc, PatchError) else _STALE
 
     def _scan(self, s):
-        _check(_process(s) == self._owner and s.player() == self._player)
+        _check(_process(s) == self._owner and live.authority(s) == self._player)
         # A full discovery pass walks all loaded objects. Recheck the small
         # set of already scaled groups every poll, but space out discovery.
         discover = monotonic() >= self._scan_at
@@ -378,7 +379,7 @@ class DenScale:
                 except PatchError:
                     continue  # Ignore the entire group if even one option is ambiguous.
             self._scan_at = monotonic() + _RESCAN
-        _check(s.player() == self._player)
+        _check(live.authority(s) == self._player)
         return pending
 
     def tick(self, steam):
@@ -392,7 +393,7 @@ class DenScale:
                     pending = self._scan(s)
                 if pending:
                     with live._session(self._folder, change=True) as s:
-                        _check(_process(s) == self._owner and s.player() == self._player)
+                        _check(_process(s) == self._owner and live.authority(s) == self._player)
                         f = _Fields(s)
                         for record in pending:
                             den = record.group.den
@@ -401,7 +402,7 @@ class DenScale:
                                    and _baseline(f, record.group) == record.original)
                             self._records[den] = record
                             record.update(f, self._player)
-                        _check(s.player() == self._player)
+                        _check(live.authority(s) == self._player)
                 if not self._records:
                     return "In attesa di gruppi comuni compatibili. Nessuna modifica."
                 base = sum(r.original[0] for r in self._records.values())

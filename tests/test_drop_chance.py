@@ -19,7 +19,7 @@ class Fixture:
         self.memory = bytearray(0x40000)
         self.count, self.names, self.types = 0, {}, {}
         self.writes, self.writable, self.fail_at, self.unconfirmed = [], False, None, False
-        self.owner, self.actor, self.foreign = (self.pid, 23, 100, 0, 908), (1, 2, 3), False
+        self.owner, self.actor, self.role = (self.pid, 23, 100, 0, 908), (1, 2, 3), "solo"
         self.cls = self.make("AttributeDefinition", "Class")
         self.package = self.make("DropWeights", "Package", self.make("GD_Itempools", "Package"))
         self.att = self.attribute()
@@ -86,9 +86,9 @@ class Fixture:
     def _class(self, obj):
         return self.types[obj]
 
-    def player(self):
-        if self.foreign:
-            raise PatchError("Partita in cooperativa.")
+    def authority(self):
+        if self.role not in ("solo", "host"):
+            raise PatchError("Partita da ospite.")
         return self.actor
 
     def _float_change(self, address, before, after):
@@ -117,6 +117,7 @@ class DropChanceTests(unittest.TestCase):
         self.mod = dc.DropChance()
         self.steam = {"pid":54, "build":"9218157", "status":"running", "folder":"fixture"}
         self.enterContext(patch.object(dc.live, "_session", side_effect=self.s.session))
+        self.enterContext(patch.object(dc.live, "authority", side_effect=Fixture.authority))
         self.enterContext(patch.object(dc, "_process", side_effect=lambda s: s.owner))
         self.pid = self.enterContext(patch.object(dc.steam_bl2, "_process_id", return_value=self.s.pid))
         self.original = bytes(self.s.memory)
@@ -142,10 +143,10 @@ class DropChanceTests(unittest.TestCase):
         self.assertFalse(self.mod.active)
         self.assertEqual(self.s.memory, self.original)
 
-    def test_requires_verified_solo_process(self):
+    def test_requires_verified_local_authority(self):
         for invalid in ({"build":"9"}, {"pid":55}, {"status":"closed"}, {"folder":None}):
             self.mod.start(self.steam | invalid)
-        self.s.foreign = True
+        self.s.role = "guest"
         self.mod.start(self.steam)
         self.assertFalse(self.mod.active or self.s.writes)
 
@@ -180,9 +181,26 @@ class DropChanceTests(unittest.TestCase):
             self.assertEqual(self.s.memory, self.original)
             self.s.writes.clear()
 
-    def test_leaving_solo_restores(self):
+    def test_host_loses_authority_during_activation(self):
+        self.s.role = "host"
+        write = self.s._float_change
+
+        def lose_host(*args):
+            write(*args)
+            self.s.role = "guest"
+
+        with patch.object(self.s, "_float_change", side_effect=lose_host):
+            self.mod.start(self.steam)
+        self.assertFalse(self.mod.active)
+        self.assertEqual(self.s.writes, self.s.bases[:1]*2)
+        self.assertEqual(self.s.memory, self.original)
+
+    def test_host_becomes_guest_restores(self):
+        self.s.role = "host"
         self.mod.start(self.steam)
-        self.s.foreign = True
+        self.mod.tick(self.steam)
+        self.assertTrue(self.mod.active)
+        self.s.role = "guest"
         self.mod.tick(self.steam)
         self.assertFalse(self.mod.active)
         self.assertEqual(self.s.memory, self.original)

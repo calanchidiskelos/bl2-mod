@@ -1,4 +1,5 @@
 """Offline side mission panel tests. No windows, key events or game access."""
+from dataclasses import dataclass, replace
 from pathlib import Path
 import sys
 import unittest
@@ -8,15 +9,251 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
 from mission_ui import MissionPanel
 
 
+@dataclass(frozen=True)
+class Quest:
+    key: str
+    title: str
+    source: str = "Personaggio"
+    distance: int = 10203
+    more: bool = False
+
+
+@dataclass(frozen=True)
+class Unknown:
+    title: str
+    area: str
+
+
+class MissionPickerTests(unittest.TestCase):
+    def setUp(self):
+        p = self.panel = MissionPanel()
+        p.page, p.revision, p.w, p.h = 9, 1, 968, 650
+        p.busy = p.confirming = p.escaping = p.closing = p.action_pending = False
+        p.steam = {"pid":42}
+        p.engine = Mock(missions_active=False,single_active=False)
+        p.missions_note = p.missions_offer = p.missions_last = ""
+        p.quest_status, p.unknown_status = "Offerte a Sanctuary","Dal diario"
+        self.a = Quest("a","Una seconda occasione",more=True)
+        self.b = Quest("b","Un lavoro","Bacheca")
+        p.quest_list = self.a,self.b
+        for name in ("request_missions","request_single","cancel_single","refresh_now","switch",
+                     "title","txt","box","line","oval","rect"):
+            setattr(p,name,Mock())
+        p.draw = self.draw
+        p.button = self.button
+        p.hot = self.hot
+        self.draw()
+
+    def draw(self):
+        self.buttons, self.rows, self.bounds = {},[],[]
+        p = self.panel
+        for member in (p.txt,p.box,p.switch):
+            member.reset_mock()
+        p.mission_view()
+
+    def button(self, x, y, width, label, fn, *args, h=36):
+        self.buttons[label] = fn
+        self.bounds.append((x,y,width,h))
+
+    def hot(self,x,y,w,h,fn):
+        self.rows.append(fn)
+        self.bounds.append((x,y,w,h))
+
+    def labels(self):
+        return [c.args[2] for c in self.panel.txt.call_args_list]
+
+    def check_bounds(self):
+        p = self.panel
+        for x,y,w,h in self.bounds+[c.args[:4] for c in p.box.call_args_list]:
+            self.assertTrue(232 <= x < x+w <= p.w-28)
+            self.assertTrue(168 <= y < y+h < p.h)
+        for c in p.txt.call_args_list:
+            self.assertTrue(168 <= c.args[1] < p.h-15)
+
+    def test_map_default_only_explicit_same_offer_can_start(self):
+        p = self.panel
+        self.assertEqual(p.quest_mode,"map")
+        self.assertIsNone(self.buttons["Accetta"])
+        self.assertIn("Altre proposte", " ".join(self.labels()))
+        self.assertIn("Bacheca",self.labels())
+        self.assertEqual(self.labels().count("!"),2)
+        self.assertIn("10 203 unità",self.labels())
+        self.assertIn(p.quest_status,self.labels())
+        p.switch.assert_not_called()
+        self.rows[0]()
+        first = self.buttons["Accetta"]
+        self.rows[1]()
+        first()
+        p.request_single.assert_not_called()
+        accept = self.buttons["Accetta"]
+        accept()
+        accept()
+        p.request_single.assert_called_once_with(self.b)
+        p.request_missions.assert_not_called()
+
+    def test_never_select_automatically_even_a_sole_offer(self):
+        self.panel.quest_list = (self.a,)
+        self.draw()
+        self.assertEqual(len(self.rows),1)
+        self.assertIsNone(self.buttons["Accetta"])
+        self.panel.request_single.assert_not_called()
+
+    def test_reorder_and_distance_changes_keep_identity_even_during_light_poll(self):
+        p = self.panel
+        p.busy = True
+        self.draw()
+        self.rows[0]()
+        refreshed = replace(self.a,distance=423)
+        p.quest_list = self.b,refreshed
+        self.draw()
+        self.buttons["Accetta"]()
+        self.assertIs(p.request_single.call_args.args[0],refreshed)
+        p.request_missions.assert_not_called()
+
+    def test_stale_selection_rejected_before_and_after_redraw(self):
+        p = self.panel
+        pick = self.rows[0]
+        pick()
+        accept = self.buttons["Accetta"]
+        for name,value in (("revision",2),("page",4),("steam",{}),("steam",{"pid":77}),
+                           ("confirming",True),("closing",True),("escaping",True),("action_pending",True),
+                           ("quest_list",(self.b,)),("quest_list",(self.a,self.a))):
+            with self.subTest(name=name),patch.object(p,name,value):
+                pick()
+                accept()
+        p.request_single.assert_not_called()
+        p.revision += 1
+        self.draw()
+        self.assertIsNone(self.buttons["Accetta"])
+        pick()
+        self.assertIsNone(self.buttons["Accetta"])
+        p.quest_list = self.a,self.a,self.b,replace(self.a,key="")
+        self.draw()
+        self.assertEqual(len(self.rows),1)
+
+    def test_manual_refresh_drops_cached_callbacks(self):
+        p = self.panel
+        p.busy = True
+        self.rows[0]()
+        accept = self.buttons["Accetta"]
+        self.buttons["Aggiorna"]()
+        p.refresh_now.assert_called_once_with()
+        self.draw()
+        self.assertIsNone(self.buttons["Accetta"])
+        accept()
+        p.request_single.assert_not_called()
+
+    def test_pagination_all_offers_keep_clicks_in_bounds(self):
+        p = self.panel
+        p.quest_list = tuple(Quest(str(i),f"Missione {i}") for i in range(13))
+        for p.w,p.h in ((968,650),(1120,798)):
+            p._quest_page = 0
+            self.draw()
+            self.assertIsNone(self.buttons["‹"])
+            count = 0
+            while True:
+                self.check_bounds()
+                self.assertIsNone(self.buttons["Accetta"])
+                count += len(self.rows)
+                self.rows[-1]()
+                old = self.buttons["Accetta"]
+                if not self.buttons["›"]:
+                    break
+                self.buttons["›"]()
+                old()
+                p.request_single.assert_not_called()
+            self.assertEqual(count,13)
+            self.buttons["‹"]()
+            self.assertIsNone(self.buttons["Accetta"])
+
+    def test_only_single_stop_is_available_while_running(self):
+        p = self.panel
+        dialog = self.buttons["In dialogo"]
+        p.engine.single_active = p.engine.missions_active = True
+        p.busy, p.steam = True,{}
+        p.missions_note = "Mira alla bacheca"
+        p.missions_last = "Spostamento verificato"
+        self.draw()
+        dialog()
+        self.assertEqual(p.quest_mode,"map")
+        self.assertIsNone(self.buttons["In dialogo"])
+        self.assertIsNone(self.buttons["Ignote"])
+        self.assertNotIn("Accetta",self.buttons)
+        self.assertIn(p.missions_note,self.labels())
+        self.assertIn(p.missions_last,self.labels())
+        self.check_bounds()
+        stop = self.buttons["Interrompi"]
+        stop()
+        p.engine.single_active = p.engine.missions_active = False
+        stop()
+        p.cancel_single.assert_called_once_with()
+        p.request_missions.assert_not_called()
+
+    def test_switching_modes_does_not_activate_either_or_keep_old_controls(self):
+        p = self.panel
+        self.rows[0]()
+        single = self.buttons["Accetta"]
+        self.buttons["In dialogo"]()
+        single()
+        toggle = p.switch.call_args.args[3]
+        self.buttons["Dalla mappa"]()
+        toggle()
+        self.assertIsNone(self.buttons["Accetta"])
+        p.request_missions.assert_not_called()
+        p.request_single.assert_not_called()
+        p.engine.missions_active = True
+        self.draw()
+        self.assertEqual(p.quest_mode,"dialog")
+        self.assertIsNone(self.buttons["Dalla mappa"])
+        self.assertIsNone(self.buttons["Ignote"])
+
+    def test_unknown_journal_is_read_only_even_with_map_offers(self):
+        p = self.panel
+        p.unknown_list = tuple(Unknown(f"Ignota {i}",f"Zona {i}") for i in range(11))
+        self.rows[0]()
+        accept = self.buttons["Accetta"]
+        self.buttons["Ignote"]()
+        self.assertEqual(p.quest_mode,"unknown")
+        self.assertIn("F8",p.title.call_args.args[1])
+        self.assertIn("diario",p.title.call_args.args[1])
+        self.assertIn("!", " ".join(self.labels()))
+        self.assertIn(p.unknown_status,self.labels())
+        accept()
+        for p.w,p.h in ((968,650),(1120,798)):
+            p._quest_page = 0
+            self.draw()
+            seen = set()
+            while True:
+                self.check_bounds()
+                self.assertNotIn("Accetta",self.buttons)
+                self.assertFalse(self.rows)
+                p.switch.assert_not_called()
+                seen.update(self.labels())
+                if not self.buttons["›"]:
+                    break
+                self.buttons["›"]()
+            self.assertTrue(all(q.title in seen and q.area in seen for q in p.unknown_list))
+            self.buttons["‹"]()
+        self.buttons["Aggiorna"]()
+        p.refresh_now.assert_called_once_with()
+        p.unknown_list = ()
+        self.draw()
+        self.assertNotIn("›",self.buttons)
+        self.assertIn("Nessuna missione ignota rilevata",self.labels())
+        p.request_single.assert_not_called()
+        p.request_missions.assert_not_called()
+
+
 class MissionPanelTests(unittest.TestCase):
     def setUp(self):
         p = self.panel = MissionPanel()
         p.page, p.w, p.h = 9, 968, 650
         p.busy = p.confirming = p.escaping = p.closing = p.action_pending = False
         p.steam = {"pid": 42}
-        p.engine = Mock(missions_active=False)
+        p.engine = Mock(missions_active=False,single_active=False)
+        p.quest_mode = "dialog"
         p.missions_note = p.missions_offer = p.missions_last = ""
-        for name in ("request_missions", "switch", "title", "txt", "box", "line", "oval", "rect"):
+        for name in ("request_missions", "switch", "title", "txt", "box", "line", "oval", "rect","button"):
             setattr(p, name, Mock())
 
     def render(self):

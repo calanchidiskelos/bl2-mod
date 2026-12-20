@@ -12,9 +12,9 @@ L’aumento di salute non modifica la durata dell’evocazione. I danni base ent
 
 ## In partita
 
-Carica Gaige in singolo. Controlla che il pannello la riconosca, imposta i cursori e premi **Applica**. Conferma, torna al gioco ed evoca nuovamente Deathtrap. Le modifiche sono rivolte alla classe di Deathtrap per la successiva evocazione. Un robot già presente potrebbe conservare i vecchi valori.
+In singolo scegli Gaige. In cooperativa l’host può usare uno qualsiasi dei sei personaggi, purché ci sia almeno una Gaige in squadra. Controlla che il pannello la riconosca, imposta i cursori e premi **Applica**. Conferma, torna al gioco ed evoca nuovamente Deathtrap. Le modifiche sono rivolte alla classe di Deathtrap per la successiva evocazione. Un robot già presente potrebbe conservare i vecchi valori.
 
-La regolazione in memoria è sperimentale. Richiede il file originale, un solo giocatore e la versione Steam riconosciuta. Ripristina prima di ospitare una partita con altri giocatori. La chiusura del gioco elimina le modifiche in memoria. Chiudere soltanto il pannello lascia al gioco i valori già caricati.
+La regolazione in memoria è sperimentale. Richiede il file originale e la versione Steam riconosciuta. Può usarla solo chi gioca in singolo o ospita la partita. Ripristina i valori prima di entrare come ospite. La chiusura del gioco elimina le modifiche in memoria. Chiudere soltanto il pannello lascia al gioco i valori già caricati.
 
 ## A gioco chiuso
 

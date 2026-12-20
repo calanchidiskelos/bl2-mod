@@ -177,9 +177,10 @@ class SideQuestTests(unittest.TestCase):
         self.keys.assert_called_once_with(self.session.pid)
         self.press.assert_not_called()
 
-    def test_coop_rejected_at_start_and_during_an_offer(self):
+    def test_guest_rejected_at_start_and_during_an_offer(self):
+        self.enterContext(patch("party_gate._host",side_effect=PatchError("Client")))
         self.session.player.side_effect = PatchError("Cooperativa")
-        with self.assertRaises(PatchError):
+        with self.assertRaisesRegex(PatchError,"ospita"):
             self.start()
         self.backup.assert_not_called()
         self.session.player.side_effect = None
@@ -188,7 +189,32 @@ class SideQuestTests(unittest.TestCase):
         self.session.player.side_effect = PatchError("Cooperativa")
         self.tick()
         self.assertFalse(self.mod.active)
+        self.assertIn("host",self.mod.note)
         self.keys.assert_not_called()
+
+    def test_verified_host_uses_only_local_offer_and_waits_in_vehicle(self):
+        self.session.player.side_effect = self.session.vehicle_driver.side_effect = PatchError("Cooperativa")
+        with patch("party_gate._host",return_value=(self.player,False,2)) as host:
+            self.start()
+            self.tick()
+            host.return_value = self.player,True,2
+            self.tick()
+            self.assertIn("a piedi",self.mod.note)
+            host.return_value = self.player,False,2
+            self.tick()
+            self.press.assert_not_called()
+            self.tick()
+            self.assertEqual(self.offers.inspect.call_args.args[:2],(self.session,self.player))
+            self.press.assert_called_once_with("accept")
+            self.backup.assert_called_once_with()
+
+    def test_lost_authority_after_offer_recheck_never_presses_key(self):
+        self.start()
+        self.tick()
+        with patch.object(auto.live,"authority",side_effect=[self.player,PatchError("Client")]):
+            self.tick()
+        self.assertFalse(self.mod.active)
+        self.press.assert_not_called()
 
     def test_changed_process_or_player_drops_candidate(self):
         for target,changed in ((self.process,(42,456)),(self.session.player,(11,12,14))):

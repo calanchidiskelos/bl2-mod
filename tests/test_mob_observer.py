@@ -75,6 +75,12 @@ class ObserverTests(unittest.TestCase):
             self.s.memory[self.s.memory[actor + 0x680] + offset] = 1
         self.assertEqual(self.read(), mobs.Stats(2, 0, ()))
 
+    def test_host_can_observe_without_a_solo_player(self):
+        self.s.pawn()
+        with patch.object(self.s,"player",side_effect=PatchError("Cooperativa")), \
+                patch.object(mobs.live,"authority",return_value=(1,2,self.s.world)):
+            self.assertEqual(self.read(),mobs.Stats(1,0,()))
+
     def test_cycles_and_limits_fail_closed(self):
         first = self.s.pawn()
         second = self.s.pawn()

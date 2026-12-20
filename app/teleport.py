@@ -80,9 +80,9 @@ def _text(s, objective):
     return "Obiettivo attivo"
 
 
-def _world(s, preview=False):
+def _world(s, preview=False, *, shared=False):
     try:
-        pc, pawn, world = s.player()
+        pc, pawn, world = live.authority(s) if shared else s.player()
     except PatchError:
         if not preview or not hasattr(s,"vehicle_driver"):
             raise
@@ -208,7 +208,7 @@ def _mission(s, identity, origin, nodes):
     return tuple(results)
 
 
-def _points(s, identity, origin):
+def _points(s, identity, origin, echoes=None):
     (_,level,_,_),_,pawn,world,_ = identity
     try:
         nodes = tuple(_nodes(s,world))
@@ -222,6 +222,8 @@ def _points(s, identity, origin):
              "echo":"Registrazione"}
     local = travel_stations.stations(s,world,level) + travel_echo.recordings(s,world,level)
     for st in local:
+        if echoes is not None and st.category == "echo":
+            echoes.append(st.key)
         key = sha256(repr((identity,st.category,st.key)).encode()).hexdigest()
         landing = st.landing
         if st.category in ("ride","echo"):
@@ -259,6 +261,57 @@ def _points(s, identity, origin):
         for p,_ in points)
 
 
+def _anchor(s, ref, world=None):
+    """A marker may outlive its objective or actor in the same level."""
+    try:
+        if world:
+            _alive(s,ref,world)
+            return s._uint(ref+0x20),s._class(ref)
+        _identity(s,ref,"MissionObjectiveDefinition")
+        return s._uint(ref+0x20)
+    except _ERRORS:
+        # _mission omits an expired reference. Its disappearance or recovery
+        # changes the preview without hiding unrelated stations.
+        return None
+
+
+def _selection(s, identity):
+    """Bounded preview state. Neither the player's position nor view angle is a key."""
+    _, pc, pawn, world, gri = identity
+    vehicle = s._uint(pc+0x190)
+    tracker = s._uint(gri+0x354)
+    mission = s._uint(_identity(s,tracker,"MissionTracker")+0x1DC) if tracker else 0
+    if not mission:
+        return vehicle,tracker,0
+    _identity(s,mission,"MissionDefinition")
+    ptr,n,cap = s._unpack("III",mission+0xE0)
+    _check(n <= cap <= 512 and (not n or ptr), _UNAVAILABLE)
+    definitions = frozenset(s._unpack(f"{n}I",ptr)) if n else frozenset()
+    # ActiveWaypoints and ActiveAreaWaypoints are contiguous. Compare only
+    # slots used by the tracked mission. A moving NPC keeps its actor anchor.
+    raw = s._read(gri+0x1EC,6*24+4*20)
+    markers = tuple((i,objective,_anchor(s,objective),actor,flags,
+                     _anchor(s,actor,world) if actor else pos)
+                    for i,(pos,actor,objective,flags) in enumerate(struct.iter_unpack("<12sIII",raw[:144]))
+                    if objective and objective in definitions and actor != pawn)
+    areas = tuple((i,pos,radius,objective,_anchor(s,objective))
+                  for i,(pos,radius,objective) in enumerate(struct.iter_unpack("<12sII",raw[144:]))
+                  if objective and objective in definitions)
+    return vehicle,tracker,mission,definitions,markers,areas
+
+
+def _echoes_present(s, echoes):
+    """Check only the ECHOs already displayed. Discovery needs a full refresh."""
+    try:
+        for world,level,pickup,slot,usable,item in echoes:
+            if (s._object(slot) != pickup or not travel_echo._visible(s,pickup,world)
+                    or s._uint(pickup+0x18C) != usable or s._uint(usable+0x8A8) != item):
+                return False
+        return True
+    except _ERRORS:
+        return False
+
+
 def _relocate(s, identity, destination):
     """One position vector, only for this same local pawn, at rest."""
     _check(s._put and _vector(destination))
@@ -283,34 +336,53 @@ def _relocate(s, identity, destination):
 class Navigator:
     def __init__(self):
         self._return = None
+        self._preview = None
         self._lock = RLock()
 
     def inspect(self, steam):
+        """A manual refresh always rebuilds destinations, distances and arrivals."""
+        return self._view(steam, reuse=False)
+
+    def watch(self, steam):
+        """Read-only polling. Never use the cached preview to authorize a jump."""
+        return self._view(steam, reuse=True)
+
+    def _view(self, steam, reuse):
         with self._lock:
+            previous, self._preview = self._preview, None
             if not steam.get("pid"):
                 self._return = None
                 return View("Avvia una partita in singolo e seleziona una missione.")
             try:
+                _check(steam.get("folder") and steam.get("build","9218157") == "9218157")
                 with live._session(steam["folder"]) as s:
                     _check(s.pid == steam["pid"])
                     identity, origin = _world(s,preview=True)
                     if self._return and self._return[0] != identity:
                         self._return = None
-                    try:
-                        points = _points(s,identity,origin)
-                    except _ERRORS:
-                        points = ()
-                    _check(_world(s,preview=True)[0] == identity)
+                    selection = _selection(s,identity)
+                    key = steam["folder"],identity,selection
+                    if reuse and previous and previous[0] == key and _echoes_present(s,previous[1]):
+                        self._preview = previous
+                        return previous[2]
+                    echoes = []
+                    points = _points(s,identity,origin,echoes)
+                    _check(_world(s,preview=True)[0] == identity and _selection(s,identity) == selection)
                     text = "Scegli una categoria, poi un rombo o una riga dell’elenco." if points else _UNAVAILABLE
-                    if s._uint(identity[1]+0x190) not in (0,identity[2]):
+                    if selection[0] not in (0,identity[2]):
                         text = "Scendi dal veicolo e fermati per usare il teletrasporto."
-                        return View(text,origin,tuple(replace(p,allowed=False,reason=text) for p in points))
-                    return View(text,origin,points,self._return is not None)
+                        view = View(text,origin,tuple(replace(p,allowed=False,reason=text) for p in points))
+                    else:
+                        view = View(text,origin,points,self._return is not None)
+                    self._preview = key,tuple(echoes),view
+                    return view
             except _ERRORS as exc:
+                self._preview = None
                 return View(str(exc) if isinstance(exc, PatchError) else _FOOT)
 
     def move(self, steam, selection):
         with self._lock:
+            self._preview = None
             _check(steam.get("pid") and steam.get("folder") and steam.get("build")=="9218157")
             with live._session(steam["folder"]) as s:
                 _check(s.pid == steam["pid"])
@@ -334,11 +406,16 @@ class Navigator:
                     _check(any(p.key == selection.key and p.allowed and p.landing == dest
                                and dist(p.position, selection.position) < 150
                                for p in _points(s,identity,origin)))
-                try:
-                    pos = _relocate(s,identity,dest)
-                except _Unconfirmed as exc:
-                    if selection is not None:
-                        self._return = (identity,exc.origin)
-                    raise
-                self._return = None if selection is None else (identity,pos)
+                self._step(s,identity,dest,returning=selection is None)
             return "Posizione riletta. Controlla il punto di arrivo nel gioco."
+
+    def _step(self,s,identity,dest,*,returning=False):
+        """Shared final step for a verified destination with a single return slot."""
+        self._preview = None
+        try:
+            pos = _relocate(s,identity,dest)
+        except _Unconfirmed as exc:
+            if not returning:
+                self._return = (identity,exc.origin)
+            raise
+        self._return = None if returning else (identity,pos)

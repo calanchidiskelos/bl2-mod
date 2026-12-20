@@ -83,6 +83,15 @@ class EngineTests(unittest.TestCase):
         self.backup.assert_not_called()
         self.write.assert_not_called()
 
+    def test_background_map_checks_use_the_light_reader_even_in_a_vehicle(self):
+        for paused in (False,True):
+            with patch.object(self.coordinator, "_check_zone", return_value=paused):
+                result = self.coordinator.poll(self.steam, travel="watch")
+                self.assertIs(result.travel, self.travel.watch.return_value)
+        self.assertEqual(self.travel.watch.call_count, 2)
+        self.travel.inspect.assert_not_called()
+        self.travel.move.assert_not_called()
+
     def test_preflight_backup_then_enable_and_reverse_shutdown(self):
         r = self.farm(self.steam, self.choice)
         self.assertEqual(self.events.mock_calls, [
@@ -174,7 +183,30 @@ class EngineTests(unittest.TestCase):
         for mod in self.mods.values():
             mod.start.assert_not_called()
 
-    def test_exclusive_host_and_solo_modes(self):
+    def test_world_mods_can_coexist_only_with_verified_host(self):
+        from test_shared_host import Session
+        s = Session()
+        s.pid = self.steam["pid"]
+        self.connect.return_value = nullcontext(s)
+        c = self.coordinator
+        for gate_first in (True,False):
+            if gate_first:
+                c.gate(self.steam,True)
+            self.farm(self.steam,self.choice)
+            if not gate_first:
+                c.gate(self.steam,True)
+            self.assertTrue(c.farm_active and c.gate_active)
+            with self.assertRaises(PatchError):
+                c.jump(self.steam,object())
+            c.stop()
+        self.assertFalse(s.writes)
+        self.backup.reset_mock()
+        s.memory[s.world+0x370]=3
+        with self.assertRaises(PatchError):
+            self.farm(dict(self.steam,role="host"),self.choice)
+        self.backup.assert_not_called()
+
+    def test_unverified_host_cannot_combine_mods(self):
         c = self.coordinator
         c.gate(self.steam,True)
         with self.assertRaises(PatchError):

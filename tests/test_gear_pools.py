@@ -38,7 +38,7 @@ class Fixture:
         self.writes, self.writable, self.fail_at = [], False, None
         self.owner = (self.pid, 23, 100, 0, 908)
         self.actor = (1, 2, 3)
-        self.foreign = False
+        self.role = "solo"
         self.cls = self.make("ItemPoolDefinition", "Class")
         rows = self.field(self.cls, "BalancedItems", "ArrayProperty", 0x50, 12)
         quantity = self.field(self.cls, "Quantity", "StructProperty", 0x5C, 16)
@@ -167,9 +167,9 @@ class Fixture:
         self.writes.append((address, before, after))
         self.put(address, "f", after)
 
-    def player(self):
-        if self.foreign:
-            raise PatchError("Partita in cooperativa.")
+    def authority(self):
+        if self.role not in ("solo", "host"):
+            raise PatchError("Partita da ospite.")
         return self.actor
 
     @contextmanager
@@ -188,6 +188,7 @@ class GearPoolTests(unittest.TestCase):
         self.mod = gp.GearPools()
         self.steam = {"pid":54, "build":"9218157", "status":"running", "folder":"fixture"}
         self.enterContext(patch.object(gp.live, "_session", side_effect=self.s.session))
+        self.enterContext(patch.object(gp.live, "authority", side_effect=Fixture.authority))
         self.enterContext(patch.object(gp, "_process", side_effect=lambda session:session.owner))
         self.pid = self.enterContext(patch.object(gp.steam_bl2, "_process_id", return_value=self.s.pid))
 
@@ -407,9 +408,9 @@ class GearPoolTests(unittest.TestCase):
         for amount, blue in ((True,True),(0,True),(4,True),(1.5,False),(1,1),(3,None)):
             with self.subTest(amount=amount, blue=blue), self.assertRaises(PatchError):
                 gp.plan(self.s,amount,blue)
-        for change in (dict(pid=44),dict(pid=None),dict(folder=""),dict(build="unknown")):
+        for change in (dict(pid=44),dict(pid=None),dict(folder=""),dict(build="unknown"),dict(status="closed")):
             self.mod.start(dict(self.steam,**change),3,True)
-        self.s.foreign = True
+        self.s.role = "guest"
         self.mod.start(self.steam,3,True)
         self.assertFalse(self.s.writes or self.mod.active)
 
@@ -486,7 +487,23 @@ class GearPoolTests(unittest.TestCase):
         self.assertEqual(len(self.s.writes),4)
         self.assertEqual(self.s.memory,original)
 
-    def test_restore_when_player_changes_or_friend_joins(self):
+    def test_host_loses_authority_during_activation(self):
+        pool = self.s.selector()
+        original = bytes(self.s.memory)
+        self.s.role = "host"
+        write = self.s._float_change
+
+        def lose_host(*args):
+            write(*args)
+            self.s.role = "guest"
+
+        with patch.object(self.s, "_float_change", side_effect=lose_host):
+            self.mod.start(self.steam,3,True)
+        self.assertFalse(self.mod.active)
+        self.assertEqual(self.s.writes, [(pool+0x5C,1.,3.), (pool+0x5C,3.,1.)])
+        self.assertEqual(self.s.memory, original)
+
+    def test_restore_when_player_changes_or_host_becomes_guest(self):
         self.s.selector()
         initial = bytes(self.s.memory)
         self.mod.start(self.steam,3,True)
@@ -494,8 +511,11 @@ class GearPoolTests(unittest.TestCase):
         self.mod.tick(self.steam)
         self.assertFalse(self.mod.active)
         self.assertEqual(self.s.memory, initial)
+        self.s.role = "host"
         self.mod.start(self.steam,2,True)
-        self.s.foreign = True
+        self.mod.tick(self.steam)
+        self.assertTrue(self.mod.active)
+        self.s.role = "guest"
         self.mod.tick(self.steam)
         self.assertFalse(self.mod.active)
         self.assertEqual(self.s.memory, initial)

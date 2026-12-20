@@ -1,0 +1,271 @@
+"""F8 for the existing Tk panel and the windowed Steam BL2 game."""
+import ctypes as ct
+from ctypes import wintypes as w
+import os
+import tkinter as tk
+
+
+_F8 = 0x77
+_TIP = "F8 · Mostra o nascondi il pannello in Borderlands 2."
+
+
+def _placement(game, work, frame, density):
+    """Return outer window bounds in virtual desktop coordinates and Tk scale."""
+    x, y, right, bottom = game
+    west, north, east, south = work
+    dw, dh = frame
+    width, height = min(right-x, east-west), min(bottom-y, south-north)
+    if min(width,height) <= 0 or min(dw,dh) < 0:
+        raise OSError("Dimensioni finestra non disponibili.")
+    scale = max(.7, min(max(1.,density), (width-32)/970, (height-96)/650))
+    # Keep the dashboard's minimum even when the game is in a very small window.
+    outer_w = dw + max(round(968*scale), min(width-32, round(1120*scale)))
+    outer_h = dh + max(round(650*scale), min(height-96, round(798*scale)))
+    left = max(west,min(east-outer_w,(x+right-outer_w)//2))
+    top = max(north,min(south-outer_h,(y+bottom-outer_h)//2))
+    return left, top, outer_w, outer_h, scale
+
+
+class _Monitor(ct.Structure):
+    _fields_ = [("size",w.DWORD), ("screen",w.RECT), ("work",w.RECT), ("flags",w.DWORD)]
+
+
+def _bounds(r):
+    return r.left, r.top, r.right, r.bottom
+
+
+class _Windows:
+    """All window changes target the panel. Only focus may return to BL2."""
+    def __init__(self):
+        user = ct.WinDLL("user32",use_last_error=True)
+        self._callback = ct.WINFUNCTYPE(w.BOOL,w.HWND,w.LPARAM)
+
+        def bind(name, result, *args):
+            fn = getattr(user,name)
+            fn.argtypes, fn.restype = args,result
+            return fn
+
+        self.foreground = bind("GetForegroundWindow",w.HWND)
+        self.activate = bind("SetForegroundWindow",w.BOOL,w.HWND)
+        self.enabled = bind("IsWindowEnabled",w.BOOL,w.HWND)
+        self.visible = bind("IsWindowVisible",w.BOOL,w.HWND)
+        self.iconic = bind("IsIconic",w.BOOL,w.HWND)
+        self.show = bind("ShowWindow",w.BOOL,w.HWND,ct.c_int)
+        self._key = bind("GetAsyncKeyState",ct.c_short,ct.c_int)
+        self._ancestor = bind("GetAncestor",w.HWND,w.HWND,w.UINT)
+        self._pid = bind("GetWindowThreadProcessId",w.DWORD,w.HWND,ct.POINTER(w.DWORD))
+        self._owner = bind("GetWindow",w.HWND,w.HWND,w.UINT)
+        self._title = bind("GetWindowTextW",ct.c_int,w.HWND,w.LPWSTR,ct.c_int)
+        self._enum = bind("EnumWindows",w.BOOL,self._callback,w.LPARAM)
+        self._window = bind("GetWindowRect",w.BOOL,w.HWND,ct.POINTER(w.RECT))
+        self._client = bind("GetClientRect",w.BOOL,w.HWND,ct.POINTER(w.RECT))
+        self._monitor = bind("MonitorFromWindow",w.HANDLE,w.HWND,w.DWORD)
+        self._info = bind("GetMonitorInfoW",w.BOOL,w.HANDLE,ct.POINTER(_Monitor))
+        self._position = bind("SetWindowPos",w.BOOL,w.HWND,w.HWND,ct.c_int,ct.c_int,
+                              ct.c_int,ct.c_int,w.UINT)
+
+    def down(self):
+        return bool(self._key(_F8) & 0x8000)
+
+    def owned(self, hwnd, pid):
+        owner = w.DWORD()
+        return bool(hwnd and self._pid(hwnd,ct.byref(owner)) and owner.value == pid)
+
+    def panel(self, root):
+        hwnd = self._ancestor(root.winfo_id(),2)  # GA_ROOT, not a dialog or child.
+        return hwnd if self.owned(hwnd,os.getpid()) else None
+
+    def game(self, hwnd, pid):
+        if not self.owned(hwnd,pid) or not self.visible(hwnd) or self._owner(hwnd,4):
+            return False
+        title = ct.create_unicode_buffer(256)
+        self._title(hwnd,title,len(title))
+        return title.value.partition(" (")[0].casefold() == "borderlands 2"
+
+    def find(self, pid):
+        matches = []
+
+        @self._callback
+        def visit(hwnd, _):
+            if self.game(hwnd,pid):
+                matches.append(hwnd)
+            return True
+
+        if self._enum(visit,0) and len(matches) == 1:
+            return matches[0]
+        return None
+
+    def rect(self, hwnd):
+        r = w.RECT()
+        if not self._window(hwnd,ct.byref(r)):
+            raise OSError("Finestra non disponibile.")
+        return _bounds(r)
+
+    def placement(self, panel, game, density):
+        monitor = _Monitor(ct.sizeof(_Monitor))
+        client = w.RECT()
+        if (not self._info(self._monitor(game,2),ct.byref(monitor))
+                or not self._client(panel,ct.byref(client))):
+            raise OSError("Monitor non disponibile.")
+        x,y,r,b = self.rect(panel)
+        frame = r-x-client.right, b-y-client.bottom
+        return _placement(self.rect(game),_bounds(monitor.work),frame,density)
+
+    def place(self, panel, x, y, width, height):
+        # Native signed coordinates support monitors left of or above the primary.
+        if not self._position(panel,None,x,y,width,height,0x0014):  # NOACTIVATE | NOZORDER
+            raise OSError("Posizione non disponibile.")
+
+    def pin(self, panel, enabled):
+        # Preserve position, size, owner order and foreground focus.
+        if not self._position(panel,-1 if enabled else -2,0,0,0,0,0x0213):
+            raise OSError("Pannello non disponibile.")
+
+
+class Overlay:
+    def __init__(self, root, dashboard):
+        self.root, self.dashboard = root, dashboard
+        self._api = self._job = self._panel = None
+        self._pid = self._game = self._home = None
+        self._armed = self._hidden = self._pinned = self._initial = False
+
+    def start(self):
+        if self._api is not None or os.name != "nt":
+            return
+        try:
+            self._api = _Windows()
+            self._job = self.root.after(120,self._tick)
+        except (OSError,AttributeError,tk.TclError):
+            self._api = None
+            self.dashboard.tell("F8 non disponibile. Usa il pannello dalla barra delle applicazioni.")
+
+    def stop(self):
+        if self._job is not None:
+            try:
+                self.root.after_cancel(self._job)
+            except tk.TclError:
+                pass
+            self._job = None
+        try:
+            if self._api and self._api.owned(self._panel,os.getpid()):
+                self._restore()
+        except (OSError,tk.TclError):
+            pass
+        self._api = self._panel = self._pid = self._game = None
+        self._home = None
+        self._hidden = self._pinned = self._armed = False
+
+    def _pin(self, enabled):
+        temporary = enabled and not self.dashboard.pin
+        if temporary != self._pinned:
+            if not self.dashboard.pin:
+                self._api.pin(self._panel,temporary)
+            self._pinned = temporary
+
+    def _size(self, bounds):
+        x,y,width,height,scale = bounds
+        if self.dashboard.s != scale:
+            self.root.minsize(round(968*scale),round(650*scale))
+            self.dashboard.s = scale
+            self.dashboard.fonts.clear()
+        self._api.place(self._panel,x,y,width,height)
+
+    def _restore(self):
+        self._pin(False)
+        if self._hidden:
+            self._api.show(self._panel,4)  # SW_SHOWNOACTIVATE
+        if self._home and not self._api.iconic(self._panel):
+            self._size(self._home)
+        self._home = None
+        self._pid = self._game = None
+        self._hidden = self._armed = False
+
+    def _ready(self, focus):
+        api, panel, game = self._api, self._panel, self._game
+        return (focus in (panel,game) and api.foreground() == focus
+                and api.owned(panel,os.getpid()) and api.game(game,self._pid)
+                and not api.iconic(game) and api.enabled(game) and api.enabled(panel))
+
+    def _open(self, focus, manual):
+        api, panel = self._api, self._panel
+        if not self._ready(focus):
+            return
+        if api.iconic(panel):
+            api.show(panel,4)
+        self._hidden = False
+        if not self._home:
+            x,y,r,b = api.rect(panel)
+            self._home = x,y,r-x,b-y,self.dashboard.s
+        self._size(api.placement(panel,self._game,self.root.winfo_fpixels("1i")/96))
+        if self._ready(focus):
+            self._pin(True)
+            if manual and focus == self._game and self._ready(focus):
+                api.activate(panel)
+            self.dashboard.tell(_TIP)
+
+    def _hide(self, focus):
+        if not self._ready(focus):
+            return
+        self._pin(False)
+        if not self._ready(focus):
+            return
+        if focus == self._panel:
+            self._api.activate(self._game)
+        self._api.show(self._panel,7)  # SW_SHOWMINNOACTIVE, still reachable on the taskbar.
+        self._hidden = True
+
+    def _poll(self):
+        api, dashboard = self._api, self.dashboard
+        steam = dashboard.steam
+        pid = steam.get("pid") if steam.get("status") == "running" else None
+        if type(pid) is not int or not 0 < pid <= 0xFFFFFFFF or pid == os.getpid():
+            pid = None
+        if self._game and (pid != self._pid or not api.owned(self._game,pid)):
+            self._restore()
+        if not pid:
+            return 320
+        if not self._game:
+            self._game = api.find(pid)
+            if not self._game:
+                return 320
+            self._pid, self._initial = pid, True
+        focus = api.foreground()
+        blocked = (dashboard.confirming or dashboard.escaping or dashboard.action_pending
+                   or self.root.grab_current() is not None)
+        if blocked or not self._ready(focus):
+            self._armed = False
+            if not blocked:
+                self._pin(False)
+            return 80
+        if self._initial:
+            self._initial = False
+            if not api.iconic(self._panel):
+                self._open(focus,False)
+        minimized = api.iconic(self._panel)
+        if not minimized:
+            self._hidden = False
+        current = api.foreground() == focus
+        self._pin(bool(self._home) and not minimized and current)
+        # Only the high bit for F8, and only while a verified window has focus.
+        if not current:
+            self._armed = False
+        elif not api.down():
+            self._armed = True
+        elif self._armed:
+            self._armed = False
+            if minimized:
+                self._open(focus,True)
+            else:
+                self._hide(focus)
+        return 32
+
+    def _tick(self):
+        self._job = None
+        if not self._api or self.dashboard.closing:
+            return
+        try:
+            self._panel = self._api.panel(self.root)
+            delay = self._poll() if self._panel else 320
+            self._job = self.root.after(delay,self._tick)
+        except (OSError,tk.TclError):
+            self.stop()

@@ -1,4 +1,4 @@
-"""Read a bounded BL2 Steam 9218157 pawn list through an existing solo session.
+"""Read a bounded BL2 Steam 9218157 pawn list through a solo or host session.
 
 Counts describe loaded actors. A matching balance does not establish health,
 hostility, proximity or whether a particular encounter can accept reinforcements.
@@ -6,6 +6,7 @@ hostility, proximity or whether a particular encounter can accept reinforcements
 from dataclasses import dataclass
 
 from deathtrap import PatchError
+import solo_bl2 as live
 
 
 @dataclass(frozen=True)
@@ -87,7 +88,7 @@ def observe(session, world) -> Stats:
             pawn = following
         for actor, following in links.items():
             _check(session._uint(actor + 0x1B4) == following and session._uint(actor + 0xE0) == world)
-        _check(session._uint(world + 0x3B8) == first and session.player()[2] == world)
+        _check(session._uint(world + 0x3B8) == first and live.authority(session)[2] == world)
         return Stats(total, len(families), tuple(sorted(set(families))))
     except PatchError:
         raise

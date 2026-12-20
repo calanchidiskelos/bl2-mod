@@ -11,6 +11,10 @@ from pathlib import Path
 from tkinter import filedialog, messagebox
 
 import map_bl2
+import bl2_sdk
+import manager
+import panel_install
+from overlay import Overlay
 import steam_bl2
 import deathtrap
 import solo_bl2
@@ -28,7 +32,7 @@ from surface import Surface
 LEFT = 204
 START = LEFT + 28
 TOP = 168
-CONFIG = Path(__file__).resolve().parent.parent / "preferenze.local.json"
+CONFIG = Path(os.environ.get("LOCALAPPDATA","")) / "BL2 Mod" / "preferenze.local.json"
 STATUS = {"missing":"Gioco non rilevato", "downloading":"Download Steam",
           "updating":"Aggiornamento Steam", "running":"Gioco in esecuzione",
           "installed":"Gioco installato"}
@@ -92,6 +96,8 @@ class Dashboard(EnginePanel, TeleportPanel, MissionPanel, SessionPanel, GatePane
 
     def save_config(self):
         try:
+            if not CONFIG.is_absolute() or CONFIG.resolve() != CONFIG:raise OSError
+            CONFIG.parent.mkdir(parents=True,exist_ok=True)
             CONFIG.write_text(json.dumps({"folder":self.folder,"pin":self.pin},indent=2),encoding="utf-8")
         except OSError:
             self.add("Preferenze in memoria. Impossibile salvarle in questa cartella.")
@@ -113,6 +119,7 @@ class Dashboard(EnginePanel, TeleportPanel, MissionPanel, SessionPanel, GatePane
 
     def refresh_now(self):
         if self.escaping or self.confirming or self.action_pending:return
+        self._travel_refresh()
         if self.busy:self.revision+=1
         self.poll()
         self.tell("Aggiornamento in corso…")
@@ -128,7 +135,7 @@ class Dashboard(EnginePanel, TeleportPanel, MissionPanel, SessionPanel, GatePane
         self.busy=True
         folder,log,revision=self.folder,self.manual_log,self.revision
         kind,page=self.pack.kind,self.page
-        self.travel_reading=page==8
+        travel_mode=self._travel_begin()
         if self.travel_reading and self.travel is not None:
             self.draw()
         want_robot=kind=="deathtrap" and page in (0,1,2)
@@ -137,7 +144,9 @@ class Dashboard(EnginePanel, TeleportPanel, MissionPanel, SessionPanel, GatePane
             report=None
             try:
                 s=steam_bl2.probe(folder)
-                report=self.engine.poll(s, observe=(kind=="farm" and page==0), travel=(page==8))
+                s["role"],s["character"]=bl2_sdk.session_info(s)
+                report=self.engine.poll(s, observe=(kind=="farm" and page==0), travel=travel_mode,
+                                        quests=page==9)
                 a=map_bl2.detect(s.get("pid"),log,s.get("folder"))
                 state=deathtrap.inspect_game(s) if self.robot_available else None
                 live=solo_bl2.inspect(s,state,want_robot) if need_session else (None,"",False)
@@ -156,15 +165,23 @@ class Dashboard(EnginePanel, TeleportPanel, MissionPanel, SessionPanel, GatePane
             return
         rev,s,a,state,live,network,report=message
         self.busy=False
-        self.travel_reading=False
         # A previous page's poll can still have restored active game changes.
         if report is not None:
             self.engine_report(report)
         if rev!=self.revision:
+            self.travel_reading=self.travel_checking=False
             self.poll()
             return
         # A partial or failed read must not leave the previous mission actionable.
-        self.travel=report.travel if self.page==8 and s is not None and report else None
+        redraw=self._travel_receive(report.travel if self.page==8 and s is not None and report else None)
+        if self.page==9 and not getattr(self.engine,"missions_active",False):
+            menu=getattr(report,"quests",None) if s else None
+            self.quest_list=menu.quests if menu else ()
+            self.quest_status=menu.status if menu else "Lettura non disponibile. Premi F5."
+            self.unknown_list=menu.unknown if menu else ()
+            self.unknown_status=menu.unknown_status if menu else self.quest_status
+        old_header=(self.steam.get("status"),self.steam.get("pid"),self.steam.get("role"),
+                    self.steam.get("character"),self.area.get("map"))
         self.update_robot(state)
         self.update_live(live[0])
         self.escape_info,self.can_escape=live[1:]
@@ -182,8 +199,13 @@ class Dashboard(EnginePanel, TeleportPanel, MissionPanel, SessionPanel, GatePane
                 self.add(a.get("reason","")+("  "+a["map"] if a.get("map") else ""))
             self.steam,self.area=s,a
             self.last_check=now()
-        self.draw()
-        wait=600 if getattr(self.engine,"missions_active",False) else 1500 if self.engine.active else 5000
+        missions=getattr(self.engine,"missions_active",False)
+        header=(self.steam.get("status"),self.steam.get("pid"),self.steam.get("role"),
+                self.steam.get("character"),self.area.get("map"))
+        if redraw or old_header!=header or getattr(self,"_mission_indicator",False)!=missions:
+            self.draw()
+        self._mission_indicator=missions
+        wait=600 if missions else 1500 if self.engine.active else 5000
         self.cycle=self.after(wait,self.poll)
 
     def reload_sources(self):
@@ -200,6 +222,10 @@ class Dashboard(EnginePanel, TeleportPanel, MissionPanel, SessionPanel, GatePane
 
     def nav(self,page):
         if self.confirming or self.action_pending or self.escaping:return
+        if page==9 and self.page!=9:
+            self.quest_list=self.unknown_list=()
+            self.quest_status=self.unknown_status="Controllo delle missioni…"
+            self._quest_clear()
         refresh=page in (0,5,6,7,8,9) or self.page in (5,6,7,8,9)
         if page!=self.page and (page==8 or self.page==8):
             self.init_teleport()
@@ -279,7 +305,7 @@ class Dashboard(EnginePanel, TeleportPanel, MissionPanel, SessionPanel, GatePane
                 data["deathtrap"]=self.robot_report()
                 data["modalita"]=self.robot_mode
             elif self.pack.kind == "farm":
-                data["modalita"]="singolo"
+                data["modalita"]=self.steam.get("role","waiting")
                 data["nemici_e_bottino"]=self.farm_report()
             elif self.pack.kind == "party_gate":
                 data["modalita"]="host_cooperativa"
@@ -331,22 +357,27 @@ class Dashboard(EnginePanel, TeleportPanel, MissionPanel, SessionPanel, GatePane
                 self.hot(12,y,LEFT-24,height,lambda i=i:self.nav(i))
         y=self.h-231
         self.line(((22,y),(LEFT-22,y)),LINE)
+        hero=self.steam.get("character")
         self.txt(24,y+31,"GIOCO",11,QUIET,"b")
+        if hero:
+            self.txt(LEFT-22,y+31,hero,14,GOLD,"b","e",limit=102)
         pid=self.steam.get("pid")
         self.oval(24,y+54,8,8,GREEN if pid else "#747d8c")
-        self.txt(42,y+58,"Gioco avviato" if pid else "Gioco non avviato",14,TEXT,"b")
+        role={"host":"Host · Cooperativa","guest":"Ospite · Sola lettura","solo":"In singolo"}
+        self.txt(42,y+58,role.get(self.steam.get("role"),"Gioco avviato" if pid else "Gioco non avviato"),
+                 14,TEXT,"b",limit=146)
         self.txt(24,y+94,SRC.get(self.area.get("source"),"Mappa"),12,QUIET)
         map_color={"package":GREEN,"live":GREEN,"estimate":GOLD}.get(self.area.get("source"),DIM)
         location=next((p for p in PACKS if p.kind=="party_gate"),self.pack).area_name(self.area)
         self.txt(24,y+116,location,14,map_color,"b",limit=162)
         self.txt(24,y+151,"Build prevista" if self.steam.get("target_build") and not self.steam.get("build") else "Build Steam",12,QUIET)
         self.txt(24,y+172,self.steam.get("build") or self.steam.get("target_build") or "—",14,DIM,"m")
-        self.txt(24,self.h-23,"v"+VERSION+"   /   Motore esterno",12,QUIET,"b")
+        self.txt(24,self.h-23,"v"+VERSION+"   /   F8 · Pannello",12,QUIET,"b")
 
     def header(self):
         panorama(self,LEFT,self.w-LEFT)
         x=START
-        self.txt(x,26,"STEAM     /     MOD LOCALI",11,GOLD,"b")
+        self.txt(x,26,"STEAM     /     F8   MOSTRA O NASCONDI",11,GOLD,"b")
         self.txt(x-1,65,"Borderlands 2",39,TEXT,"h")
         s=self.steam
         state=s.get("status")
@@ -416,9 +447,9 @@ class Dashboard(EnginePanel, TeleportPanel, MissionPanel, SessionPanel, GatePane
         footer=18 if not INVALID else 48
         step=max(94,min(165,(self.h-y-footer)//3))
         labels={
-            "farm":("chest",GOLD,"#393022","In singolo"),
+            "farm":("chest",GOLD,"#393022","Singolo o host"),
             "party_gate":("party","#7cc9ff","#1c344b","Host in cooperativa"),
-            "deathtrap":("robot","#c3a1ff","#322848","In singolo con Gaige"),
+            "deathtrap":("robot","#c3a1ff","#322848","Gaige in squadra"),
         }
         for i in self.pager(y,step,len(PACKS),footer):
             p=PACKS[i]
@@ -488,8 +519,8 @@ class Dashboard(EnginePanel, TeleportPanel, MissionPanel, SessionPanel, GatePane
         self.txt(x+18,y+24,"Motore esterno di BL2 Mod",16,TEXT,"b")
         self.tag(end-18,y+24,"Mod in uso" if self.engine.active else "In attesa",
                  "green" if self.engine.active else "grey",end=True)
-        self.txt(x+18,y+46,"Il pannello usa la libreria standard di Python e comunica direttamente con la versione "
-                 "Steam supportata. Le modifiche in partita richiedono la tua conferma.",
+        self.txt(x+18,y+46,"Premi F8 in BL2 in finestra. In cooperativa solo l’host può attivare le mod condivise. "
+                 "I comandi personali di movimento richiedono una partita in singolo.",
                  14,DIM,anchor="nw",wrap=end-x-36)
         self.txt(x+18,y+102,f"Python {sys.version.split()[0]}   ·   Tk {tk.TkVersion}   ·   Build Steam 9218157",
                  13,QUIET,limit=end-x-36)
@@ -532,6 +563,8 @@ def main():
         print(json.dumps({"programma":"BL2 Mod", "versione":VERSION,
                           "python":sys.version.split()[0], "tk":tk.TkVersion,
                           "motore":"esterno indipendente", "controllo":"sola lettura",
+                          "ruolo":"pannello F8" if panel_install.is_installed_copy() else "gestore",
+                          "installazione":panel_install.inspect(system),
                           "mod":[p.key for p in PACKS], "manifest_non_validi":INVALID,
                           "steam":system["status"], "fonte_mappa":area["source"],
                           "mappa":area["map"], "deathtrap":dt.detail,
@@ -546,10 +579,25 @@ def main():
         messagebox.showerror("BL2 Mod","Nessuna mod valida. Verifica che la cartella mods si trovi accanto ad app.")
         root.destroy()
         return
+    if not panel_install.is_installed_copy():
+        manager.Manager(root,scale)
+        root.mainloop()
+        return
+    active=manager.running()
+    if active:
+        root.withdraw()
+        messagebox.showinfo("BL2 Mod","Chiudi il vecchio pannello 0.4.2 per usare F8." if active=="old"
+                            else "Pannello già aperto. Premi F8 in Borderlands 2.",parent=root)
+        root.destroy()
+        return
+    root.title(manager.PANEL_TITLE)
     dashboard=Dashboard(root,scale)
+    overlay=Overlay(root,dashboard)
     try:
+        overlay.start()
         root.mainloop()
     finally:
+        overlay.stop()
         dashboard.engine.stop()
 
 

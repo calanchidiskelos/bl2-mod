@@ -35,7 +35,7 @@ class Fixture:
         self.writes = []
         self.reject = None
         self.change = False
-        self.solo = True
+        self.role = "solo"
         for i, obj in enumerate(self.entries):
             self.addresses[obj + 0x20] = i
             self.addresses[obj + 0x34] = _KIND if obj >= _STICK else 0
@@ -86,9 +86,9 @@ class Fixture:
         written._obj.value = 1
         return True
 
-    def player(self):
-        if not self.solo:
-            raise PatchError("È necessario essere da soli.")
+    def authority(self):
+        if self.role not in ("solo", "host"):
+            raise PatchError("Partita da ospite.")
         return self.players
 
     @contextmanager
@@ -106,6 +106,7 @@ class ContactTests(unittest.TestCase):
         self.s = Fixture()
         self.steam = {"pid":123, "folder":"fixture", "status":"running", "build":"9218157"}
         self.enterContext(patch.object(mod.live, "_session", side_effect=self.s.session))
+        self.enterContext(patch.object(mod.live, "authority", side_effect=Fixture.authority))
         self.enterContext(patch.object(mod, "_process", side_effect=lambda s:s.identity))
         self.pid = self.enterContext(patch.object(mod.steam_bl2, "_process_id", return_value=self.s.pid))
         self.mod = mod.AutoCollect()
@@ -128,11 +129,11 @@ class ContactTests(unittest.TestCase):
         self.mod.tick(self.steam)
         self.assertEqual(len(self.s.writes),4)
 
-    def test_refuse_wrong_build_pid_or_multiplayer(self):
+    def test_refuse_wrong_build_pid_or_guest(self):
         for kw in (dict(build="other"), dict(status="updating"), dict(pid=None), dict(pid=999)):
             self.mod.start(dict(self.steam, **kw))
             self.assertFalse(self.mod.active)
-        self.s.solo = False
+        self.s.role = "guest"
         self.mod.start(self.steam)
         self.assertFalse(self.mod.active)
         self.assertFalse(self.s.writes)
@@ -161,15 +162,35 @@ class ContactTests(unittest.TestCase):
         self.assertEqual(self.s.flags, original)
         self.assertEqual(len(self.s.writes), 2)
 
-    def test_join_or_world_change_restores_only_owned_flags(self):
+    def test_host_loses_authority_during_activation(self):
+        original = dict(self.s.flags)
+        self.s.role = "host"
+        put = self.s._put
+
+        def lose_host(*args):
+            result = put(*args)
+            self.s.role = "guest"
+            return result
+
+        with patch.object(self.s, "_put", side_effect=lose_host):
+            self.mod.start(self.steam)
+        self.assertFalse(self.mod.active)
+        self.assertEqual(self.s.writes, [(_STICK+64,0xA9), (_STICK+64,0xA8)])
+        self.assertEqual(self.s.flags, original)
+
+    def test_host_keeps_flags_until_authority_or_world_changes(self):
         original = dict(self.s.flags)
         self.mod.start(self.steam)
-        self.s.solo = False
+        self.s.role = "host"
+        self.assertIn("ospiti non verificato", self.mod.tick(self.steam))
+        self.assertTrue(self.mod.active)
+        self.s.role = "guest"
         self.mod.tick(self.steam)
         self.assertFalse(self.mod.active)
         self.assertEqual(self.s.flags, original)
-        self.s.solo = True
+        self.s.role = "host"
         self.mod.start(self.steam)
+        self.assertTrue(self.mod.active)
         self.s.players = (11, 12, 14)
         self.mod.tick(self.steam)
         self.assertFalse(self.mod.active)

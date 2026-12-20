@@ -1,4 +1,4 @@
-"""Use BL2's own pickup-on-contact flag for known consumables in a solo game."""
+"""Use BL2's pickup-on-contact flag for known consumables in a locally hosted world."""
 import ctypes as ct
 from ctypes import wintypes as w
 from dataclasses import dataclass
@@ -28,7 +28,7 @@ _ITEM = "WillowGame.UsableItemDefinition"
 _ACTOR = "WillowGame.WillowUsableItem"
 _LAYOUT = "Proprietà di raccolta non riconosciute."
 _STALE = "La partita o le risorse sono cambiate."
-_INCOMPLETE = "Ripristino della raccolta non confermato. Riavvia BL2 prima della cooperativa."
+_INCOMPLETE = "Ripristino della raccolta non confermato. Riavvia BL2 prima di continuare."
 _OFF = "Raccolta al contatto disattivata."
 
 
@@ -89,13 +89,14 @@ class _Resource:
         _check(actor and s._class(actor) == "Class" and s._path(actor) == _ACTOR)
         return s._read(self.obj + 0x40, 1)[0]
 
-    def contact(self, s, enabled, changed=None):
+    def contact(self, s, enabled, changed=None, *, player=None):
         # The only operation here is toggling bAutomaticallyPickup. Capacity,
         # touching, payment, use and the actual pickup remain the game's job.
         before = self.flags(s)
         if bool(before & 1) == enabled:
             return
-        _check(not enabled or changed is not None)
+        if enabled:
+            _check(changed is not None and player is not None and live.authority(s) == player)
         target = self.obj + 0x40
         _check(s._read(target, 1)[0] == before)
         count = ct.c_size_t()
@@ -167,28 +168,28 @@ class AutoCollect:
                 return self.tick(steam)
             if (not steam.get("pid") or not steam.get("folder") or steam.get("status") != "running"
                     or steam.get("build") != "9218157"):
-                return "Carica una partita Steam in singolo."
+                return "Carica una partita Steam in singolo o come host."
             try:
                 with live._session(steam["folder"]) as s:
                     _check(s.pid == steam["pid"])
-                    owner, player = _process(s), s.player()
+                    owner, player = _process(s), live.authority(s)
                     base, items = _resources(s)
-                    _check(player == s.player())
+                    _check(player == live.authority(s))
                 with live._session(steam["folder"], change=True) as s:
-                    _check(_process(s) == owner and player == s.player())
+                    _check(_process(s) == owner and player == live.authority(s))
                     _layout(s, base)
                     self._folder, self._owner, self._player = steam["folder"], owner, player
                     self._base, self._items = base, items
                     for item in items:
                         if item.flags(s) & 1:
                             continue
-                        _check(player == s.player())
-                        item.contact(s, True, self._changed)
-                    _check(player == s.player() and all(item.flags(s) & 1 for item in items))
+                        item.contact(s, True, self._changed, player=player)
+                    _check(all(item.flags(s) & 1 for item in items) and player == live.authority(s))
                     eridium = any(item.name in _ERIDIUM for item in items)
                     title = "Raccolta al contatto" if self._changed else "Raccolta già attiva nel gioco"
                     self._status = (f"{title} · {len(items)} tipi · "
-                                    + ("eridio incluso" if eridium else "eridio non rilevato"))
+                                    + ("eridio incluso" if eridium else "eridio non rilevato")
+                                    + " · Effetto sugli ospiti non verificato")
                     return self._status
             except live._ERRORS as exc:
                 if self.active and self.stop() == _INCOMPLETE:
@@ -203,7 +204,7 @@ class AutoCollect:
                 _check(steam.get("pid") == self._owner[0] and steam.get("folder") == self._folder
                        and steam.get("status") == "running" and steam.get("build") == "9218157")
                 with live._session(self._folder) as s:
-                    _check(_process(s) == self._owner and s.player() == self._player)
+                    _check(_process(s) == self._owner and live.authority(s) == self._player)
                     _check(all(item.flags(s) & 1 for item in self._items))
                     return self._status
             except live._ERRORS:
@@ -223,8 +224,7 @@ class AutoCollect:
                         return _OFF
                     _layout(s, self._base)
                     status = _OFF
-                    # Permit rollback on map change, entering a menu or another
-                    # player joining. Never activate anything in those states.
+                    # Permit rollback of our own flags even after losing authority.
                     for item in reversed(self._changed):
                         try:
                             item.contact(s, False)

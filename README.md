@@ -1,16 +1,31 @@
-# BL2 Mod 0.4.2
+# BL2 Mod 0.5.0
 
-Pannello esterno per **Borderlands 2 su Steam, Windows, build 9218157**. Usa Python a 64 bit con Tk e la libreria standard. Non richiede PythonSDK e non scarica o installa componenti nel gioco.
+Gestore e pannello F8 per **Borderlands 2 su Steam, Windows, build 9218157**. Richiedono Python a 64 bit con Tk. Il modulo locale `bl2_sdk` usa la libreria standard. L’installazione non scarica PythonSDK, non sostituisce file del gioco e non carica codice nel processo di Borderlands 2.
 
 ## Avvio
 
-1. Estrai tutta la cartella e apri **Avvia BL2 Mod.cmd**. Il programma cerca Python 3.12, 3.13 o 3.14 nelle cartelle standard. Per avviarlo con un altro percorso usa `python -I -B -X utf8 app` dalla cartella del programma.
-2. Avvia il gioco da Steam, carica la partita e apri **Libreria mod**. Se il gioco non viene rilevato, in **Impostazioni** scegli la cartella che contiene `Binaries`, poi premi **F5**.
-3. Controlla i valori, premi **Applica** e conferma. Nessuna opzione della nuova mod si attiva all’avvio. Il pannello legge la partita e controlla periodicamente le modifiche attive. Tienilo aperto durante la prova.
+1. Estrai la cartella e apri **Avvia BL2 Mod.cmd**. Il gestore cerca Python 3.12, 3.13 o 3.14 nelle cartelle standard. Per indicare un altro interprete esegui `python -I -B -X utf8 app` dalla cartella del gestore.
+2. In **Gestore** premi **Installa** per copiare il pannello in `Borderlands 2\BL2 Mod`. Per gli aggiornamenti chiudi il pannello con la X, avvia il gestore della nuova versione e premi **Aggiorna**. Usa i file locali e conserva le copie personalizzate in caso di conflitto.
+3. Avvia BL2 da Steam in finestra o senza bordi. Se lasci il gestore aperto con l’avvio automatico attivo, apre il pannello quando rileva il gioco. Puoi anche premere **Apri pannello**.
+4. Con il gioco o il pannello in primo piano, premi **F8** per mostrare o nascondere i comandi. La X chiude il pannello. In **Libreria mod** controlla i valori, premi **Applica** e conferma. Nessuna mod si attiva all’avvio.
+
+## Personaggi e cooperativa
+
+Puoi ospitare la partita con **Axton, Maya, Salvador, Zer0, Gaige o Krieg**. La barra laterale indica il personaggio locale e il ruolo. La classe non decide chi può usare i comandi. Il programma controlla nuovamente la sessione prima di applicare le modifiche.
+
+| Funzione | Singolo | Host con 1–3 compagni | Ospite |
+| --- | --- | --- | --- |
+| Nemici e bottino | Sì | Modifica gruppi e tabelle del mondo condiviso | Sola lettura |
+| Basta Uno | Richiede un gruppo | Solo nei punti di raduno riconosciuti | Sola lettura |
+| Deathtrap in partita | Con Gaige | Con almeno una Gaige nella squadra | Sola lettura |
+| Missioni secondarie | Una alla volta o in dialogo | A portata dell’offerta, senza teletrasporto | Nessuna accettazione |
+| Teletrasporto, Sblocco e Passa offline | Sì, con i requisiti della scheda | Disabilitati | Disabilitati |
+
+Il gioco gestisce la sincronizzazione dei nemici, degli oggetti e del diario. La raccolta automatica e i valori effettivi del robot sui PC degli ospiti richiedono ancora una prova in cooperativa. Il programma non invia comandi agli altri PC. Le modifiche fatte **a gioco chiuso** al pacchetto di Gaige restano locali e persistenti. Ripristinale prima di entrare come ospite.
 
 ## Teletrasporto
 
-Apri **Strumenti → Teletrasporto** in singolo. Finché questa pagina è aperta, il pannello rilegge periodicamente la zona caricata e la missione selezionata. **Aggiorna** o **F5** avviano un nuovo controllo. Durante una lettura puoi selezionare un punto. Per confermare attendi la fine del controllo e fermati a piedi su terreno stabile.
+Apri **Strumenti → Teletrasporto** in singolo. Il pannello mantiene ferma la vista mentre controlla se sono cambiati zona, obiettivi o registrazioni note. Usa **Aggiorna** o **F5** per ricalcolare le distanze e cercare nuovi punti dopo uno spostamento. Prima di confermare fermati a piedi su terreno stabile. La destinazione viene verificata di nuovo prima del salto.
 
 | Scheda | Destinazioni |
 | --- | --- |
@@ -32,18 +47,19 @@ Per una registrazione scegli **Teletrasporto → ECHO**, controlla la distanza d
 
 ## Missioni secondarie
 
-1. Entra in una partita in singolo a piedi, apri **Strumenti → Missioni** e attiva **Accetta secondarie**. Alla conferma il pannello verifica una copia locale dell’ultimo salvataggio su disco. L’opzione parte spenta a ogni avvio.
-2. Torna al gioco, parla con un personaggio o apri una bacheca. Lascia BL2 in primo piano e attendi senza usare i comandi della finestra delle offerte. Anche una proposta già aperta può essere accettata.
-3. Il pannello confronta la selezione con il diario. Se ci sono più secondarie, usa le frecce e **Invio** nella finestra di BL2. Dopo ogni invio attende la conferma nel diario. Se il gioco chiude la finestra, riaprila manualmente per le altre proposte. L’automazione rimane disponibile per il dialogo successivo.
-4. In **Missioni** puoi leggere l’ultimo esito o spegnere l’interruttore. L’opzione resta attiva passando ad altre schede. Si ferma quando cambia la sessione, si entra in cooperativa o la conferma non riesce.
+- **Dalla mappa** mostra le offerte secondarie riconosciute nella zona caricata. Seleziona un titolo, premi **Accetta** e conferma. Se un personaggio ha altre proposte, apri il dialogo per visualizzarle. La selezione vale per una sola missione.
+- **Ignote** legge le voci non scoperte quando il diario del gioco è aperto. Lascia visibili le righe nel diario, torna con **F8** e premi **Aggiorna**. Questa scheda è di sola consultazione. Il rilevamento delle voci ignote è stato provato su dati simulati.
+- **In dialogo** offre l’opzione separata **Accetta secondarie**. Se la attivi, lascia BL2 in primo piano con la proposta aperta. Il pannello accetta in sequenza le secondarie finché il gioco le mostra. L’opzione resta attiva per i dialoghi successivi fino alla disattivazione o all’interruzione della sessione.
 
-Le missioni principali, le consegne e la scelta delle ricompense restano manuali. Se sono presenti ricompense da ritirare, risolvile prima di proseguire con le nuove offerte. Il comando usa la selezione del gioco e può interferire con input manuali simultanei. Una missione accettata può cambiare l’obiettivo seguito, avviare eventi o far partire un timer. Spegnere l’opzione non annulla le missioni già accettate.
+Dopo la conferma di una singola missione, torna al gioco con **F8**, chiudi il diario e mira al personaggio o alla bacheca. Il pannello usa **E**, le frecce e **Invio** quando riconosce l’offerta. In cooperativa l’host deve avvicinarsi. In singolo, se sei lontano, la conferma autorizza anche un tentativo di spostamento temporaneo. Questo sostituisce il precedente punto di ritorno e può esporre il personaggio ai nemici. Dopo l’accettazione chiudi la proposta e fermati per il rientro. Se il rientro si interrompe, controlla **Teletrasporto → Torna alla partenza**.
+
+Le missioni principali, le consegne e la scelta delle ricompense restano manuali. Evita input simultanei. Una missione accettata può cambiare l’obiettivo seguito, avviare eventi o far partire un timer. Spegnere l’opzione non annulla le missioni già accettate.
 
 ## Libreria mod
 
 | Mod | Uso |
 | --- | --- |
-| [Nemici e bottino](mods/nemici-bottino/README.md) | Singolo. Nemici comuni e quantità di equipaggiamento fino a ×3, varianti locali, filtro dal blu in su e raccolta di risorse al contatto. |
+| [Nemici e bottino](mods/nemici-bottino/README.md) | Nemici comuni e quantità di equipaggiamento fino a ×3, varianti locali, filtro dal blu in su e raccolta di risorse al contatto. |
 | [Deathtrap](mods/deathtrap/README.md) | Salute, danni base e velocità di volo regolabili separatamente per il robot di Gaige. |
 | [Basta Uno](mods/basta-uno/README.md) | Un interruttore per i controlli di presenza riconosciuti, quando ospiti la cooperativa. |
 
@@ -51,11 +67,11 @@ Le missioni principali, le consegne e la scelta delle ricompense restano manuali
 
 ## Salvataggi e ripristino
 
-Prima di applicare **Nemici e bottino**, attivare **Accetta secondarie** o partire verso un rombo il programma verifica una copia locale dell’ultimo file `.sav` scritto su disco e del relativo `.bak`, se presente. I file ZIP sono in `%LOCALAPPDATA%\BL2 Mod\Backup\Salvataggi`. Copie identiche vengono riutilizzate. Se la copia fallisce, l’operazione viene interrotta. Il ritorno alla partenza resta indipendente dal backup.
+Prima di applicare **Nemici e bottino**, avviare l’accettazione di missioni o partire verso un rombo il programma verifica una copia locale dell’ultimo file `.sav` scritto su disco e del relativo `.bak`, se presente. I file ZIP sono in `%LOCALAPPDATA%\BL2 Mod\Backup\Salvataggi`. Copie identiche vengono riutilizzate. Se la copia fallisce, l’operazione viene interrotta. Il ritorno alla partenza resta indipendente dal backup.
 
 Il salvataggio più recente potrebbe appartenere a un altro personaggio. Le copie escludono il deposito condiviso e i progressi ancora in memoria. Il programma non riscrive i salvataggi. Il gioco può salvare le conseguenze di ciò che fai. Conserva una copia separata prima delle prove e controlla l’inventario dopo un’uscita normale e un nuovo caricamento.
 
-Disattiva **Nemici e bottino** e ripristina le regolazioni di Deathtrap prima della cooperativa. Controlla lo stato dopo ogni cambio di mappa. Quando spegni le mod o chiudi normalmente il pannello, **Nemici e bottino** e **Basta Uno** tentano il ripristino. Se il ripristino non viene confermato, riavvia BL2 prima di continuare. Per Deathtrap segui la sua guida, specialmente se hai scelto di modificare il file a gioco chiuso.
+Prima di entrare come ospite, disattiva le mod condivise e ripristina le regolazioni di Deathtrap. Controlla lo stato dopo ogni cambio di mappa. Quando spegni le mod o chiudi normalmente il pannello, **Nemici e bottino** e **Basta Uno** tentano il ripristino. Se il ripristino non viene confermato, riavvia BL2 prima di continuare. Per Deathtrap segui la sua guida, specialmente se hai scelto di modificare il file a gioco chiuso.
 
 ## Verifiche locali
 
