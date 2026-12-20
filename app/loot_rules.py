@@ -1,4 +1,4 @@
-"""Independent, deterministic selection rules for newly generated solo gear."""
+"""Offline catalogue simulations only. The live game uses gear_pools and its own RNG."""
 from dataclasses import dataclass
 
 TIERS = {"blue": 50, "purple": 32, "legendary": 12,

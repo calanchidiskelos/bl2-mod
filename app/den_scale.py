@@ -1,0 +1,412 @@
+"""Reversible local spawn limits for strictly identified ordinary BL2 dens.
+
+The game chooses every actor. No changes to global population limits, shared
+definitions, encounter scripts, spawn counters or random selection weights.
+Field names were checked against https://github.com/RobChiocchio/BL2-SDK/tree/master/bl2-sdk
+and actual 9218157 metadata. Offsets in older headers differ from this build.
+"""
+import ctypes as ct
+from dataclasses import dataclass
+import re
+import threading
+from time import monotonic
+
+from auto_collect import _process
+import bl2_objects as objects
+from deathtrap import PatchError
+from mob_observer import _COMMON, _kind
+import solo_bl2 as live
+import steam_bl2
+
+
+_DEN = "PopulationOpportunityDen"
+_AREA = re.compile(
+    r"(?:ash|caverns|cove|dam|damtop|dust|fridge|frost|fyrestone|grass|grass_lynchwood|"
+    r"ice|outwash|pandorapark|southernshelf|stockade|tundratrain)_(?:combat|dynamic)"
+    r"\.theworld:persistentlevel\.populationopportunityden_\d+", re.I,
+)
+_SPECIAL = re.compile("boss|mission|quest|tutorial|script|named|unique|champion|badass|friendly|neutral", re.I)
+_RAKK = re.compile(r"southernshelf_p\.theworld:persistentlevel\.populationopportunityden_\d+", re.I)
+_LIMITS = (0x250, 0x1F4, 0x1F8, 0x270)
+_RESCAN = 20.
+_OFF = "Moltiplicatore disattivato."
+_STALE = "La partita o i gruppi sono cambiati. Riprova in singolo."
+_LAYOUT = "Struttura dei gruppi non riconosciuta. Moltiplicatore sospeso."
+_INCOMPLETE = "Ripristino dei gruppi non confermato. Riavvia BL2 prima della cooperativa."
+
+
+def _check(value, reason=_STALE):
+    if not value:
+        raise PatchError(reason)
+
+
+class _Fields:
+    """Resolve read-only offsets by name. Verify all four fixed editable fields."""
+    def __init__(self, s):
+        self.s = s
+        self.types = objects.classes(s)
+        self.fields = {}
+        den = self.types.get(_DEN)
+        _check(den and s._path(den) == "WillowGame.PopulationOpportunityDen", _LAYOUT)
+        for key, offset in zip(("MaxTotalActors", "MaxActiveActorsIsNormal",
+                                "MaxActiveActorsThreatened"), _LIMITS):
+            _check(self.at(_DEN, key, "IntProperty") == offset, _LAYOUT)
+        spawn = self._prop(_DEN, "SpawnData", "StructProperty")
+        self.spawn = self.at(_DEN, "SpawnData", "StructProperty")
+        data = s._uint(spawn + 0x80)
+        _check(s._class(data) == "ScriptStruct" and s._name(data) == "PopulationOptionDenSpawnData",
+               _LAYOUT)
+        self.data = data
+        _check(self.spawn == 0x264 and self.counter("MaxActiveActors") == _LIMITS[3], _LAYOUT)
+
+    def _prop(self, cls, key, kind):
+        owner = self.types.get(cls) if isinstance(cls, str) else cls
+        _check(owner, _LAYOUT)
+        if owner not in self.fields:
+            self.fields[owner] = dict(objects.properties(self.s, owner))
+        prop = self.fields[owner].get(key)
+        _check(prop and self.s._class(prop) == kind, _LAYOUT)
+        return prop
+
+    def at(self, cls, key, kind="ObjectProperty"):
+        prop = self._prop(cls, key, kind)
+        offset = self.s._uint(prop + 0x60)
+        _check(offset < 0x2000 and offset % 4 == 0, _LAYOUT)
+        return offset
+
+    def counter(self, name):
+        off = self.at(self.data, name, "IntProperty")
+        _check(off < 0x24, _LAYOUT)
+        return self.spawn + off
+
+    def flag(self, obj, cls, key):
+        prop = self._prop(cls, key, "BoolProperty")
+        mask = self.s._uint(prop + 0x80)
+        _check(mask and not mask & (mask - 1), _LAYOUT)
+        return bool(self.s._uint(obj + self.at(cls, key, "BoolProperty")) & mask)
+
+    def rows(self, obj, cls, name, limit=64, struct=None):
+        s = self.s
+        field = self._prop(cls, name, "ArrayProperty")
+        header = obj + self.at(cls, name, "ArrayProperty")
+        ptr, count, cap = s._unpack("III", header)
+        _check(count <= cap <= 4096 and count <= limit and
+               (not count or ptr >= 0x10000 and ptr % 4 == 0))
+        if not count:
+            return ()
+        inner = s._uint(field + 0x80)
+        stride = s._uint(inner + 0x44)
+        if struct is None:
+            _check(s._class(inner) == "ObjectProperty" and stride == 4, _LAYOUT)
+            return s._unpack(f"{count}I", ptr)
+        target = s._uint(inner + 0x80)
+        _check(s._class(inner) == "StructProperty" and s._class(target) == "ScriptStruct"
+               and s._name(target) == struct and 4 <= stride <= 512 and stride % 4 == 0, _LAYOUT)
+        return tuple((ptr + i * stride, target) for i in range(count))
+
+
+def _hostile(f, team, player):
+    """Require bilateral enemy opinions. Reject any conflicting override."""
+    s = f.s
+    cls = "PawnAllegiance"
+    _check(team != player and _kind(s, team) == _kind(s, player) == cls)
+    for own, other in ((team, player), (player, team)):
+        _check(not f.flag(own, cls, "bForceAllOtherOpinions"))
+        matched = False
+        for key, a, b in (("MyOpinions", own, other), ("OtherOpinions", other, own)):
+            for row, kind in f.rows(a, cls, key, 256, "OpinionData"):
+                if s._uint(row + f.at(kind, "Allegiance")) == b:
+                    _check(s._read(row + f.at(kind, "Opinion", "ByteProperty"), 1) == b"\0")
+                    matched = True
+        if not matched:
+            _check(s._read(own + f.at(cls, "DefaultOpinion", "ByteProperty"), 1) == b"\0")
+
+
+def _ordinary(f, factory, player, den_team):
+    s = f.s
+    cls = "PopulationFactoryBalancedAIPawn"
+    _check(_kind(s, factory) == cls and not f.flag(factory, "PopulationFactory", "bIsCriticalActor")
+           and not f.flag(factory, cls, "bUseInstigatorLevel"))
+    f.rows(factory, "PopulationFactory", "OnActorSpawn", 0)
+    f.rows(factory, "PopulationFactoryWillowAIPawn", "FlagsToSet", 0)
+    bal = s._uint(factory + f.at(cls, "PawnBalanceDefinition"))
+    bc = "AIPawnBalanceDefinition"
+    _check(_kind(s, bal) == bc)
+    name = objects.path(s, bal).casefold()
+    _check(name in _COMMON and not f.flag(bal, bc, "Champion")
+           and not f.flag(bal, bc, "bUnlockOnDeathAchievementForAllPlayers")
+           and not s._uint(bal + f.at(bc, "CanSpawnIf"))
+           and not s._uint(bal + f.at(bc, "BalanceModifier")))
+    for i, (row, cls) in enumerate(f.rows(bal, bc, "PlayThroughs", 8, "AIPawnPlaythroughData")):
+        # The stock Rakk has one size adjustment in its second playthrough.
+        # Reject any other customization or a behavior owned by another asset.
+        for action in f.rows(row, cls, "OnSpawnCustomizations", 1):
+            _check(i == 1 and name == "gd_population_rakk.balance.pawnbalance_rakk"
+                   and _kind(s, action) == "Behavior_ChangeScale" and s._uint(action + 0x28) == bal)
+        f.rows(row, cls, "TransformedNames", 0)
+    for row, cls in f.rows(bal, bc, "Grades", 128, "AIPawnGameStageGradeWeightData"):
+        prop = f._prop(cls, "GradeModifiers", "StructProperty")
+        mod = row + f.at(cls, "GradeModifiers", "StructProperty")
+        spec = s._uint(prop + 0x80)
+        _check(s._name(spec) == "AIPawnGradeModifierData" and not s._uint(mod + f.at(spec, "CustomAIPawnArchetype")))
+        f.rows(mod, spec, "OnSpawnCustomizations", 0)
+        f.rows(mod, spec, "TransformedNames", 0)
+    pawn = s._uint(bal + f.at(bc, "AIPawnArchetype"))
+    _check(_kind(s, pawn) == "WillowAIPawn")
+    team = s._uint(pawn + f.at("Pawn", "Allegiance"))
+    _check(not team or not den_team or team == den_team)
+    _hostile(f, team or den_team, player)
+    return bal, _COMMON[name]
+
+
+@dataclass(frozen=True)
+class _Group:
+    den: int
+    index: int
+    world: int
+    path: str
+    population: int
+    balances: tuple
+    points: tuple
+
+    def same(self, f):
+        s = f.s
+        return (s._object(self.index) == self.den and _kind(s, self.den) == _DEN
+                and s._uint(self.den + 0x34) == f.types[_DEN]
+                and s._uint(self.den + 0xE0) == self.world and not s._uint(self.den + 0xB8) & 16
+                and objects.path(s, self.den) == self.path
+                and s._uint(self.den + f.at(_DEN, "PopulationDef")) == self.population)
+
+
+def _group(f, den, player, randomize):
+    s = f.s
+    _, pawn, world = player
+    _check(_kind(s, den) == _DEN and s._uint(den + 0x34) == f.types[_DEN]
+           and s._uint(den + 0xE0) == world and not s._uint(den + 0xB8) & 16)
+    path = objects.path(s, den)
+    _check(_AREA.fullmatch(path) or _RAKK.fullmatch(path))
+    base = "PopulationOpportunity"
+    _check(f.flag(den, base, "IsEnabled") and not f.flag(den, base, "bNoRespawning")
+           and not s._uint(den + f.at(base, "SequenceActionLink"))
+           and not s._uint(den + f.at(base, "Aspect"))
+           and not s._uint(den + f.at(_DEN, "ParentEncounter"))
+           and not s._uint(den + f.at(_DEN, "OverrideAllegiance"))
+           and not any(f.flag(den, _DEN, key) for key in ("bIsCriticalActor", "bNeutral", "bKeepLeader"))
+           and not s._uint(den + f.counter("NumTotalExternalActors"))
+           and not s._uint(den + f.counter("NumActiveExternalActors")))
+    f.rows(den, base, "Aspects", 0)
+    points = f.rows(den, base, "SpawnPoints")
+    _check(points)
+    for point in points:
+        cls = _kind(s, point)
+        _check(cls in ("PopulationPoint", "WillowPopulationPoint") and s._uint(point + 0xE0) == world
+               and not f.flag(point, "PopulationPoint", "bDisableAfterUse")
+               and not (cls == "WillowPopulationPoint" and s._uint(point + f.at(cls, "AssociatedChallenge"))))
+        f.rows(point, "PopulationPoint", "OnSpawnCustomizations", 0)
+    pop = s._uint(den + f.at(_DEN, "PopulationDef"))
+    _check(_kind(s, pop) in ("PopulationDefinition", "WillowPopulationDefinition"))
+    pop_name = objects.path(s, pop)
+    _check(pop_name.casefold().startswith("gd_population_") and not _SPECIAL.search(pop_name))
+    if _RAKK.fullmatch(path):
+        _check(pop_name.casefold() == "gd_population_rakk.population.popdef_rakk")
+    team = s._uint(pawn + f.at("Pawn", "Allegiance"))
+    den_team = s._uint(den + f.at(_DEN, "Allegiance"))
+    rows = f.rows(pop, "PopulationDefinition", "ActorArchetypeList", 32, "PopulationActor")
+    balances = tuple(_ordinary(f, s._uint(row + f.at(cls, "SpawnFactory")), team, den_team)
+                     for row, cls in rows)
+    _check(len({family for _, family in balances}) == 1 and (randomize or len(set(balances)) == 1))
+    if _RAKK.fullmatch(path):
+        _check(balances[0][1] == "Rakk")
+    known = {bal for bal, _ in balances}
+    for member in f.rows(den, _DEN, "SpawnedDenMembers", 128):
+        if member:
+            _check(_kind(s, member) == "WillowAIPawn" and s._uint(member + 0xE0) == world
+                   and s._uint(member + 0x680) in known
+                   and not s._uint(member + f.at("WillowAIPawn", "MissionDirectives"))
+                   and not s._uint(member + f.at("WillowPawn", "MissionObjectiveToUpdateOnDeath")))
+            _hostile(f, s._uint(member + f.at("Pawn", "Allegiance")), team)
+    return _Group(den, s._uint(den + 0x20), world, path, pop, balances, points)
+
+
+def _limits(s, den):
+    return tuple(s._uint(den + offset) for offset in _LIMITS)
+
+
+def _baseline(f, group):
+    s, den = f.s, group.den
+    caps = _limits(s, den)
+    total, normal, threatened, active = caps
+    spawned = s._uint(den + f.counter("NumTotalActors"))
+    live_count = s._uint(den + f.counter("NumActiveActors"))
+    _check(2 <= total <= 128 and max(normal, threatened) <= 128
+           and max(normal, threatened) > 0 and active in (normal, threatened)
+           and live_count <= spawned < total)
+    return caps
+
+
+@dataclass
+class _Record:
+    group: _Group
+    original: tuple
+    multiplier: int
+    changed: int = 0
+
+    @property
+    def scaled(self):
+        return tuple(v * self.multiplier for v in self.original)
+
+    def verify(self, s):
+        values = _limits(s, self.group.den)
+        _check(values[:3] == self.scaled[:3] and values[3] in self.scaled[1:3])
+
+    def update(self, f, player=None):
+        """Only these four den quotas can change. Restore our own values only."""
+        s = f.s
+        _check(self.multiplier in (2, 3) and self.group.same(f))
+        undo = player is None
+        for i, offset in enumerate(_LIMITS):
+            target = self.group.den + offset
+            before, after = self.original[i], self.scaled[i]
+            if undo:
+                current = s._uint(target)
+                if i == 3 and current in self.scaled[1:3] and self.changed & 0b110:
+                    # The engine may have switched from calm to threatened.
+                    # This also handles a group whose calm limit started at 0.
+                    before, after = current // self.multiplier, current
+                elif not self.changed & (1 << i):
+                    continue
+                if current != after:
+                    continue
+                before, after = after, before
+            else:
+                _check(s.player() == player)
+            if before == after:
+                continue
+            _check(self.group.same(f) and s._uint(target) == before)
+            count = ct.c_size_t()
+            _check(s._put(s.handle, target, after.to_bytes(4, "little"), 4, ct.byref(count))
+                   and count.value == 4)
+            self.changed |= 1 << i
+            _check(s._uint(target) == after)
+        if not undo:
+            self.verify(s)
+
+
+class DenScale:
+    """Only an explicit start enables ordinary reinforcements in the current world."""
+    def __init__(self):
+        self._lock = threading.RLock()
+        self._reset()
+
+    def _reset(self):
+        self._owner = self._folder = self._player = None
+        self._records = {}
+        self._scan_at = 0.
+        self._scale = 1
+        self._randomize = False
+
+    @property
+    def active(self):
+        return self._owner is not None
+
+    def start(self, steam, multiplier, randomize):
+        with self._lock:
+            if type(multiplier) is not int or multiplier not in (1, 2, 3) or type(randomize) is not bool:
+                return "Impostazioni dei nemici non valide."
+            if self.active and (multiplier, randomize) == (self._scale, self._randomize):
+                return self.tick(steam)
+            if self.active and self.stop() == _INCOMPLETE:
+                return _INCOMPLETE
+            if multiplier == 1:
+                return _OFF
+            if (not steam.get("pid") or not steam.get("folder") or steam.get("status") != "running"
+                    or steam.get("build") != "9218157"):
+                return "Carica una partita Steam in singolo."
+            try:
+                with live._session(steam["folder"]) as s:
+                    _check(s.pid == steam["pid"])
+                    owner, player = _process(s), s.player()
+                self._owner, self._folder, self._player = owner, steam["folder"], player
+                self._scale, self._randomize = multiplier, randomize
+                return self.tick(steam)
+            except live._ERRORS:
+                return "Impossibile verificare una partita in singolo."
+
+    def _scan(self, s):
+        _check(_process(s) == self._owner and s.player() == self._player)
+        # A full discovery pass walks all loaded objects. Recheck the small
+        # set of already scaled groups every poll, but space out discovery.
+        discover = monotonic() >= self._scan_at
+        if not discover and not self._records:
+            return []
+        f = _Fields(s)
+        for record in self._records.values():
+            _check(record.group == _group(f, record.group.den, self._player, self._randomize))
+            record.verify(s)
+        pending = []
+        if discover:
+            for den in objects.instances(s, _DEN):
+                if den in self._records:
+                    continue
+                try:
+                    group = _group(f, den, self._player, self._randomize)
+                    pending.append(_Record(group, _baseline(f, group), self._scale))
+                except PatchError:
+                    continue  # Ignore the entire group if even one option is ambiguous.
+            self._scan_at = monotonic() + _RESCAN
+        _check(s.player() == self._player)
+        return pending
+
+    def tick(self, steam):
+        with self._lock:
+            if not self.active:
+                return _OFF
+            try:
+                _check(steam.get("pid") == self._owner[0] and steam.get("folder") == self._folder
+                       and steam.get("build") == "9218157" and steam.get("status") == "running")
+                with live._session(self._folder) as s:
+                    pending = self._scan(s)
+                if pending:
+                    with live._session(self._folder, change=True) as s:
+                        _check(_process(s) == self._owner and s.player() == self._player)
+                        f = _Fields(s)
+                        for record in pending:
+                            den = record.group.den
+                            _check(den not in self._records)
+                            _check(record.group == _group(f, den, self._player, self._randomize)
+                                   and _baseline(f, record.group) == record.original)
+                            self._records[den] = record
+                            record.update(f, self._player)
+                        _check(s.player() == self._player)
+                if not self._records:
+                    return "In attesa di gruppi comuni compatibili. Nessuna modifica."
+                return f"Limiti locali ×{self._scale} · Gruppi compatibili {len(self._records)}"
+            except live._ERRORS as exc:
+                if self.stop() == _INCOMPLETE:
+                    return _INCOMPLETE
+                return str(exc) if isinstance(exc, PatchError) else _STALE
+
+    def stop(self):
+        with self._lock:
+            if not self.active:
+                return _OFF
+            try:
+                if not self._records or steam_bl2._process_id(strict=True) != self._owner[0]:
+                    return _OFF
+                with live._session(self._folder, change=True) as s:
+                    if _process(s) != self._owner:
+                        return _OFF
+                    f = _Fields(s)
+                    status = _OFF
+                    for record in reversed(self._records.values()):
+                        try:
+                            # Leave any reused object slot or unloaded level alone.
+                            if record.group.same(f):
+                                record.update(f)
+                        except live._ERRORS:
+                            status = _INCOMPLETE
+                    return status
+            except live._ERRORS:
+                return _INCOMPLETE
+            finally:
+                self._reset()

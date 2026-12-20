@@ -6,7 +6,7 @@ from pathlib import Path
 import re
 from zipfile import ZipFile, ZIP_DEFLATED
 
-VERSION = "0.3.2"
+VERSION = "0.4.0"
 
 
 @dataclass(frozen=True)
@@ -70,8 +70,8 @@ def load_pack(file):
     if file.stat().st_size > 512000:
         raise ValueError("File troppo grande")
     data = json.loads(file.read_text(encoding="utf-8-sig"))
-    builtins = {"unstuck": ("sblocco", "Sblocco"), "deathtrap": ("deathtrap", "Deathtrap"),
-                "loot": ("bottino", "Bottino"), "mobs": ("nemici", "Nemici")}
+    builtins = {"deathtrap": ("deathtrap", "Deathtrap"),
+                "farm": ("nemici-bottino", "Nemici e bottino")}
     if isinstance(data, dict) and isinstance(data.get("kind"), str) and data["kind"] in builtins:
         key, title = builtins[data["kind"]]
         if (file.parent.name != key or data.get("id") != key or data.get("name") != title
@@ -122,12 +122,12 @@ def discover(folder):
             packs.append(load_pack(manifest))
         except (OSError,ValueError,TypeError,KeyError,AttributeError,RecursionError):
             invalid += 1
-    packs.sort(key=lambda p: {"basta-uno":0, "deathtrap":1, "sblocco":2, "bottino":3, "nemici":4}.get(p.key, 5))
+    packs.sort(key=lambda p: {"nemici-bottino":0, "deathtrap":1, "basta-uno":2}.get(p.key, 3))
     return tuple(packs),invalid
 
 
 PACKS, INVALID = discover(Path(__file__).resolve().parent.parent/"mods")
-DEFAULT = PACKS[0] if PACKS else None
+DEFAULT = next((p for p in PACKS if p.key == "basta-uno"), PACKS[0] if PACKS else None)
 PROFILES = DEFAULT.profiles if DEFAULT else ()
 BY_ID = {p.key: p for p in PROFILES}
 ACTIVE = DEFAULT.available if DEFAULT else ()

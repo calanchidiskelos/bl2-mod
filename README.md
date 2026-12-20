@@ -1,60 +1,43 @@
-# BL2 Mod
+# BL2 Mod 0.4.0
 
-Pannello esterno per Borderlands 2 su Windows e Steam. La versione 0.3.2 include cinque mod, i comandi della sessione e l'installazione automatica di PythonSDK. Le modifiche in partita sono sperimentali.
+Pannello esterno per **Borderlands 2 su Steam, Windows, build 9218157**. Usa Python a 64 bit con Tk e la libreria standard. Non richiede PythonSDK e non scarica o installa componenti nel gioco.
 
-| Mod | Funzione | Uso |
-|---|---|---|
-| [Bottino](mods/bottino/README.md) | Livello fisso, equipaggiamento casuale dal blu in su e raccolta automatica delle risorse | In singolo, con PythonSDK |
-| [Nemici](mods/nemici/README.md) | Fino a ×3 nemici comuni, con rinforzi casuali facoltativi | In singolo, con PythonSDK |
-| [Basta Uno](mods/basta-uno/README.md) | Un interruttore per tutti i punti di raduno riconosciuti | Host in cooperativa, con PythonSDK |
-| [Deathtrap](mods/deathtrap/README.md) | Salute, danni base e velocità di volo della prossima evocazione o modifica persistente a gioco chiuso | In singolo, dal pannello |
-| [Sblocco](mods/sblocco/README.md) | Passaggio stretto o tentativo di volo temporaneo per liberarsi dagli ostacoli | In singolo, dal pannello |
+## Avvio
 
-## Avvio rapido
+1. Estrai tutta la cartella e apri **Avvia BL2 Mod.cmd**. Il programma cerca Python 3.12, 3.13 o 3.14 nelle cartelle standard. Per avviarlo con un altro percorso usa `python -I -B -X utf8 app` dalla cartella del programma.
+2. Avvia il gioco da Steam, carica la partita e apri **Libreria mod**. Se il gioco non viene rilevato, in **Impostazioni** scegli la cartella che contiene `Binaries`, poi premi **F5**.
+3. Controlla i valori, premi **Applica** e conferma. Nessuna opzione della nuova mod si attiva all’avvio. Il pannello legge la partita e controlla periodicamente le modifiche attive. Tienilo aperto durante la prova.
 
-1. Estrai la cartella completa e apri **Avvia BL2 Mod.cmd**. Il pannello richiede Python con Tkinter. Per installare PythonSDK nel gioco attiva **Impostazioni → Automazione dei file**.
-2. Apri **Libreria mod**, scegli una mod e leggi la sua guida. In Bottino e Nemici seleziona **Abilita mod**, scegli le opzioni e premi **Salva impostazioni**. In Basta Uno basta confermare l'interruttore **Tutte le zone**.
-3. Per le mod che richiedono PythonSDK controlla lo stato del componente nella scheda della mod. **Componente attivo** significa che il modulo risponde dal gioco. La preferenza salvata resta separata dallo stato del componente.
+## Teletrasporto
 
-Bottino, Nemici e Basta Uno partono disattivate alla prima installazione. Il pannello può salvare le impostazioni anche se il gioco è chiuso o se manca PythonSDK. Dopo il primo caricamento del modulo, puoi cambiare i valori e disattivare la mod a gioco aperto. Chiudere il pannello lascia valide le preferenze salvate.
+Apri **Strumenti → Teletrasporto** in singolo, con una missione selezionata. Fermati a piedi su terreno stabile e premi **Aggiorna**. Lo schema del pannello mostra la tua posizione e fino a sei rombi della missione attiva nella mappa caricata. Non occorre cliccare sulla mappa di gioco.
 
-Se l'avviatore non trova Python, esegui `python -I -B app` dalla cartella del progetto. Usa Tab e Invio per i controlli, Esc per tornare indietro e F5 per aggiornare.
+- Scegli un rombo numerato oppure la riga corrispondente. Se più punti hanno lo stesso nome, controlla il tipo e la distanza. Per esempio, «Trova Flynt» può mostrare sia un personaggio sia un punto fisso.
+- Controlla la distanza prevista tra il punto di arrivo e il rombo. Premi **Teletrasporto** e conferma. Il programma cerca un punto di navigazione già presente nella zona. Se il bersaglio si sposta troppo, la sessione cambia o manca un punto adatto, aggiorna e scegli di nuovo.
+- **Torna alla partenza** permette un solo ritorno al punto precedente all’ultimo salto finché restano disponibili personaggio, partita e mappa. Il ritorno si perde chiudendo il pannello.
 
-## Installazione automatica di PythonSDK
+Lo schema mostra le posizioni relative sul piano. I simboli molto vicini vengono distanziati. Terreno, dislivelli e ostacoli non sono disegnati. Il teletrasporto è sperimentale e non verifica le collisioni. Il gioco può correggere la posizione o lasciarti incastrato. Saltare una tappa può impedire il proseguimento della missione. Tornare indietro ripristina solo la posizione.
 
-L'automazione è disattivata nelle copie nuove. **Se era già attiva, dopo l'aggiornamento resta attiva e comprende anche il download di PythonSDK.** Il pannello controlla la cartella Steam all'avvio, ai cambi di stato del gioco e con F5.
+## Libreria mod
 
-Se manca il caricatore, BL2 Mod cerca `componenti/willow2-sdk.zip`. Se manca anche lo ZIP, lo scarica dalla [release ufficiale di Willow2 Mod Manager 3.8](https://github.com/bl-sdk/willow2-mod-manager/releases/tag/v3.8) e lo conserva in `componenti`. Verifica dimensione e impronta SHA-256 prima di installare PythonSDK **solo a gioco chiuso**. Se stai giocando, lascia aperto il pannello e chiudi BL2 quando preferisci. Prima di riavviare il gioco controlla l'esito nel **Registro**. Premi F5 per riprovare.
+| Mod | Uso |
+| --- | --- |
+| [Nemici e bottino](mods/nemici-bottino/README.md) | Singolo. Nemici comuni e quantità di equipaggiamento fino a ×3, varianti locali, filtro dal blu in su e raccolta di risorse al contatto. |
+| [Deathtrap](mods/deathtrap/README.md) | Salute, danni base e velocità di volo regolabili separatamente per il robot di Gaige. |
+| [Basta Uno](mods/basta-uno/README.md) | Un interruttore per i controlli di presenza riconosciuti, quando ospiti la cooperativa. |
 
-L'automazione crea anche i moduli mancanti di Offline, Basta Uno, Bottino e Nemici dai sorgenti inclusi. Puoi usare **Crea componente** nella scheda della singola mod. Disattivare l'automazione lascia i file sul disco.
+**Strumenti → [Sblocco](mods/sblocco/README.md)** propone due tentativi temporanei se rimani incastrato. **Strumenti → Sessione** permette di scegliere Offline nel gioco dalla pausa in singolo. Steam resta nelle sue impostazioni correnti. Se «Creazione sessione online» impedisce di aprire il menu, il comando esterno non è disponibile.
 
-## Aggiornare Bottino alla versione 0.3.2 di BL2 Mod
+## Salvataggi e ripristino
 
-Chiudi Borderlands 2, apri il pannello aggiornato e premi **F5** con l'automazione attiva. Il pannello aggiorna `bl2_mod_loot.sdkmod` solo se corrisponde all'originale delle versioni 0.3.0 o 0.3.1. Conserva le copie personalizzate e le preferenze. Controlla il **Registro** prima di riaprire il gioco. Per i dettagli leggi la [guida ai componenti](componenti/README.md).
+Prima di applicare **Nemici e bottino** o di partire verso un rombo il programma verifica una copia locale dell’ultimo file `.sav` scritto su disco e del relativo `.bak`, se presente. I file ZIP sono in `%LOCALAPPDATA%\BL2 Mod\Backup\Salvataggi`. Copie identiche vengono riutilizzate. Se la copia fallisce, l’operazione viene interrotta. Il ritorno alla partenza resta indipendente dal backup.
 
-La nuova versione di [Bottino](mods/bottino/README.md) include le armi fissate agli sportelli dei contenitori e aggiorna la raccolta automatica dell'eridio. Entrambe le modifiche attendono conferma in partita.
+Il salvataggio più recente potrebbe appartenere a un altro personaggio. Le copie escludono il deposito condiviso e i progressi ancora in memoria. Il programma non riscrive i salvataggi. Il gioco può salvare le conseguenze di ciò che fai. Conserva una copia separata prima delle prove e controlla l’inventario dopo un’uscita normale e un nuovo caricamento.
 
-## Sessione
+Disattiva **Nemici e bottino** e ripristina le regolazioni di Deathtrap prima della cooperativa. Controlla lo stato dopo ogni cambio di mappa. Quando spegni le mod o chiudi normalmente il pannello, **Nemici e bottino** e **Basta Uno** tentano il ripristino. Se il ripristino non viene confermato, riavvia BL2 prima di continuare. Per Deathtrap segui la sua guida, specialmente se hai scelto di modificare il file a gioco chiuso.
 
-- **Senza menu** invia una richiesta di passaggio a Offline al componente PythonSDK dopo conferma. Serve una sessione locale verificabile con il gioco ancora in grado di elaborare comandi. L'effetto sul blocco «Creazione sessione online» richiede una prova reale.
-- **Con menu** richiede la pausa accessibile in una partita in singolo. Premi Esc, eventualmente N, quindi torna al pannello. Conferma e torna a BL2 entro 20 secondi. Il pannello controlla la spunta nel menu 16:9 e usa i comandi di navigazione della finestra di BL2.
-- La cronologia mostra gli ultimi eventi leggibili nel registro locale di Steam. Una riconnessione di Steam può precedere quella della sessione di gioco.
+## Verifiche locali
 
-Nessuna procedura riavvia BL2 o cambia lo stato di Steam o della rete. La richiesta diretta resta valida per due secondi.
+Dalla cartella del programma puoi eseguire `python -I -B -X utf8 app --check` per la diagnosi in lettura e `python -I -B -X utf8 -m unittest discover -s tests` per i test automatici. I test usano dati simulati o copie temporanee per le scritture. L’effetto di un’opzione in una partita reale richiede una prova dopo la conferma.
 
-## Dati e verifiche
-
-Le preferenze della finestra e la cartella manuale sono in `preferenze.local.json`. L'automazione vale per la singola copia del pannello. Bottino, Nemici e Basta Uno condividono le rispettive preferenze tra le copie dello stesso utente in `%LOCALAPPDATA%\BL2 Mod`. Il programma legge il manifest Steam e può stimare la mappa dai metadati dei file aperti o dal registro di WillowGame. Il rilevamento della mappa non indica la posizione dei compagni o lo stato del boss. **Registro** permette di salvare una diagnosi senza percorsi personali, PID, identificativi degli account o contenuto dei log.
-
-I comandi esterni di Deathtrap e Sblocco richiedono la build Steam riconosciuta e una partita in singolo. Ripristina la modifica persistente di Deathtrap prima di giocare con altre persone. Le prove automatiche verificano le regole e i pacchetti su oggetti simulati. Serve ancora un collaudo di Bottino e Nemici in partita e di Basta Uno in cooperativa.
-
-## Sviluppo
-
-Il codice è in `app/`. Ogni mod ha un manifesto dati in `mods/`. Esegui i controlli dalla cartella principale con PowerShell.
-
-```powershell
-& '.\Avvia BL2 Mod.cmd' --check
-python -I -B -m unittest discover -s tests
-```
-
-Non inserire nella repository log reali, salvataggi, pacchetti di gioco o file dell'installazione di Steam. Il progetto è indipendente e non ufficiale.
+Le impostazioni di **Nemici e bottino** sono salvate in `%LOCALAPPDATA%\BL2 Mod\farm.local.json`. Le vecchie preferenze separate restano sul PC e non attivano la nuova mod. Il pannello non rimuove automaticamente componenti di precedenti installazioni del gioco.

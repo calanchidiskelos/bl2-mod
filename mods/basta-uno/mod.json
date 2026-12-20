@@ -1,7 +1,7 @@
 {
   "id": "basta-uno",
   "name": "Basta Uno",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "kind": "party_gate",
   "description": "Un solo giocatore per tutti i punti di raduno compatibili.",
   "profiles": [

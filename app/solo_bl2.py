@@ -32,6 +32,10 @@ _PTR = ct.c_void_p
 _ERRORS = (OSError, PatchError, ValueError, OverflowError, struct.error, AttributeError)
 
 
+class _FloatUnconfirmed(PatchError):
+    """The write completed. Recheck ownership before attempting restoration."""
+
+
 def _require(test, why="Dati di gioco non riconosciuti. Riprova dopo il caricamento."):
     if not test:
         raise PatchError(why)
@@ -232,7 +236,10 @@ class _Session:
         data = struct.pack("<f",new)
         _require(self._put(self.handle,address,data,4,ct.byref(n)) and n.value == 4,
                  "Windows non ha consentito la regolazione.")
-        _require(self._read(address,4)==data, "Valore non confermato dal gioco.")
+        try:
+            _require(self._read(address,4)==data)
+        except _ERRORS:
+            raise _FloatUnconfirmed("Valore non confermato dal gioco.") from None
 
     def set_robot(self,choice,digest):
         _require(type(choice) is Tuning)

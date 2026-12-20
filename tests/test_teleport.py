@@ -1,0 +1,269 @@
+"""Entirely synthetic mission, menu and navigation data. No process or save access."""
+from contextlib import contextmanager
+from dataclasses import replace
+from pathlib import Path
+import struct
+import sys
+import unittest
+from unittest.mock import Mock, patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
+import engine
+from deathtrap import PatchError
+import teleport as tp
+
+
+class Fixture:
+    pid, handle = 43, object()
+    pawn, world, gri = 0x10000, 0x12000, 0x14000
+    tracker, mission, objective = 0x16000, 0x18000, 0x20000
+    actor, node, cylinder = 0x22000, 0x24000, 0x26000
+    origin, target, floor = (10., 20., 30.), (950., 300., 200.), (1020., 310., 180.)
+
+    def __init__(self):
+        self.stamp, self.solo, self.writable = (43, 777), True, False
+        self.before_write = lambda: None
+        self.writes, self.opens = [], []
+        self.classes = {self.pawn:"WillowPlayerPawn", self.world:"WorldInfo",
+                        self.gri:"WillowGameReplicationInfo", self.tracker:"MissionTracker",
+                        self.mission:"MissionDefinition", self.objective:"MissionObjectiveDefinition",
+                        self.actor:"WillowAIPawn", self.node:"PathNode", self.cylinder:"CylinderComponent"}
+        self.ids = dict(enumerate(self.classes,1))
+        self.mem = {actor+0x20:i for i,actor in self.ids.items()}
+        for actor in (self.gri, self.pawn, self.node, self.actor):
+            self.mem[actor+0xE0] = self.world
+        self.mem.update({
+            self.world+0x36C:self.gri, self.world+0x3B0:self.node,
+            self.pawn+0x434:self.cylinder, self.pawn+0x158:self.cylinder,
+            self.cylinder+0x28:self.pawn, self.cylinder+0x210:(80.,42.),
+            self.pawn+0x60:self.origin, self.pawn+0x104:(0.,0.,0.),
+            self.pawn+0x9C:b"\x01", self.pawn+0x7AA:b"\x00", self.pawn+0xBF:b"\x50",
+            self.gri+0x354:self.tracker, self.tracker+0x1DC:self.mission,
+            self.mission+0xE0:(0x30000,1,1), 0x30000:(self.objective,),
+            self.objective+0x48:(0x32000,12,12), 0x32000:"Trova Flynt\0".encode("utf-16le"),
+            self.node+0x60:self.floor, self.actor+0x60:self.target,
+        })
+        for i in range(6):
+            self.marker(i, (0.,0.,0.), objective=0)
+        self.marker(0, self.target)
+
+    def marker(self, index, pos, actor=0, objective=None):
+        self.mem[self.gri+0x1EC+24*index] = (*pos,actor,self.objective if objective is None else objective,0)
+
+    def player(self):
+        if not self.solo:
+            raise PatchError("Partita cambiata")
+        return 12, self.pawn, self.world
+
+    def _uint(self, address):
+        return self.mem.get(address,0)
+
+    def _object(self, i):
+        return self.ids[i]
+
+    def _class(self, obj):
+        return self.classes[obj]
+
+    def _unpack(self, fmt, address):
+        return self.mem[address]
+
+    def _read(self, address, size):
+        value = self.mem[address]
+        data = struct.pack("<fff",*value) if isinstance(value,tuple) else value
+        assert len(data) == size
+        return data
+
+    def _put(self, handle, address, data, size, written):
+        assert self.writable and handle is self.handle and address == self.pawn+0x60
+        assert len(data) == size == 12
+        self.mem[address] = struct.unpack("<fff",data)
+        self.writes.append(self.mem[address])
+        written._obj.value = 12
+        return True
+
+    @contextmanager
+    def session(self, folder, change=False):
+        assert folder == "fixture" and not self.writable
+        self.opens.append(change)
+        if change:
+            self.before_write()
+        self.writable = change
+        try:
+            yield self
+        finally:
+            self.writable = False
+
+
+class TeleportTests(unittest.TestCase):
+    def setUp(self):
+        self.s = Fixture()
+        self.steam = {"pid":43, "folder":"fixture", "build":"9218157", "status":"running"}
+        self.nav = tp.Navigator()
+        self.enterContext(patch.object(tp.live, "_session", side_effect=self.s.session))
+        self.enterContext(patch.object(tp, "_process", side_effect=lambda s:s.stamp))
+        self.backup = self.enterContext(patch.object(engine.save_backup,"snapshot",return_value="Backup"))
+
+    def point(self):
+        return self.nav.inspect(self.steam).points[0]
+
+    def test_only_active_mission_objectives_and_valid_locations(self):
+        s = self.s
+        s.marker(1,(0.,0.,0.),s.actor)
+        s.marker(2,s.target,objective=0xFF00)
+        s.marker(3,s.target,actor=s.pawn)
+        s.marker(4,(float("nan"),1.,1.))
+        s.marker(5,(0.,0.,0.))
+        view = self.nav.inspect(self.steam)
+        self.assertEqual(view.origin,s.origin)
+        self.assertEqual([p.kind for p in view.points], ["Punto fisso","Personaggio"])
+        self.assertTrue(all(p.label=="Trova Flynt" and p.position==s.target for p in view.points))
+        self.assertNotEqual(view.points[0].key,view.points[1].key)
+        self.assertEqual(s.opens,[False])
+        self.assertFalse(s.writes or view.can_return)
+        self.backup.assert_not_called()
+
+    def test_no_map_without_loaded_mission(self):
+        s = self.s
+        for address, value in ((s.gri+0x354,0), (s.tracker+0x1DC,0), (s.mission+0xE0,(0,3,1)),
+                               (s.objective+0x20,1), (s.world+0x284,0x80000)):
+            with self.subTest(address=address), patch.dict(s.mem,{address:value}):
+                self.assertFalse(self.nav.inspect(self.steam).points)
+        self.assertFalse(s.writes)
+
+    def test_unreachable_or_transition_points_never_move(self):
+        s = self.s
+        for address, value in ((s.world+0x3B0,0), (s.node+0x60,(800.,300.,890.)),
+                               (s.node+0x60,(5000.,300.,190.)), (s.node+0x188,0x10)):
+            with self.subTest(value=value), patch.dict(s.mem,{address:value}):
+                p = self.point()
+                self.assertFalse(p.allowed)
+                with self.assertRaises(PatchError):
+                    self.nav.move(self.steam,p)
+        s.marker(0,s.target,s.actor)
+        for kind in ("WillowPlayerPawn","FastTravelStation","LevelTransition"):
+            s.classes[s.actor] = kind
+            self.assertFalse(self.point().allowed)
+        self.assertFalse(s.writes)
+
+    def test_roundtrip_uses_nearby_floor_and_return_once(self):
+        s = self.s
+        p = self.point()
+        self.nav.move(self.steam,p)
+        self.assertEqual(s.writes,[(1020.,310.,280.)])
+        self.assertNotEqual(s.writes[0],p.position)
+        self.assertTrue(self.nav.inspect(self.steam).can_return)
+        self.nav.move(self.steam,None)
+        self.assertEqual(s.writes[-1],s.origin)
+        self.assertFalse(self.nav.inspect(self.steam).can_return)
+        with self.assertRaises(PatchError):
+            self.nav.move(self.steam,None)
+        self.assertEqual(len(s.writes),2)
+
+    def test_return_invalidated_on_session_change_or_exit(self):
+        self.nav.move(self.steam,self.point())
+        self.s.stamp = (43,888)
+        self.assertFalse(self.nav.inspect(self.steam).can_return)
+        self.s.stamp = (43,777)
+        with self.assertRaises(PatchError):
+            self.nav.move(self.steam,None)
+        self.assertFalse(self.nav.inspect({}).can_return)
+        self.assertEqual(len(self.s.writes),1)
+
+    def test_refuse_stale_wrong_build_or_forged_target(self):
+        p = self.point()
+        for changed in (dict(pid=44), dict(build="old"), dict(folder=None)):
+            with self.assertRaises(PatchError):
+                self.nav.move(dict(self.steam,**changed),p)
+        for bad in (object(),replace(p,key="changed"),replace(p,landing=self.s.origin),
+                    replace(p,position=(9000.,300.,200.)),replace(p,allowed=False)):
+            with self.assertRaises(PatchError):
+                self.nav.move(self.steam,bad)
+        self.s.marker(0,(1400.,300.,200.))
+        with self.assertRaises(PatchError):
+            self.nav.move(self.steam,p)
+        self.assertFalse(self.s.writes)
+
+    def test_injury_movement_or_ambiguous_collision_prevents_move(self):
+        s = self.s
+        p = self.point()
+        for addr, value in ((s.pawn+0x9C,b"\x02"), (s.pawn+0x7AA,b"\x01"), (s.pawn+0xBF,b"\0"),
+                            (s.pawn+0x104,(8.,0.,0.)), (s.pawn+0x158,0), (s.cylinder+0x210,(1.,4.))):
+            with self.subTest(addr=addr), patch.dict(s.mem,{addr:value}), self.assertRaises(PatchError):
+                self.nav.move(self.steam,p)
+        self.assertNotIn(True,s.opens)
+        self.assertFalse(s.writes)
+
+    def test_revalidate_player_and_objective_at_the_last_moment(self):
+        for change in ("coop","session","marker","movement"):
+            with self.subTest(change=change):
+                s = self.s
+                p = self.point()
+                def mutate():
+                    if change == "coop":
+                        s.solo = False
+                    elif change == "session":
+                        s.stamp = (43,888)
+                    elif change == "marker":
+                        s.marker(0,(1200.,300.,200.))
+                    else:
+                        s.mem[s.pawn+0x104] = (50.,0.,0.)
+                s.before_write = mutate
+                with patch.dict(s.mem), patch.object(s,"stamp",s.stamp), patch.object(s,"solo",True):
+                    with self.assertRaises(PatchError):
+                        self.nav.move(self.steam,p)
+                self.assertFalse(s.writes)
+                self.assertFalse(self.nav.inspect(self.steam).can_return)
+
+    def test_save_failure_or_active_party_mod_do_not_move(self):
+        app = engine.Engine()
+        p = self.point()
+        self.backup.side_effect = OSError("Backup non disponibile")
+        with self.assertRaises(OSError):
+            app.jump(self.steam,p)
+        app._gate = Mock(active=True)
+        with self.assertRaises(PatchError):
+            app.jump(self.steam,p)
+        self.backup.assert_called_once()
+        self.assertFalse(self.s.writes)
+
+    def test_denied_write_does_not_create_return(self):
+        with patch.object(self.s,"_put",return_value=False), self.assertRaises(PatchError):
+            self.nav.move(self.steam,self.point())
+        self.assertFalse(self.s.writes)
+        self.assertFalse(self.nav.inspect(self.steam).can_return)
+
+    def test_written_but_unconfirmed_move_retains_recovery_point(self):
+        put = self.s._put
+        def displaced(*args):
+            put(*args)
+            self.s.mem[self.s.pawn+0x60] = (4500.,320.,200.)
+            return True
+        with patch.object(self.s,"_put",side_effect=displaced), self.assertRaises(tp._Unconfirmed):
+            self.nav.move(self.steam,self.point())
+        self.assertTrue(self.nav.inspect(self.steam).can_return)
+        self.nav.move(self.steam,None)
+        self.assertEqual(self.s.writes[-1],self.s.origin)
+
+    def test_panel_requires_explicit_confirmation(self):
+        panel = engine.EnginePanel()
+        panel.init_engine()
+        panel.page, panel.root, panel.steam = 8, object(), self.steam
+        panel.revision = 0
+        panel.closing = panel.busy = panel.escaping = panel.confirming = False
+        panel.draw, panel.after = Mock(),Mock()
+        panel.travel = self.nav.inspect(self.steam)
+        with patch.object(engine.messagebox,"askokcancel",return_value=False) as confirm, \
+                patch.object(engine,"Thread") as thread:
+            panel.request_travel(panel.travel.points[0])
+            self.assertEqual(confirm.call_args.kwargs["default"],"cancel")
+            panel.request_travel(None)
+            confirm.assert_called_once()
+            thread.assert_not_called()
+            self.backup.assert_not_called()
+            self.assertFalse(self.s.writes)
+            confirm.return_value = True
+            panel.request_travel(panel.travel.points[0])
+            thread.return_value.start.assert_called_once()
+            thread.call_args.kwargs["target"]()
+            self.backup.assert_called_once()
+            self.assertEqual(len(self.s.writes),1)

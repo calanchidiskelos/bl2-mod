@@ -1,0 +1,203 @@
+"""Relative objective diagram. Only the dedicated action requests travel."""
+from math import hypot, isfinite
+
+from art import TILE, LINE, TEXT, DIM, QUIET, GOLD, GREEN, icon
+
+
+_MAP = "#111921"
+_GRID = "#1c2a35"
+
+
+def _position(value):
+    return (isinstance(value, tuple) and len(value) == 3
+            and all(isinstance(v, (int, float)) and isfinite(v) for v in value))
+
+
+def _project(origin, points, width, height):
+    """Fit XY in a shared scale, separating near-coincident clickable markers."""
+    coords = [(v[0], -v[1]) for v in (origin, *(p.position for p in points))]
+    xs, ys = zip(*coords)
+    span_x, span_y = max(xs)-min(xs), max(ys)-min(ys)
+    scale = min((width-68)/max(1, span_x), (height-86)/max(1, span_y))
+    center_x, center_y = min(xs)+span_x/2, min(ys)+span_y/2
+    raw = [(width/2+(x-center_x)*scale, height/2-5+(y-center_y)*scale) for x, y in coords]
+    px, py = raw[0]
+    placed = {}
+    # Keep coincident targets in stable positions even if the list reorders.
+    for i in sorted(range(len(points)), key=lambda n: points[n].key):
+        x, y = raw[i+1]
+
+        def clear(a, b):
+            return ((abs(a-px) >= 43 or b <= py-40 or b >= py+56)
+                    and all(abs(cx-a) >= 42 or abs(cy-b) >= 42 for cx, cy in placed.values()))
+
+        if not clear(x, y):
+            cells = ((a,b) for a in range(24, int(width)-23, 8)
+                           for b in range(24, int(height)-23, 8) if clear(a,b))
+            x, y = min(cells, key=lambda cell: hypot(cell[0]-x, cell[1]-y))
+        placed[i] = (x,y)
+    return raw[0], tuple(placed[i] for i in range(len(points)))
+
+
+def _dashes(canvas, start, end, color, width):
+    x, y = start
+    dx, dy = end[0]-x, end[1]-y
+    length = max(1, hypot(dx, dy))
+    for i in range(14, int(length)-18, 11):
+        j = min(i+5, length-17)
+        canvas.line(((x+dx*i/length, y+dy*i/length), (x+dx*j/length, y+dy*j/length)),
+                    color, width)
+
+
+def _diamond(canvas, x, y, number, selected, allowed, radius):
+    def rhombus(r):
+        return ((x, y-r), (x+r, y), (x, y+r), (x-r, y))
+
+    color = GOLD if allowed else QUIET
+    if selected:
+        canvas.poly(rhombus(radius+4), "#705a32" if allowed else "#475264")
+    canvas.poly(rhombus(radius), color)
+    if not selected:
+        canvas.poly(rhombus(radius-2), "#302a20" if allowed else TILE)
+    canvas.txt(x, y, str(number), 14 if radius > 14 else 12, "#151920" if selected else color,
+               "b", "center")
+
+
+def _units(distance):
+    return f"{distance:,}".replace(",", " ") + " unità"
+
+
+class TeleportPanel:
+    def init_teleport(self):
+        self.travel = None
+        self.travel_key = None
+
+    def _travel_idle(self):
+        return (self.page == 8 and not self.busy and not self.escaping
+                and not self.confirming and not self.action_pending and not getattr(self,"closing",False))
+
+    def _travel_points(self):
+        if not self.travel or not _position(self.travel.origin):
+            return ()
+        points = self.travel.points[:6]
+        if len({p.key for p in points}) != len(points) or any(
+                not p.key or not _position(p.position) for p in points):
+            return ()
+        return points
+
+    def _travel_select(self, key):
+        if not self._travel_idle() or not any(p.key == key for p in self._travel_points()):
+            return
+        self.travel_key = key
+        self.notice = ""
+        self.draw()
+
+    def _travel_submit(self, snapshot, key):
+        if (not self._travel_idle() or snapshot is not self.travel
+                or not snapshot or not _position(snapshot.origin)):
+            return
+        if key is None:
+            if snapshot.can_return:
+                self.request_travel(None)
+            return
+        point = next((p for p in self._travel_points() if p.key == key), None)
+        if point and point.allowed and key == self.travel_key:
+            self.request_travel(point)
+
+    def _travel_map(self, x, y, width, height, points, idle):
+        self.box(x, y, width, height, TILE, 12, LINE)
+        self.txt(x+15, y+22, "Posizioni relative", 16, TEXT, "b")
+        self.txt(x+width-15, y+22, "Schema XY · fuori scala", 12, DIM, "", "e")
+        x, y, width, height = x+10, y+44, width-20, height-54
+        self.box(x, y, width, height, _MAP, 8)
+        for u in range(22, int(width)-10, 32):
+            self.line(((x+u,y+1),(x+u,y+height-1)), _GRID)
+        for v in range(20, int(height)-10, 32):
+            self.line(((x+1,y+v),(x+width-1,y+v)), _GRID)
+        for u, v, sx, sy in ((x+9,y+9,1,1), (x+width-9,y+9,-1,1),
+                             (x+9,y+height-9,1,-1), (x+width-9,y+height-9,-1,-1)):
+            self.line(((u+sx*10,v),(u,v),(u,v+sy*10)), "#536676", 1.5)
+        if not self.travel or not _position(self.travel.origin):
+            icon(self, "crosshair", x+width/2-15, y+height/2-34, QUIET, 1.35)
+            self.txt(x+width/2,y+height/2+20, "Posizione non disponibile", 14, DIM, "b", "center")
+            return
+        player, markers = _project(self.travel.origin, points, width, height)
+        px, py = x+player[0], y+player[1]
+        for point, (u,v) in zip(points, markers):
+            active = point.key == self.travel_key
+            _dashes(self, (px, py), (x+u,y+v), GOLD if active and point.allowed else "#50606e",
+                    2 if active else 1)
+        self.oval(px-14,py-14,28,28,"#15332f",GREEN,2)
+        icon(self, "player", px-9, py-9, GREEN, .82)
+        self.box(px-17,py+17,34,18,"#15332f",6)
+        self.txt(px,py+26,"TU",12,GREEN,"b","center")
+        for n, (point, (u,v)) in enumerate(zip(points, markers), 1):
+            _diamond(self,x+u,y+v,n,point.key == self.travel_key,point.allowed,16)
+            if idle:
+                self.hot(x+u-20,y+v-20,40,40,lambda key=point.key:self._travel_select(key))
+
+    def _travel_list(self, x, y, width, height, points, idle):
+        self.box(x,y,width,height,TILE,12,LINE)
+        self.txt(x+15,y+22,"Destinazioni",16,TEXT,"b")
+        self.txt(x+width-16,y+22,str(len(points)),14,GOLD,"b","e")
+        if not points:
+            self.txt(x+18,y+height/2-10,"Nessun obiettivo rilevato",15,TEXT,"b",limit=width-36)
+            self.txt(x+18,y+height/2+10,"Seleziona una missione in singolo e premi Aggiorna.",
+                     14,DIM,anchor="nw",wrap=width-36)
+            return
+        step = min(72,(height-48)/len(points))
+        for n, point in enumerate(points,1):
+            selected = point.key == self.travel_key
+            top = y+40+(n-1)*step
+            mid = top+step/2
+            if selected:
+                self.box(x+8,top+1,width-16,step-2,"#3a3122" if point.allowed else "#28303b",
+                         8,"#705a32" if point.allowed else "#50596a")
+            elif n > 1:
+                self.line(((x+16,top),(x+width-16,top)),LINE)
+            _diamond(self,x+31,mid,n,selected,point.allowed,13)
+            color = GOLD if selected and point.allowed else TEXT if point.allowed else DIM
+            self.txt(x+55,mid-8,point.label,14,color,"b",limit=width-75)
+            kind = point.kind if point.allowed else "Non disponibile"
+            self.txt(x+55,mid+9,f"{kind}  ·  {_units(point.distance)}",12,DIM,limit=width-75)
+            if idle:
+                self.hot(x+8,top+1,width-16,step-2,lambda key=point.key:self._travel_select(key))
+        if height-40-step*len(points) >= 83:
+            bottom = y+height
+            self.line(((x+16,bottom-76),(x+width-16,bottom-76)),LINE)
+            icon(self,"info",x+17,bottom-52,QUIET,.8)
+            self.txt(x+45,bottom-39,"Le linee collegano le posizioni. Il terreno e gli ostacoli non sono visibili.",
+                     13,DIM,wrap=width-61)
+
+    def teleport_view(self):
+        left, end = 232, self.w-28
+        width, height = end-left, self.h-364
+        data, points = self.travel, self._travel_points()
+        idle = self._travel_idle()
+        if not any(p.key == self.travel_key for p in points):
+            self.travel_key = points[0].key if len(points) == 1 else None
+        selected = next((p for p in points if p.key == self.travel_key), None)
+        self.title("Teletrasporto",data.status if data else "Lettura degli obiettivi in corso…","Sperimentale")
+        if self.w < 950 or self.h < 630:
+            self.txt(left,280,"Ingrandisci il pannello per vedere le destinazioni.",15,DIM,limit=width)
+            return
+        if data and data.can_return:
+            back = (lambda: self._travel_submit(data,None)) if idle and _position(data.origin) else None
+            self.button(end-322,184,176,"Torna alla partenza",back,"soft","reset")
+        self.button(end-136,184,136,"Aggiorna",self.refresh_now if idle else None,"soft","refresh")
+        side = round(width*.41)
+        self._travel_map(left,256,width-side-12,height,points,idle)
+        self._travel_list(end-side,256,side,height,points,idle)
+        if selected and not selected.allowed:
+            hint = selected.reason or "Destinazione non disponibile."
+        elif selected:
+            hint = selected.reason or f"{selected.label}  ·  {_units(selected.distance)}"
+        else:
+            hint = "Scegli un rombo o una destinazione." if points else "In attesa di un obiettivo in singolo."
+        self.txt(left,self.h-78,hint,15,GOLD if selected else TEXT,"b",limit=width-216)
+        self.txt(left,self.h-42,"Potresti incastrarti o saltare una fase della missione. Usa il teletrasporto solo in singolo.",
+                 13,DIM,wrap=width-216)
+        submit = None
+        if idle and selected and selected.allowed:
+            submit = lambda: self._travel_submit(data,selected.key)
+        self.button(end-192,self.h-78,192,"Teletrasporto",submit,"primary","flight",h=44)

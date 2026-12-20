@@ -1,0 +1,308 @@
+"""Synthetic single-player den data with no process, SDK or game input."""
+from contextlib import contextmanager
+from pathlib import Path
+import sys
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
+import den_scale as ds
+from deathtrap import PatchError
+
+
+class Fixture:
+    pid, handle = 55, object()
+
+    def __init__(self):
+        self.memory, self.kinds, self.names, self.table, self.arrays = {}, {}, {}, {}, {}
+        self.meta, self.schema, self.writes = {}, {}, []
+        self.change = self.foreign = False
+        self.identity = (self.pid, 12, 42, 0, 5)
+        self.reject = None
+        self.player_obj = self.make("WillowPlayerPawn")
+        self.world = self.make("WorldInfo")
+        self.actor = self.make("WillowAIPawn")
+        self.team = self.make("PawnAllegiance")
+        self.memory[self.actor + 0x4FC] = self.team
+        self.memory[self.player_obj + 0x4FC] = self.make("PawnAllegiance")
+        self.den = d = self.make(ds._DEN, "SouthernShelf_P.TheWorld:PersistentLevel.PopulationOpportunityDen_6")
+        self.pop = self.make("WillowPopulationDefinition", "GD_Population_Rakk.Population.PopDef_Rakk")
+        self.point = self.make("WillowPopulationPoint")
+        self.memory[d+0xE0] = self.memory[self.point+0xE0] = self.world
+        self.memory[d+0x194], self.memory[d+0x214], self.memory[d+0x254] = 1, self.pop, self.team
+        self.original = (8, 1, 3, 1)
+        self.memory.update({d+k: v for k, v in zip((0x250,0x1F4,0x1F8,0x270), self.original)})
+        self.arrays[d+0x198] = [self.point]
+        self.bal = self.variant("Rakk", "Rakk")
+        self.layout()
+        self.memory[self.den + 0x34] = self.schema[ds._DEN]
+
+    def make(self, kind, path=""):
+        i = len(self.table)
+        obj = 0x20000 + i * 0x2000
+        self.memory[obj + 0x20] = i
+        self.table[i], self.kinds[obj], self.names[obj] = obj, kind, path
+        return obj
+
+    def variant(self, family, name):
+        obj = self.make("AIPawnBalanceDefinition", f"GD_Population_{family}.Balance.PawnBalance_{name}")
+        factory = self.make("PopulationFactoryBalancedAIPawn")
+        self.memory[factory + 0xAC] = obj
+        self.memory[obj + 0x50] = self.actor
+        self.arrays.setdefault(self.pop + 0x40, []).append(factory)
+        return obj
+
+    def layout(self):
+        def schema(name, **props):
+            owner = self.make("Class", "WillowGame."+name)
+            self.schema[name] = owner
+            self.meta[owner] = {}
+            for key, details in props.items():
+                kind, offset, extra = details if isinstance(details, tuple) else ("Object", details, 0)
+                field = self.make(kind+"Property")
+                self.meta[owner][key] = field
+                self.memory[field + 0x60] = offset
+                self.memory[field + 0x80] = extra
+            return owner
+
+        def array(offset, stride=4, record=0):
+            inner = self.make("StructProperty" if record else "ObjectProperty")
+            self.memory[inner+0x44], self.memory[inner+0x80] = stride, record
+            return "Array", offset, inner
+
+        data = schema("PopulationOptionDenSpawnData", MaxActiveActors=("Int",12,0),
+                      NumTotalActors=("Int",16,0), NumActiveActors=("Int",20,0),
+                      NumTotalExternalActors=("Int",28,0), NumActiveExternalActors=("Int",32,0))
+        row = schema("PopulationActor", SpawnFactory=0)
+        play = schema("AIPawnPlaythroughData", OnSpawnCustomizations=array(0x1C), TransformedNames=array(0x10))
+        self.kinds[data] = self.kinds[row] = self.kinds[play] = "ScriptStruct"
+        schema(ds._DEN, MaxTotalActors=("Int",0x250,0), MaxActiveActorsIsNormal=("Int",0x1F4,0),
+               MaxActiveActorsThreatened=("Int",0x1F8,0), SpawnData=("Struct",0x264,data),
+               ParentEncounter=0x20C, PopulationDef=0x214, OverrideAllegiance=0x248, Allegiance=0x254,
+               bIsCriticalActor=("Bool",0x21C,1), bNeutral=("Bool",0x21C,32),
+               bKeepLeader=("Bool",0x21C,256), SpawnedDenMembers=array(0x258))
+        schema("PopulationOpportunity", IsEnabled=("Bool",0x194,1), bNoRespawning=("Bool",0x194,2),
+               SpawnPoints=array(0x198), SequenceActionLink=0x1B0, Aspect=0x1C0, Aspects=array(0x1C4))
+        schema("PopulationPoint", bDisableAfterUse=("Bool",0x1A4,4), OnSpawnCustomizations=array(0x1B8))
+        schema("WillowPopulationPoint", AssociatedChallenge=0x238)
+        schema("PopulationDefinition", ActorArchetypeList=array(0x40,40,row))
+        schema("PopulationFactory", bIsCriticalActor=("Bool",0x50,1), OnActorSpawn=array(0x40))
+        schema("PopulationFactoryWillowAIPawn", FlagsToSet=array(0x7C))
+        schema("PopulationFactoryBalancedAIPawn", PawnBalanceDefinition=0xAC, bUseInstigatorLevel=("Bool",0xB0,1))
+        schema("AIPawnBalanceDefinition", Champion=("Bool",0x54,1),
+               bUnlockOnDeathAchievementForAllPlayers=("Bool",0x54,2), CanSpawnIf=0x40,
+               BalanceModifier=0xB0, PlayThroughs=array(0x44,80,play), Grades=array(0xA0), AIPawnArchetype=0x50)
+        schema("Pawn", Allegiance=0x4FC)
+        schema("PawnAllegiance", DefaultOpinion=("Byte",0x3C,0), bForceAllOtherOpinions=("Bool",0x58,1),
+               MyOpinions=array(0x40), OtherOpinions=array(0x4C))
+        schema("WillowAIPawn", MissionDirectives=0x11A4)
+        schema("WillowPawn", MissionObjectiveToUpdateOnDeath=0xE04)
+
+    def _uint(self, address):
+        return self.memory.get(address, 0)
+
+    def _class(self, ptr):
+        return self.kinds[ptr]
+
+    def _path(self, ptr):
+        return self.names[ptr]
+
+    def _name(self, ptr):
+        return self.names[ptr].rsplit(".", 1)[-1]
+
+    def _object(self, idx):
+        return self.table[idx]
+
+    def _read(self, addr, length):
+        assert length == 1
+        return bytes([self._uint(addr)])
+
+    def _unpack(self, fmt, addr):
+        if fmt == "III":
+            seq = self.arrays.get(addr, ())
+            for i, value in enumerate(seq):
+                stride = 40 if addr == self.pop + 0x40 else 4
+                self.memory[0x900000 + addr + i*stride] = value
+            return (0x900000 + addr, len(seq), len(seq))
+        return tuple(self._uint(addr+4*i) for i in range(int(fmt[:-1])))
+
+    def _put(self, handle, addr, payload, length, count):
+        assert self.change and handle is self.handle and len(payload) == length == 4
+        assert addr - self.den in (0x1F4, 0x1F8, 0x250, 0x270)
+        if addr == self.reject:
+            return False
+        count._obj.value = 4
+        self.memory[addr] = int.from_bytes(payload, "little")
+        self.writes.append(addr)
+        return True
+
+    @contextmanager
+    def session(self, folder, change=False):
+        assert folder == "fixture" and not self.change
+        self.change = change
+        try:
+            yield self
+        finally:
+            self.change = False
+
+    def player(self):
+        if self.foreign:
+            raise PatchError("Partita in cooperativa.")
+        return (12, self.player_obj, self.world)
+
+
+class DenTests(unittest.TestCase):
+    def setUp(self):
+        self.s = s = Fixture()
+        self.steam = {"folder":"fixture", "pid":s.pid, "build":"9218157", "status":"running"}
+        self.enterContext(patch.object(ds.live, "_session", side_effect=s.session))
+        self.enterContext(patch.object(ds, "_process", side_effect=lambda s: s.identity))
+        self.enterContext(patch.object(ds.steam_bl2, "_process_id", return_value=s.pid))
+        self.scan = self.enterContext(patch.object(ds.objects, "instances", return_value=[s.den]))
+        self.enterContext(patch.object(ds.objects, "classes", return_value=s.schema))
+        self.enterContext(patch.object(ds.objects, "properties", side_effect=lambda s,k: s.meta[k].items()))
+        self.enterContext(patch.object(ds.objects, "path", side_effect=lambda s,k: s._path(k)))
+        self.mod = ds.DenScale()
+
+    def test_explicit_x3_then_x2_then_restore(self):
+        self.mod.tick(self.steam)
+        self.assertFalse(self.s.writes)
+        self.assertIn("×3", self.mod.start(self.steam,3,False))
+        self.assertEqual(ds._limits(self.s,self.s.den), (24,3,9,3))
+        self.mod.tick(self.steam)
+        self.assertEqual(len(self.s.writes),4)
+        self.assertIn("×2", self.mod.start(self.steam,2,True))
+        self.assertEqual(ds._limits(self.s,self.s.den), (16,2,6,2))
+        self.mod.start(self.steam,1,False)
+        self.assertFalse(self.mod.active)
+        self.assertEqual(ds._limits(self.s,self.s.den), self.s.original)
+
+    def test_foreign_change_preserved_and_threat_switch_restored(self):
+        self.mod.start(self.steam,3,True)
+        self.s.memory[self.s.den+0x270] = 9
+        self.s.memory[self.s.den+0x250] = 77
+        self.mod.stop()
+        self.assertEqual(ds._limits(self.s,self.s.den), (77,1,3,3))
+
+    def test_idle_den_with_zero_calm_limit_restores_threatened_quota(self):
+        self.s.memory[self.s.den+0x1F4] = self.s.memory[self.s.den+0x270] = 0
+        self.mod.start(self.steam,3,True)
+        self.s.memory[self.s.den+0x270] = 9
+        self.mod.stop()
+        self.assertEqual(ds._limits(self.s,self.s.den), (8,0,3,3))
+
+    def test_throttle_discovery_but_validate_existing_groups_every_tick(self):
+        with patch.object(ds, "monotonic", return_value=100.) as clock:
+            self.mod.start(self.steam,2,True)
+            for now in range(101,115):
+                clock.return_value = now
+                self.mod.tick(self.steam)
+            self.scan.assert_called_once()
+            clock.return_value = 121.
+            self.mod.tick(self.steam)
+            self.assertEqual(self.scan.call_count, 2)
+            self.s.memory[self.s.den+0x20C] = self.s.actor
+            self.mod.tick(self.steam)
+            self.assertFalse(self.mod.active)
+            self.assertEqual(self.scan.call_count, 2)
+            self.assertEqual(ds._limits(self.s,self.s.den), self.s.original)
+
+    def test_reject_wrong_build_coop_and_invalid_settings(self):
+        for value in (0, True, 4, 1.5):
+            self.mod.start(self.steam, value, False)
+        self.mod.start(dict(self.steam,build="unknown"), 2, False)
+        self.s.foreign = True
+        self.mod.start(self.steam, 2, False)
+        self.assertFalse(self.mod.active or self.s.writes)
+
+    def test_stop_on_join_and_rollback_on_write_error(self):
+        self.s.reject = self.s.den + 0x1F8
+        self.mod.start(self.steam, 2, False)
+        self.assertFalse(self.mod.active)
+        self.assertEqual(ds._limits(self.s,self.s.den), self.s.original)
+        self.s.reject = None
+        self.mod.start(self.steam, 2, False)
+        self.s.foreign = True
+        self.mod.tick(self.steam)
+        self.assertFalse(self.mod.active)
+        self.assertEqual(ds._limits(self.s,self.s.den), self.s.original)
+
+    def test_never_restore_to_reused_slot(self):
+        self.mod.start(self.steam, 2, False)
+        self.s.table[self.s.memory[self.s.den+0x20]] = self.s.actor
+        self.mod.stop()
+        self.assertEqual(len(self.s.writes),4)
+
+    def test_process_stamp_change_never_writes(self):
+        self.mod.start(self.steam, 2, False)
+        self.s.identity += (0,)
+        self.mod.tick(self.steam)
+        self.assertFalse(self.mod.active)
+        self.assertEqual(len(self.s.writes),4)
+
+    def test_wrong_reflected_offset(self):
+        field = self.s.meta[self.s.schema[ds._DEN]]["MaxTotalActors"]
+        self.s.memory[field + 0x60] = 0x244
+        self.assertIn("non riconosciuta", self.mod.start(self.steam, 2, False))
+        self.assertFalse(self.s.writes)
+
+    def test_only_stock_rakk_second_playthrough_size_adjustment(self):
+        s = self.s
+        action = s.make("Behavior_ChangeScale")
+        s.memory[action + 0x28] = s.bal
+        s.arrays[s.bal+0x44] = [0, 0]
+        row = 0x900000 + s.bal + 0x44
+        s.arrays[row + 80 + 0x1C] = [action]
+        self.assertIn("×2", self.mod.start(self.steam,2,True))
+        self.mod.stop()
+        s.writes.clear()
+        for data, replacements in ((s.kinds,{action:"Behavior_SpawnItems"}),
+                                   (s.memory,{action+0x28:s.actor}),
+                                   (s.arrays,{row+0x1C:[action]}),
+                                   (s.arrays,{row+80+0x1C:[action,action]})):
+            with patch.dict(data,replacements):
+                self.mod.start(self.steam,2,True)
+                self.mod.stop()
+                self.assertFalse(s.writes)
+
+    def test_reject_mission_aspects_modifications_and_mission_members(self):
+        s = self.s
+        for header in (s.den+0x1C4, s.point+0x1B8):
+            with patch.dict(s.arrays, {header:[s.actor]}):
+                self.mod.start(self.steam,3,True)
+                self.mod.stop()
+                self.assertFalse(s.writes)
+        s.arrays[s.den+0x258] = [s.actor]
+        s.memory[s.actor+0x680] = s.bal
+        s.memory[s.actor+0xE0] = s.world
+        s.memory[s.actor+0x11A4] = s.actor
+        self.mod.start(self.steam,3,True)
+        self.assertFalse(s.writes)
+
+    def test_no_scripted_mixed_special_friendly_or_exhausted_dens(self):
+        s, d = self.s, self.s.den
+        for address, value in ((d+0x194,3),(d+0x1B0,1),(d+0x20C,1),(d+0x21C,32),(d+0x21C,1),
+                               (d+0x248,1),(d+0x250,1),(d+0x250,129),(d+0x274,8),(d+0x280,1),
+                               (s.point+0x238,1),(s.bal+0x54,1),(s.bal+0x40,1),(s.team+0x3C,2)):
+            with self.subTest(address=address), patch.dict(s.memory, {address:value}):
+                self.mod.start(self.steam,3,True)
+                self.mod.stop()
+                self.assertFalse(s.writes)
+        s.variant("Rakk","RakkBadass")
+        self.mod.start(self.steam,3,True)
+        self.assertFalse(s.writes)
+
+    def test_variety_allows_only_native_choices_of_same_family(self):
+        s = self.s
+        s.names[s.den] = "Ice_Combat.TheWorld:PersistentLevel.PopulationOpportunityDen_1"
+        s.names[s.pop] = "GD_Population_Marauder.Population.PopDef_Marauder"
+        s.names[s.bal] = "GD_Population_Marauder.Balance.PawnBalance_MarauderGrunt"
+        s.variant("Marauder","MarauderRegular")
+        self.mod.start(self.steam,3,False)
+        self.assertFalse(s.writes)
+        self.assertIn("×3", self.mod.start(self.steam,3,True))
+        self.mod.stop()
+        s.writes.clear()
+        s.variant("Rakk","Rakk")
+        self.mod.start(self.steam,3,True)
+        self.assertFalse(s.writes)

@@ -1,44 +1,13 @@
-"""One global host preference for all supported co-op checks."""
-from dataclasses import asdict
-
+"""One host-side switch for BL2's verified party gates."""
 from art import TILE, LINE, TEXT, DIM, GOLD, GREEN, icon
-from deathtrap import PatchError
-from loot_ui import ComponentPanel
-import gate_install
-from gate_rules import Settings
 
 
-class GatePanel(ComponentPanel):
+class GatePanel:
     def init_gate(self):
-        self.gate_status = None
-        self.gate_error = ""
-        try:
-            self.gate_saved = gate_install.read_settings()
-        except (OSError, ValueError, PatchError):
-            self.gate_saved = Settings()
-            self.gate_error = "Impostazioni non leggibili."
-
-    @staticmethod
-    def read_gate(steam):
-        try:
-            return gate_install.inspect(steam)
-        except (OSError, ValueError, PatchError):
-            return None
+        self.gate_note = ""
 
     def gate_report(self):
-        return {"salvato": asdict(self.gate_saved),
-                "componente_attivo": bool(self.gate_status and self.gate_status.ready)}
-
-    def toggle_gate(self):
-        if self.page != 0 or self.pack.kind != "party_gate" or self.escaping or self.confirming:
-            return
-        choice = Settings(enabled=not self.gate_saved.enabled)
-        detail = ("In tutte le zone compatibili basterà un giocatore al punto di attivazione."
-                  if choice.enabled else "Ripristina i controlli di presenza del gioco in tutte le zone.")
-        if self.confirm_settings(choice, detail, self.gate_status, self.gate_error, gate_install.save_settings):
-            self.gate_saved = choice
-            self.gate_error = ""
-        self.draw()
+        return {"attiva": self.engine.gate_active, "stato": self.gate_note}
 
     def gate_view(self):
         x, end = 232, self.w-28
@@ -46,60 +15,40 @@ class GatePanel(ComponentPanel):
         self.txt(x, 201, "Basta Uno", 25, TEXT, "h")
         self.tag(x+142, 201, "Host in cooperativa", "grey")
         self.button(end-112, 183, 112, "Guida", lambda: self.nav(1), "soft", "info")
-        self.component_status(self.gate_status,
-                              lambda: self.prepare_component(self.gate_status, gate_install.prepare))
-        enabled = self.gate_saved.enabled
-        extra = min(42, max(0, (self.h-650)//4))
-        top = 314
-        height = 154 + 2*extra
-        self.box(x, top, width, height, TILE, 12, LINE)
-        mid = top + 49 + extra//2
-        self.box(x+18, mid-24, 48, 48, "#393022", 10)
-        icon(self, "party", x+29, mid-13, GOLD, 1.16)
-        self.txt(x+84, mid-11, "Tutte le zone", 20, TEXT, "h")
-        self.txt(x+84, mid+15, "Un solo comando per tutti i controlli di presenza compatibili.",
-                 14, DIM, limit=width-232)
-        self.txt(end-87, mid, "ON" if enabled else "OFF", 15, GOLD if enabled else DIM, "b", "e")
-        self.switch(end-70, mid, enabled, self.toggle_gate)
-        self.line(((x+18,mid+43),(end-18,mid+43)), LINE)
-        if self.gate_error:
-            note = self.gate_error
-        elif enabled:
-            note = ("Preferenza attiva. In cooperativa il controllo spetta a chi ospita la partita."
-                    if self.gate_status and self.gate_status.ready else
-                    "Preferenza attiva. Serve il componente caricato da PythonSDK per applicarla in partita.")
-        else:
-            note = "Mod disattivata. Il gioco mantiene le sue regole di presenza."
-        self.txt(x+18, mid+73+extra//2, note, 14, GREEN if enabled and self.gate_status and self.gate_status.ready else DIM,
-                 "b", wrap=width-36)
-        y = top + height + 27 + extra//2
-        self.txt(x, y, "Come funziona", 16, TEXT, "b")
-        self.txt(x, y+20, "Se ospiti la partita, un giocatore può raggiungere il punto di attivazione "
-                 "mentre i compagni sono altrove. Gli altri requisiti, come gli obiettivi di missione, restano validi.",
-                 14, DIM, anchor="nw", wrap=width-8)
-        self.txt(x, y+82, "La scelta viene salvata dopo la conferma.", 13, DIM)
+        enabled = self.engine.gate_active
+        connected = bool(self.steam.get("pid"))
+        self.box(x, 242, width, 166, TILE, 12, LINE)
+        self.box(x+18, 265, 48, 48, "#393022", 10)
+        icon(self, "party", x+29, 276, GOLD, 1.16)
+        self.txt(x+84, 278, "Tutte le zone", 20, TEXT, "h")
+        self.txt(x+84, 304, "Un solo comando per i controlli di presenza riconosciuti.",
+                 14, DIM, limit=width-227)
+        self.txt(end-87, 289, "ON" if enabled else "OFF", 15, GOLD if enabled else DIM, "b", "e")
+        ready = not (self.busy or self.action_pending or self.confirming or self.escaping)
+        self.switch(end-70, 289, enabled, self.request_gate if ready and (connected or enabled) else None)
+        self.line(((x+18,333),(end-18,333)),LINE)
+        note = ("Verifica in corso…" if self.action_pending else
+                self.gate_note or "Ospita la partita e attendi l’arrivo di almeno un compagno.")
+        self.txt(x+18,370,note,14,GREEN if enabled else DIM,"b",wrap=width-36)
+        self.txt(x,448,"Come funziona",17,TEXT,"b")
+        self.txt(x,473,"Se ospiti la partita, un giocatore può raggiungere il punto di attivazione mentre "
+                 "i compagni sono altrove. Il gioco può richiedere altre azioni o una fase precisa della missione.",
+                 14,DIM,anchor="nw",wrap=width-8)
+        self.txt(x,555,"La mod parte spenta. Ricontrolla lo stato dopo un cambio di mappa.",14,GOLD,limit=width)
 
     def gate_guide(self):
         x, end = 232, self.w-28
-        width = end-x
-        self.txt(x, 201, "Guida a Basta Uno", 24, TEXT, "h")
-        self.button(end-170, 183, 170, "Torna ai controlli", lambda: self.nav(0), "soft", "back")
-        extra = min(42, max(0, (self.h-650)//4))
-        top = 235
-        for symbol, title, text in (
-                ("party", "Ospita la partita",
-                 "Abilita Basta Uno sul PC di chi ospita la cooperativa. L’interruttore vale per tutte le zone. "
-                 "Se entri nella partita di un altro giocatore, la preferenza locale non controlla il suo mondo."),
-                ("gate", "Raggiungi il punto di attivazione",
-                 "Per i controlli compatibili basta che un giocatore sia presente. Il gioco può ancora richiedere "
-                 "un’interazione, un pagamento, un personaggio o una fase precisa della missione."),
-                ("controls", "Componente di gioco",
-                 "Puoi salvare l’impostazione anche senza PythonSDK. Per applicarla, il gioco deve caricare il "
-                 "componente. Al primo avvio dopo la creazione verifica lo stato nei controlli di Basta Uno.")):
-            height = 112+extra
-            self.box(x, top, width, height, TILE, 11, LINE)
-            self.box(x+15, top+height/2-19, 38, 38, "#393022", 9)
-            icon(self, symbol, x+23, top+height/2-11, GOLD)
-            self.txt(x+68, top+25+extra/2, title, 16, TEXT, "b")
-            self.txt(x+68, top+43+extra/2, text, 14, DIM, anchor="nw", wrap=width-85)
-            top += height+12
+        self.txt(x,201,"Guida a Basta Uno",24,TEXT,"h")
+        self.button(end-170,183,170,"Torna ai controlli",lambda:self.nav(0),"soft","back")
+        rows = (("party","Partita ospitata","L’interruttore richiede una partita locale da host con almeno "
+                 "un altro giocatore attivo. Prima disattiva Nemici e bottino."),
+                ("gate","Controlli riconosciuti","Il motore cerca 45 controlli in 24 pacchetti di mappa. "
+                 "Le sequenze di missione, i pagamenti e le interazioni restano necessari."),
+                ("controls","Ripristino","La mod tenta il ripristino quando la spegni, esci dal pannello o cambia "
+                 "la sessione. In caso di ripristino incompleto ricarica la mappa."))
+        for i,(symbol,title,body) in enumerate(rows):
+            top=241+i*124
+            self.box(x,top,end-x,113,TILE,11,LINE)
+            icon(self,symbol,x+18,top+42,GOLD)
+            self.txt(x+64,top+26,title,16,TEXT,"b")
+            self.txt(x+64,top+47,body,14,DIM,anchor="nw",wrap=end-x-86)

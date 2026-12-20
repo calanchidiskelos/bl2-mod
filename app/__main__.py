@@ -11,17 +11,13 @@ from pathlib import Path
 from tkinter import filedialog, messagebox
 
 import map_bl2
-import file_sync
 import steam_bl2
 import deathtrap
 import solo_bl2
-import offline_component
-import gate_install
+from engine import EnginePanel
+from teleport_ui import TeleportPanel
 from gate_ui import GatePanel
-import loot_install
-from loot_ui import LootPanel
-import mob_install
-from mob_ui import MobPanel
+from farm_ui import FarmPanel
 from robot_ui import RobotPanel
 from session_ui import SessionPanel
 from art import BG, NAV, TILE, LINE, TEXT, DIM, QUIET, GOLD, GREEN, icon, mark, panorama
@@ -35,7 +31,8 @@ CONFIG = Path(__file__).resolve().parent.parent / "preferenze.local.json"
 STATUS = {"missing":"Gioco non rilevato", "downloading":"Download Steam",
           "updating":"Aggiornamento Steam", "running":"Gioco in esecuzione",
           "installed":"Gioco installato"}
-TITLES = ("Controlli", "Guida alla mod", "Registro", "Impostazioni", "Libreria mod", "Sessione")
+TITLES = ("Controlli", "Guida alla mod", "Registro", "Impostazioni", "Libreria mod",
+          "Sessione", "Sblocco", "Guida a Sblocco", "Teletrasporto")
 SRC = {"live":"Sessione corrente","manual":"Registro importato","history":"Ultima traccia",
        "none":"Mappa","package":"Mappa in uso","transition":"Cambio mappa",
        "estimate":"Ultima zona stimata"}
@@ -49,17 +46,12 @@ def num(n):
     return f"{n:.1f}".replace(".",",")
 
 
-class Dashboard(SessionPanel, GatePanel, LootPanel, MobPanel, RobotPanel, Surface):
+class Dashboard(EnginePanel, TeleportPanel, SessionPanel, GatePanel, FarmPanel, RobotPanel, Surface):
     def __init__(self,root,scale=1,autostart=True):
         super().__init__(root,scale)
         self.page=4 if len(PACKS)>1 else 0
         self.entries=[]
         self.pack=PACKS[0]
-        self.init_robot()
-        self.init_session()
-        self.init_loot()
-        self.init_mobs()
-        self.init_gate()
         self.offset=0
         self.count=0
         self.visible=1
@@ -75,11 +67,14 @@ class Dashboard(SessionPanel, GatePanel, LootPanel, MobPanel, RobotPanel, Surfac
         self.inbox=queue.Queue()
         self.cycle=None
         self.revision=0
+        self.init_robot()
+        self.init_session()
+        self.init_engine()
+        self.init_teleport()
+        self.init_farm()
+        self.init_gate()
         self.read_config()
-        self.auto_files=file_sync.enabled()
-        self.sync_note=""
-        self.sync_key=None
-        self.add("Sessione locale avviata.")
+        self.add("Motore esterno avviato.")
         if autostart:
             self.after(30,self.poll)
 
@@ -116,41 +111,37 @@ class Dashboard(SessionPanel, GatePanel, LootPanel, MobPanel, RobotPanel, Surfac
         self.draw()
 
     def refresh_now(self):
-        if self.escaping or self.confirming:return
-        self.sync_key=None
-        if not self.busy:
-            self.poll()
+        if self.escaping or self.confirming or self.action_pending:return
+        if self.busy:self.revision+=1
+        self.poll()
         self.tell("Aggiornamento in corso…")
 
     def poll(self):
-        if self.busy or self.confirming or self.escaping:return
+        if self.busy or self.closing:return
         if self.cycle:
             self.after_cancel(self.cycle)
             self.cycle=None
+        if self.confirming or self.escaping or self.action_pending:
+            self.cycle=self.after(350,self.poll)
+            return
         self.busy=True
         folder,log,revision=self.folder,self.manual_log,self.revision
-        want_robot=self.pack.kind=="deathtrap" and self.page in (0,1,2)
-        kind=self.pack.kind
-        want_network=self.page==5
-        network_mode=self.offline_mode
-        previous_key=self.sync_key
-        auto=self.auto_files
-        need_session=want_robot or (self.pack.kind=="unstuck" and not want_network)
+        kind,page=self.pack.kind,self.page
+        want_robot=kind=="deathtrap" and page in (0,1,2)
+        need_session=want_robot or page in (6,7)
         def read():
+            report=None
             try:
                 s=steam_bl2.probe(folder)
-                key=(s.get("folder"),s.get("status"),s.get("build"))
-                note=file_sync.sync(s, self.inbox.put) if auto and previous_key!=key else ""
+                report=self.engine.poll(s, observe=(kind=="farm" and page==0), travel=(page==8))
                 a=map_bl2.detect(s.get("pid"),log,s.get("folder"))
                 state=deathtrap.inspect_game(s) if self.robot_available else None
                 live=solo_bl2.inspect(s,state,want_robot) if need_session else (None,"",False)
-                network=self.read_network(s,network_mode) if want_network else None
-                reader={"party_gate":self.read_gate,"loot":self.read_loot,"mobs":self.read_mobs}.get(kind)
-                component=reader(s) if reader else None
-                self.inbox.put((revision,s,a,state,live,network,key,note,component))
+                network=self.read_network(s) if page==5 else None
+                self.inbox.put((revision,s,a,state,live,network,report))
             except Exception:
-                self.inbox.put((revision,None,None,None,(None,"Collegamento non disponibile.",False),None,None,"",None))
-        threading.Thread(target=read,daemon=not auto).start()
+                self.inbox.put((revision,None,None,None,(None,"Collegamento non disponibile.",False),None,report))
+        threading.Thread(target=read,daemon=False).start()
         self.after(80,self.receive)
 
     def receive(self):
@@ -159,33 +150,20 @@ class Dashboard(SessionPanel, GatePanel, LootPanel, MobPanel, RobotPanel, Surfac
         except queue.Empty:
             self.after(80,self.receive)
             return
-        if isinstance(message,str):
-            self.sync_note=message
-            self.add(message)
-            self.draw()
-            self.after(80,self.receive)
-            return
-        rev,s,a,state,live,network,key,note,component=message
+        rev,s,a,state,live,network,report=message
         self.busy=False
-        if self.auto_files and note:
-            details=note.split("  /  ")
-            for entry in reversed(details):
-                self.add("Automazione · "+entry)
-            self.sync_note=details[0]
-            self.sync_key=key
+        # A previous page's poll can still have restored active game changes.
+        if report is not None:
+            self.engine_report(report)
         if rev!=self.revision:
-            if not self.confirming:self.poll()
+            self.poll()
             return
-        self.sync_key=key
         self.update_robot(state)
         self.update_live(live[0])
-        self.gate_status=component if self.pack.kind=="party_gate" else None
-        self.loot_status=component if self.pack.kind=="loot" else None
-        self.mob_status=component if self.pack.kind=="mobs" else None
         self.escape_info,self.can_escape=live[1:]
         if self.page==5:
-            self.steam_event,self.offline_info,self.can_offline,self.offline_component=network or (
-                None,"Sessione non disponibile. Riprova con F5.",False,None)
+            self.steam_event,self.offline_info,self.can_offline=network or (
+                None,"Sessione non disponibile. Riprova con F5.",False)
         if s is None:
             if not self.entries or self.entries[0][1]!="Lettura locale non riuscita.":
                 self.add("Lettura locale non riuscita.")
@@ -198,7 +176,7 @@ class Dashboard(SessionPanel, GatePanel, LootPanel, MobPanel, RobotPanel, Surfac
             self.steam,self.area=s,a
             self.last_check=now()
         self.draw()
-        self.cycle=self.after(7000,self.poll)
+        self.cycle=self.after(1500 if self.engine.active else 5000,self.poll)
 
     def reload_sources(self):
         self.revision+=1
@@ -206,32 +184,30 @@ class Dashboard(SessionPanel, GatePanel, LootPanel, MobPanel, RobotPanel, Surfac
         self.last_check=""
         self.update_robot(None)
         self.update_live(None)
-        self.gate_status=None
-        self.loot_status=None
-        self.mob_status=None
         self.can_escape=False
         self.escape_info="Verifica in corso…"
         self.poll()
         self.draw()
 
     def nav(self,page):
-        if self.offline_pending or (page==5 and self.escaping):return
-        refresh_session=page==5 or self.page==5
+        if self.confirming or self.action_pending or self.escaping:return
+        refresh=page in (0,5,6,7,8) or self.page in (5,6,7,8)
         self.page=page
         self.offset=0
         self.keyboard=None
         self.notice=""
-        if refresh_session:
+        if refresh:
             self.revision+=1
             self.can_offline=False
-            self.offline_component=None
+            self.can_escape=False
             self.offline_info="Verifica in corso…"
+            self.escape_info="Verifica in corso…"
             self.poll()
         self.draw()
 
     def back(self):
-        if self.page:
-            self.nav(0)
+        if self.page!=4:
+            self.nav({1:0,7:6}.get(self.page,4))
 
     def scroll(self,d):
         if self.page not in (2,4):return
@@ -245,31 +221,6 @@ class Dashboard(SessionPanel, GatePanel, LootPanel, MobPanel, RobotPanel, Surfac
         self.pin=not self.pin
         self.root.attributes("-topmost",self.pin)
         self.save_config()
-        self.draw()
-
-    def switch_files(self):
-        if self.busy or self.confirming or self.escaping:return
-        enable=not self.auto_files
-        if enable and not messagebox.askokcancel(
-            "Automazione dei file e PythonSDK",
-            "Creare i file mancanti di Offline, Basta Uno, Bottino e Nemici nella cartella Steam di BL2? "
-            "Il controllo parte all’avvio, al cambio di stato del gioco e con F5.\n\n"
-            "Se manca PythonSDK, a gioco chiuso il pannello usa lo ZIP locale oppure scarica "
-            "Willow2 Mod Manager 3.8 da GitHub (12,8 MB). Verifica l’impronta SHA-256 e installa "
-            "i file mancanti. A gioco chiuso aggiorna anche il componente originale di Bottino. "
-            "Conserva i file personalizzati e le impostazioni delle mod.",
-            parent=self.root,default="cancel"):
-            return
-        try:
-            file_sync.set_enabled(enable)
-        except deathtrap.PatchError as exc:
-            self.tell(str(exc))
-            return
-        self.auto_files=enable
-        self.sync_key=None
-        self.sync_note=""
-        self.add("Automazione dei file attivata." if enable else "Automazione dei file disattivata.")
-        self.poll()
         self.draw()
 
     def pick_folder(self):
@@ -316,10 +267,9 @@ class Dashboard(SessionPanel, GatePanel, LootPanel, MobPanel, RobotPanel, Surfac
             if self.pack.kind == "deathtrap":
                 data["deathtrap"]=self.robot_report()
                 data["modalita"]=self.robot_mode
-            elif self.pack.kind == "loot":
-                data["bottino"]=self.loot_report()
-            elif self.pack.kind == "mobs":
-                data["nemici"]=self.mob_report()
+            elif self.pack.kind == "farm":
+                data["modalita"]="singolo"
+                data["nemici_e_bottino"]=self.farm_report()
             elif self.pack.kind == "party_gate":
                 data["modalita"]="host_cooperativa"
                 data["basta_uno"]=self.gate_report()
@@ -336,7 +286,7 @@ class Dashboard(SessionPanel, GatePanel, LootPanel, MobPanel, RobotPanel, Surfac
         self.sidebar()
         self.header()
         (self.control_view,self.guide_view,self.log_view,self.config_view,self.library_view,
-         self.session_view)[self.page]()
+         self.session_view,self.escape_view,lambda:self.escape_view(guide=True),self.teleport_view)[self.page]()
         if self.notice:
             w=min(self.w-LEFT-38,self.size(self.notice,14,"b")+44)
             middle=(LEFT+self.w)/2
@@ -349,18 +299,22 @@ class Dashboard(SessionPanel, GatePanel, LootPanel, MobPanel, RobotPanel, Surfac
         self.line(((LEFT,0),(LEFT,self.h)),LINE)
         mark(self,20,25)
         self.txt(66,42,"BL2 Mod",23,TEXT,"h")
-        self.txt(24,103,"PANNELLO",11,QUIET,"b")
-        for row,(i,k) in enumerate(((4,"library"),(0,"controls"),(1,"info"),(2,"logs"),
-                                    (3,"settings"),(5,"ring"))):
-            y=127+row*48
-            active=i==self.page
+        step=max(32,min(48,(self.h-370)//8))
+        height=step-4
+        self.txt(24,87,"MOD",11,QUIET,"b")
+        self.txt(24,112+3*step,"STRUMENTI",11,QUIET,"b")
+        for row,(i,k) in enumerate(((4,"library"),(0,"controls"),(1,"info"),(8,"crosshair"),
+                                    (6,"flight"),(5,"ring"),(2,"logs"),(3,"settings"))):
+            y=103+row*step+(27 if row>=3 else 0)
+            mid=y+height/2
+            active=i==self.page or (self.page==7 and i==6)
             if active:
-                self.box(12,y,LEFT-24,43,"#362f24",9)
-                self.box(12,y+10,3,23,GOLD,1)
-            icon(self,k,27,y+12,GOLD if active else DIM,.85)
-            self.txt(60,y+21,TITLES[i],15,GOLD if active else DIM,"b")
-            if not self.offline_pending and not (self.escaping and i==5):
-                self.hot(12,y,LEFT-24,43,lambda i=i:self.nav(i))
+                self.box(12,y,LEFT-24,height,"#362f24",9)
+                self.box(12,mid-10,3,20,GOLD,1)
+            icon(self,k,27,mid-9,GOLD if active else DIM,.85)
+            self.txt(60,mid,TITLES[i],15,GOLD if active else DIM,"b")
+            if not (self.escaping or self.action_pending or self.confirming):
+                self.hot(12,y,LEFT-24,height,lambda i=i:self.nav(i))
         y=self.h-231
         self.line(((22,y),(LEFT-22,y)),LINE)
         self.txt(24,y+31,"GIOCO",11,QUIET,"b")
@@ -369,10 +323,11 @@ class Dashboard(SessionPanel, GatePanel, LootPanel, MobPanel, RobotPanel, Surfac
         self.txt(42,y+58,"Gioco avviato" if pid else "Gioco non avviato",14,TEXT,"b")
         self.txt(24,y+94,SRC.get(self.area.get("source"),"Mappa"),12,QUIET)
         map_color={"package":GREEN,"live":GREEN,"estimate":GOLD}.get(self.area.get("source"),DIM)
-        self.txt(24,y+116,self.pack.area_name(self.area),14,map_color,"b",limit=162)
+        location=next((p for p in PACKS if p.kind=="party_gate"),self.pack).area_name(self.area)
+        self.txt(24,y+116,location,14,map_color,"b",limit=162)
         self.txt(24,y+151,"Build prevista" if self.steam.get("target_build") and not self.steam.get("build") else "Build Steam",12,QUIET)
         self.txt(24,y+172,self.steam.get("build") or self.steam.get("target_build") or "—",14,DIM,"m")
-        self.txt(24,self.h-23,"v"+VERSION+"   /   Locale",12,QUIET,"b")
+        self.txt(24,self.h-23,"v"+VERSION+"   /   Motore esterno",12,QUIET,"b")
 
     def header(self):
         panorama(self,LEFT,self.w-LEFT)
@@ -420,67 +375,56 @@ class Dashboard(SessionPanel, GatePanel, LootPanel, MobPanel, RobotPanel, Surfac
         return range(self.offset,min(n,self.offset+self.visible))
 
     def control_view(self):
-        if self.pack.kind=="mobs":
-            return self.mob_view()
-        if self.pack.kind=="loot":
-            return self.loot_view()
-        if self.pack.kind=="unstuck":
-            return self.escape_view()
+        if self.pack.kind=="farm":
+            return self.farm_view()
         if self.pack.kind=="deathtrap":
             return self.robot_view()
         return self.gate_view()
 
     def guide_view(self):
-        if self.pack.kind=="mobs":
-            return self.mob_guide()
-        if self.pack.kind=="loot":
-            return self.loot_guide()
-        if self.pack.kind=="unstuck":
-            return self.escape_view(guide=True)
+        if self.pack.kind=="farm":
+            return self.farm_guide()
         if self.pack.kind=="deathtrap":
             return self.robot_info()
         return self.gate_guide()
 
     def choose_pack(self,pack):
-        if self.escaping:return
+        if self.escaping or self.action_pending or self.confirming:return
         self.pack=pack
         self.add("Aperta la mod "+pack.name+".")
-        self.nav(0)
-        self.revision+=1
-        self.can_escape=False
-        self.escape_info="Verifica in corso…"
         self.update_live(None)
-        self.poll()
-        self.draw()
+        self.nav(0)
 
     def library_view(self):
         x,end=START,self.w-28
         self.title("Libreria mod","Apri una mod per regolarne le impostazioni e consultare la guida.")
         y=TOP+94
         footer=18 if not INVALID else 48
-        step=max(68,min(119,(self.h-y-footer)//max(1,min(5,len(PACKS)))))
+        step=max(94,min(165,(self.h-y-footer)//3))
+        labels={
+            "farm":("chest",GOLD,"#393022","In singolo"),
+            "party_gate":("party","#7cc9ff","#1c344b","Host in cooperativa"),
+            "deathtrap":("robot","#c3a1ff","#322848","In singolo con Gaige"),
+        }
         for i in self.pager(y,step,len(PACKS),footer):
             p=PACKS[i]
             row=y+step*(i-self.offset)
-            h=step-8
+            h=step-12
             mid=row+h/2
-            self.box(x,row,end-x,h,TILE,11,LINE)
-            self.box(x+18,mid-25,50,50,"#393022",11)
-            robot=p.kind=="deathtrap"
-            symbol={"deathtrap":"robot", "unstuck":"flight", "loot":"chest", "mobs":"crosshair"}.get(p.kind,"party")
-            icon(self,symbol,x+30,mid-13,GOLD,1.15)
-            compact=h<78
-            spacing=max(19,h*.26)
-            self.txt(x+85,mid-(spacing if h>=65 else 10),p.name,16 if compact else 18,TEXT,"b",limit=end-x-234)
-            self.txt(x+85,mid+(0 if h>=65 else 11),p.description,13 if compact else 14,DIM,limit=end-x-215)
-            text=(f"v{p.version}   /   3 parametri   /   In partita o a gioco chiuso" if robot else
-                  f"v{p.version}   /   Nemici e casse   /   PythonSDK" if p.kind=="loot" else
-                  f"v{p.version}   /   Da ×1 a ×3   /   PythonSDK" if p.kind=="mobs" else
-                  f"v{p.version}   /   2 modalità   /   In partita" if p.kind=="unstuck" else
-                  f"v{p.version}   /   Tutte le zone · Host in cooperativa · PythonSDK")
-            if h>=65:
-                self.txt(x+85,mid+spacing,text,12 if compact else 13,QUIET,limit=end-x-215)
-            self.button(end-110,mid-18,92,"Apri",lambda p=p:self.choose_pack(p),"primary")
+            symbol,accent,shade,mode=labels[p.kind]
+            active=(self.engine.farm_active if p.kind=="farm" else
+                    self.engine.gate_active if p.kind=="party_gate" else False)
+            self.box(x,row,end-x,h,TILE,12,"#326052" if active else LINE)
+            self.box(x+18,mid-29,58,58,shade,13)
+            icon(self,symbol,x+31,mid-16,accent,1.45)
+            spacing=min(31,h*.25)
+            self.txt(x+94,mid-spacing,p.name,20,TEXT,"h",limit=end-x-294)
+            if active:
+                self.tag(x+min(self.size(p.name,20,"h"),end-x-294)+110,mid-spacing,"Attiva","green")
+            self.txt(x+94,mid,p.description,14,DIM,limit=end-x-224)
+            self.txt(x+94,mid+spacing,mode,13,accent,"b")
+            self.txt(x+110+self.size(mode,13,"b"),mid+spacing,"v"+p.version,12,QUIET)
+            self.button(end-112,mid-19,94,"Apri",lambda p=p:self.choose_pack(p),"soft","arrow",h=38)
             self.zones[-1]=(x,row,end-x,h,self.zones[-1][-1])
         if INVALID:
             self.txt(x,self.h-32,f"Mod ignorate per formato non valido o non supportato   {INVALID}",13,GOLD)
@@ -512,7 +456,7 @@ class Dashboard(SessionPanel, GatePanel, LootPanel, MobPanel, RobotPanel, Surfac
     def config_view(self):
         x=START
         end=self.w-28
-        self.title("Impostazioni","Basta Uno, Bottino, Nemici e il passaggio a Offline senza menu richiedono PythonSDK nel gioco.")
+        self.title("Impostazioni","Scegli dove cercare il gioco e come visualizzare il pannello.")
         y=TOP+94
         self.box(x,y,end-x,126,TILE,11,LINE)
         self.txt(x+18,y+24,"Cartella di Borderlands 2",16,TEXT,"b")
@@ -526,13 +470,15 @@ class Dashboard(SessionPanel, GatePanel, LootPanel, MobPanel, RobotPanel, Surfac
         self.txt(x+18,y+48,"Mantieni il pannello visibile sopra le altre finestre.",13,DIM)
         self.switch(end-65,y+36,self.pin,self.switch_pin)
         y+=86
-        self.box(x,y,end-x,109,TILE,11,LINE)
-        self.txt(x+18,y+23,"Automazione dei file e PythonSDK",16,TEXT,"b")
-        self.switch(end-65,y+36,self.auto_files,self.switch_files)
-        self.txt(x+18,y+41,"Crea le mod mancanti. A gioco chiuso aggiorna Bottino e, se serve, scarica PythonSDK "
-                 "da GitHub, lo verifica e lo installa. Premi F5 per riprovare.",14,DIM,anchor="nw",wrap=end-x-120)
-        self.txt(x+18,y+90,self.sync_note or ("Controllo attivo" if self.auto_files else "Controllo automatico disattivato"),
-                 13,GOLD if self.auto_files else QUIET,limit=end-x-36)
+        self.box(x,y,end-x,124,TILE,11,LINE)
+        self.txt(x+18,y+24,"Motore esterno di BL2 Mod",16,TEXT,"b")
+        self.tag(end-18,y+24,"Mod in uso" if self.engine.active else "In attesa",
+                 "green" if self.engine.active else "grey",end=True)
+        self.txt(x+18,y+46,"Il pannello usa la libreria standard di Python e comunica direttamente con la versione "
+                 "Steam supportata. Le modifiche in partita richiedono la tua conferma.",
+                 14,DIM,anchor="nw",wrap=end-x-36)
+        self.txt(x+18,y+102,f"Python {sys.version.split()[0]}   ·   Tk {tk.TkVersion}   ·   Build Steam 9218157",
+                 13,QUIET,limit=end-x-36)
         if self.h>682:
             self.txt(x,y+136,"Usa Tab e Invio per muoverti, Esc per tornare indietro e F5 per aggiornare.",13,QUIET,limit=end-x)
 
@@ -562,25 +508,6 @@ def make_window():
 
 
 def main():
-    installers={"--prepara-bottino":loot_install, "--prepara-nemici":mob_install,
-                "--prepara-basta-uno":gate_install, "--prepara-offline":offline_component}
-    if len(sys.argv)==2 and sys.argv[1] in installers:
-        installer=installers[sys.argv[1]]
-        try:
-            print(installer.prepare(steam_bl2.probe()["folder"]))
-        except deathtrap.PatchError as exc:
-            raise SystemExit(str(exc))
-        except OSError:
-            raise SystemExit("Impossibile creare il componente. Verifica la cartella di Borderlands 2.")
-        return
-    if sys.argv[1:] == ["--abilita-automazione"]:
-        try:
-            file_sync.set_enabled(True)
-            print(file_sync.sync(steam_bl2.probe(), lambda msg: print(msg, flush=True))
-                  or "Automazione attiva. In attesa dell’installazione Steam.")
-        except deathtrap.PatchError as exc:
-            raise SystemExit(str(exc))
-        return
     if sys.argv[1:] == ["--check"]:
         # Local preflight, safe for the console launcher and automated testing.
         if not PACKS:
@@ -588,32 +515,28 @@ def main():
         system = steam_bl2.probe()
         area = map_bl2.detect(system.get("pid"),folder=system.get("folder"))
         dt=deathtrap.inspect_game(system)
-        gate=GatePanel.read_gate(system)
-        loot=LootPanel.read_loot(system)
-        mobs=MobPanel.read_mobs(system)
-        try:
-            direct=offline_component.inspect(system).title
-        except (OSError,deathtrap.PatchError):
-            direct="Componente non verificato."
         print(json.dumps({"programma":"BL2 Mod", "versione":VERSION,
                           "python":sys.version.split()[0], "tk":tk.TkVersion,
+                          "motore":"esterno indipendente", "controllo":"sola lettura",
                           "mod":[p.key for p in PACKS], "manifest_non_validi":INVALID,
                           "steam":system["status"], "fonte_mappa":area["source"],
-                          "mappa":area["map"], "in_zona":[p.key for p in PACKS[0].nearby(area)],
-                          "deathtrap":dt.detail,"offline_diretto":direct,
-                          "basta_uno":gate.title if gate else "Componente non verificato.",
-                          "bottino":loot.title if loot else "Componente non verificato.",
-                          "nemici":mobs.title if mobs else "Componente non verificato.",
-                          "automazione":file_sync.enabled()}))
-        raise SystemExit(1 if INVALID else 0)
+                          "mappa":area["map"], "deathtrap":dt.detail,
+                          "strumenti":["teletrasporto","sblocco","sessione"]}))
+        valid=not INVALID and len(PACKS)==3 and {p.kind for p in PACKS}=={"farm","party_gate","deathtrap"}
+        raise SystemExit(0 if valid else 1)
+    if sys.argv[1:]:
+        raise SystemExit("Comando non riconosciuto. Avvia il pannello senza argomenti o usa --check.")
     root,scale=make_window()
     if not PACKS:
         root.withdraw()
         messagebox.showerror("BL2 Mod","Nessuna mod valida. Verifica che la cartella mods si trovi accanto ad app.")
         root.destroy()
         return
-    Dashboard(root,scale)
-    root.mainloop()
+    dashboard=Dashboard(root,scale)
+    try:
+        root.mainloop()
+    finally:
+        dashboard.engine.stop()
 
 
 if __name__=="__main__":

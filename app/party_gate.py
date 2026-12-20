@@ -1,0 +1,294 @@
+"""Opt-in BL2 Steam 9218157 experiment for the local co-op host.
+
+Only the two documented Kismet presence flags are eligible. No link rewrites,
+activation commands or manifest-supplied paths. Recheck every target on rollback.
+"""
+import ctypes as ct
+from dataclasses import dataclass
+from threading import RLock
+from types import MappingProxyType
+
+from auto_collect import _process
+import bl2_objects as objects
+from deathtrap import PatchError
+import solo_bl2 as live
+import steam_bl2
+
+
+_HOST = "Ospita una partita in cooperativa con almeno un altro giocatore."
+_LAYOUT = "Controllo di presenza non riconosciuto. Riprova dopo il caricamento."
+_OFF = "Basta Uno disattivata."
+_INCOMPLETE = "Ripristino di Basta Uno non confermato. Ricarica la mappa."
+_ERRORS = live._ERRORS + (LookupError, TypeError, RuntimeError)
+_ALL = "SeqAct_AllPlayersInVolume"
+_IN = "SeqAct_IsInVolume"
+_FIELDS = MappingProxyType({
+    _ALL: ("GearboxFramework", "bCheckForAllPlayers", 0xB0, 2),
+    _IN: ("WillowGame", "bAllActorsInVolumes", 0xBC, 1),
+})
+
+
+def _verified_gates():
+    # Confirmed gathering branches from the BL2 map graphs. Each row pins the
+    # layer, subsequence, action, player variable, object variable and volume.
+    # None means the action checks players directly. No reset branches.
+    result = {}
+    for zone, sequence, index, player, variable, volume in (
+        ("BanditSlaughter_Combat", "", 0, 0, 18, 1),
+        ("Boss_Volcano_P", "", 0, 2, 7, 3),
+        ("CastleExterior_Mission", "Mission04.", 0, None, 19, 10),
+        ("CastleExterior_Mission", "Mission04.", 3, None, 24, 10),
+        ("CastleExterior_Mission", "Mission04.", 4, None, 25, 10),
+        ("CreatureSlaughter_Dynamic", "", 1, 1, 10, 0),
+        ("CreatureSlaughter_Dynamic", "", 2, 3, 63, 0),
+        ("Distillery_Boss", "", 1, 4, 151, 0),
+        ("DungeonRaid_Dynamic", "", 0, 2, 59, 18),
+        ("DungeonRaid_Dynamic", "", 1, 4, 151, 2),
+        ("Dungeon_Mission", "PlotMission04.EnterDungeonScripting.", 1, None, 13, 1),
+        ("Easter_Boss", "", 1, 4, 151, 1),
+        ("Hunger_Boss", "", 1, 4, 151, 2),
+        ("Iris_DL1_Dynamic", "", 0, 14, 92, 2),
+        ("Iris_DL1_Dynamic", "", 1, 1, 13, 2),
+        ("Iris_DL1_Dynamic", "", 12, 27, 5, 0),
+        ("Iris_DL1_Dynamic", "", 2, 8, 17, 2),
+        ("Iris_DL1_Dynamic", "", 6, 13, 21, 2),
+        ("Iris_DL1_Dynamic", "", 7, 21, 0, 0),
+        ("Iris_DL1_Dynamic", "", 8, 23, 1, 0),
+        ("Iris_DL1_Dynamic", "", 9, 24, 2, 0),
+        ("Iris_DL1_TAS_Dynamic", "", 3, 7, 18, 0),
+        ("Iris_DL2_Interior_Combat", "", 0, 0, 44, 0),
+        ("Iris_DL2_Interior_Combat", "", 4, 1, 147, 0),
+        ("Iris_DL2_Interior_Combat", "", 5, 5, 174, 0),
+        ("Iris_DL3_Combat", "", 3, 3, 115, 2),
+        ("Iris_DL3_Combat", "", 4, 9, 93, 2),
+        ("Iris_DL3_Combat", "", 8, 8, 197, 2),
+        ("Iris_Hub2_Dynamic", "", 2, 2, 22, 0),
+        ("Orchid_SaltFlats_Dynamic", "Lighthouse_Active.", 1, None, 46, 0),
+        ("PandoraPark_Dynamic", "Episode10.", 0, 4, 9, 1),
+        ("Pumpkin_Patch_Dynamic", "BloodField.", 1, 4, 151, 0),
+        ("RobotSlaughter_Dynamic", "", 0, 0, 2, 1),
+        ("RobotSlaughter_Dynamic", "", 1, 1, 10, 1),
+        ("Sanctuary_Dynamic", "Episode_8.", 1, None, 13, 0),
+        ("SandwormLair_Terrain", "", 1, None, 9, 1),
+        ("SandwormLair_Terrain", "", 2, None, 0, 0),
+        ("SandwormLair_Terrain", "", 1, 3, 13, 1),
+        ("SandwormLair_Terrain", "", 4, 3, 37, 0),
+        ("TempleSlaughter_Combat", "", 0, 0, 18, 0),
+        ("TempleSlaughter_Combat", "TempleTower.", 1, 0, 18, 5),
+        ("VOGChamber_Dynamic", "EtherealEntry.", 1, None, 13, 1),
+        ("Xmas_Boss", "", 1, 4, 151, 0),
+        ("Xmas_Mission", "", 0, None, 104, 0),
+        ("Xmas_Mission", "", 1, None, 0, 0),
+    ):
+        base = zone + ".TheWorld:PersistentLevel."
+        parent = base + "Main_Sequence." + sequence
+        kind = _ALL if player is None else _IN
+        region = "SimpleVolume" if zone == "SandwormLair_Terrain" else "TriggerVolume"
+        result[parent + kind + "_" + str(index)] = (
+            kind, None if player is None else parent + "SeqVar_Player_" + str(player),
+            parent + "SeqVar_Object_" + str(variable), base + region + "_" + str(volume))
+    return MappingProxyType(result)
+
+
+_GATES = _verified_gates()
+
+
+def _check(test, reason=_LAYOUT):
+    if not test:
+        raise PatchError(reason)
+
+
+def _obj(s, obj, kind):
+    _check(obj and obj % 4 == 0 and s._object(s._uint(obj + 0x20)) == obj and s._class(obj) == kind)
+    return obj
+
+
+def _array(s, field, low, high):
+    ptr, count, capacity = s._unpack("III", field)
+    _check(ptr and not ptr % 4 and low <= count <= high and count <= capacity <= 128)
+    return ptr, count
+
+
+def _host(s):
+    # The local controller must own one active player on a listen server.
+    local, _ = _array(s, s.engine + 0x48C, 1, 1)
+    player = _obj(s, s._uint(local), "LocalPlayer")
+    pc = _obj(s, s._uint(player + 0x40), "WillowPlayerController")
+    world = _obj(s, s._uint(pc + 0xE0), "WorldInfo")
+    _check(s._uint(pc + 0x66C) == player and not s._uint(pc + 0xB8) & 0x10
+           and s._read(world + 0x370, 1) == b"\x02" and not s._uint(world + 0x284) & 0x80000, _HOST)
+    gri = _obj(s, s._uint(world + 0x36C), "WillowGameReplicationInfo")
+    _check(s._uint(gri + 0xE0) == world and 2 <= s._uint(gri + 0x1C8) <= 4, _HOST)
+    start, count = _array(s, gri + 0x1C4, 2, 4)
+    players = s._unpack(f"{count}I", start)
+    host = s._uint(pc + 0x194)
+    _check(host in players and len(set(players)) == count and s._uint(host + 0xA4) == pc, _HOST)
+    for pri in players:
+        _obj(s, pri, "WillowPlayerReplicationInfo")
+        # Reject spectators, bots, inactive and departing players.
+        _check(s._uint(pri + 0xE0) == world and not s._uint(pri + 0xB8) & 0x10
+               and not s._uint(pri + 0x1C4) & 0x346, _HOST)
+    pawn = _obj(s, s._uint(pc + 0x190), "WillowPlayerPawn")
+    _check(s._uint(pawn + 0xE0) == world and not s._uint(pawn + 0xB8) & 0x10, _HOST)
+    return world, gri, pc, host
+
+
+def _field(s, kind, name, typ, offset):
+    matches = [p for key, p in objects.properties(s, kind) if key == name]
+    _check(len(matches) == 1 and s._class(matches[0]) == typ
+           and s._uint(matches[0] + 0x60) == offset)
+    return matches[0]
+
+
+def _link_layout(s):
+    # Resolve the array element via local reflection before reading any link.
+    cls = _obj(s, objects.classes(s)["SequenceOp"], "Class")
+    _check(s._path(cls) == "Engine.SequenceOp")
+    links = _field(s, cls, "VariableLinks", "ArrayProperty", 0x64)
+    inner = s._uint(links + 0x80)
+    _check(s._class(inner) == "StructProperty")
+    size = s._uint(inner + 0x44)
+    struct = s._uint(inner + 0x80)
+    _check(size == 60 and s._class(struct) == "ScriptStruct"
+           and s._name(struct) == "SeqVarLink")
+    _field(s, struct, "LinkedVariables", "ArrayProperty", 4)
+    return size
+
+
+@dataclass(frozen=True)
+class _Target:
+    path: str
+    obj: int
+    index: int
+    cls: int
+    world: int
+    links: tuple
+    region: int
+
+    def switch(self, s, restore, changes=None, host=None):
+        _check(_validate(s, self.path, self.obj, self.world) == self)
+        _, _, offset, mask = _FIELDS[_GATES[self.path][0]]
+        address = self.obj + offset
+        before = s._read(address, 1)[0]
+        if bool(before & mask) == restore:
+            return
+        if not restore:
+            _check(changes is not None and _host(s) == host and host[0] == self.world, _HOST)
+        _check(not s._uint(self.obj + 0x48) & 5 and s._object(self.index) == self.obj
+               and s._read(address, 1)[0] == before)
+        written = ct.c_size_t()
+        _check(s._put(s.handle, address, bytes((before ^ mask,)), 1, ct.byref(written))
+               and written.value == 1, "Basta Uno non ha potuto aggiornare il controllo.")
+        if not restore:
+            changes[self.path] = self
+        _check(s._read(address, 1)[0] == before ^ mask and s._object(self.index) == self.obj)
+
+
+def _validate(s, name, obj, world):
+    kind, player, variable, volume = _GATES[name]
+    package, prop, offset, mask = _FIELDS[kind]
+    _obj(s, obj, kind)
+    _check(objects.path(s, obj) == name)
+    cls = _obj(s, s._uint(obj + 0x34), "Class")
+    _check(s._path(cls) == package + "." + kind)
+    field = _field(s, cls, prop, "BoolProperty", offset)
+    _check(s._uint(field + 0x80) == mask)
+    parent = _obj(s, s._uint(obj + 0x28), "Sequence")
+    _check(s._uint(obj + 0x40) == parent)
+    stride = _link_layout(s)
+    expected = (player, variable) if player else (variable,)
+    links, count = _array(s, obj + 0x64, len(expected), len(expected))
+    resolved = {}
+    for row in range(count):
+        entry, _ = _array(s, links + row * stride + 4, 1, 1)
+        target = s._uint(entry)
+        path = objects.path(s, target)
+        _check(path in expected and path not in resolved and s._uint(target + 0x28) == parent)
+        resolved[path] = _obj(s, target, "SeqVar_Player" if path == player else "SeqVar_Object")
+    if player:
+        _check(s._uint(resolved[player] + 0x74) & 1)
+    region = _obj(s, s._uint(resolved[variable] + 0x58), volume.rsplit(".", 1)[1].split("_")[0])
+    _check(objects.path(s, region) == volume and s._uint(region + 0xE0) == world
+           and not s._uint(region + 0xB8) & 0x10)
+    return _Target(name, obj, s._uint(obj + 0x20), cls, world, tuple(resolved.values()), region)
+
+
+class PartyGate:
+    """Only start() authorizes changes. Never persist an ON state."""
+    def __init__(self):
+        self._lock = RLock()
+        self._owner = self._folder = self._host = None
+        self._changed = {}
+
+    @property
+    def active(self):
+        return self._owner is not None
+
+    def start(self, steam):
+        with self._lock:
+            return self._run(steam)
+
+    def tick(self, steam):
+        with self._lock:
+            return self._run(steam) if self.active else _OFF
+
+    def _run(self, steam):
+        try:
+            folder = steam.get("folder")
+            _check(folder and steam.get("pid") and steam.get("status") == "running"
+                   and steam.get("build") == "9218157", _HOST)
+            with live._session(folder) as s:
+                _check(s.pid == steam["pid"], _HOST)
+                owner, host = _process(s), _host(s)
+                if self.active:
+                    _check(owner == self._owner and self._folder == folder and self._host == host,
+                           "Partita cambiata. Riattiva Basta Uno nella nuova zona.")
+                candidates = {}
+                for kind in _FIELDS:
+                    for obj in objects.instances(s, kind):
+                        name = objects.path(s, obj)
+                        if name in _GATES:
+                            _check(name not in candidates)
+                            candidates[name] = _validate(s, name, obj, host[0])
+                _check(_host(s) == host and all(candidates.get(k) == v for k, v in self._changed.items()))
+                pending = []
+                for name, target in candidates.items():
+                    _, _, offset, mask = _FIELDS[_GATES[name][0]]
+                    if s._read(target.obj + offset, 1)[0] & mask:
+                        _check(name not in self._changed)
+                        pending.append(target)
+            self._owner, self._folder, self._host = owner, folder, host
+            if pending:
+                with live._session(folder, change=True) as s:
+                    _check(_process(s) == owner)
+                    for target in pending:
+                        _check(_host(s) == host)
+                        target.switch(s, False, self._changed, host)
+                    _check(_host(s) == host)
+            return (f"Basta Uno attiva · controlli compatibili in zona {len(candidates)}"
+                    if candidates else "Basta Uno in attesa di un punto di raduno compatibile.")
+        except _ERRORS as exc:
+            if self.stop() == _INCOMPLETE:
+                return _INCOMPLETE
+            return str(exc) if isinstance(exc, PatchError) else _LAYOUT
+
+    def stop(self):
+        with self._lock:
+            try:
+                if not self._changed or steam_bl2._process_id(strict=True) != self._owner[0]:
+                    return _OFF
+                with live._session(self._folder, change=True) as s:
+                    if _process(s) != self._owner:
+                        return _OFF
+                    result = _OFF
+                    for target in reversed(self._changed.values()):
+                        try:
+                            target.switch(s, True)
+                        except _ERRORS:
+                            result = _INCOMPLETE
+                    return result
+            except _ERRORS:
+                return _INCOMPLETE
+            finally:
+                self._changed.clear()
+                self._owner = self._folder = self._host = None

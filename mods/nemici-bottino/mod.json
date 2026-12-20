@@ -1,0 +1,7 @@
+{
+    "id": "nemici-bottino",
+    "name": "Nemici e bottino",
+    "kind": "farm",
+    "version": "0.2.0",
+    "description": "Più nemici comuni e bottino fino a ×3, rarità dal blu e raccolta al contatto."
+}

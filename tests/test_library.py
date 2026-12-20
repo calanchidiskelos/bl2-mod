@@ -43,15 +43,16 @@ class LibraryTests(unittest.TestCase):
         self.write("basta-uno", dict(self.sample, kind="other"))
         self.assertEqual(controls.discover(self.folder), ((), 1))
 
-    def test_all_shipped_manifests_including_updated_loot(self):
+    def test_three_independent_packs_with_one_joint_farm(self):
         self.assertEqual(controls.INVALID, 0)
         versions = {pack.key: pack.version for pack in controls.PACKS}
-        self.assertTrue({"basta-uno", "deathtrap", "sblocco", "bottino", "nemici"} <= versions.keys())
-        self.assertEqual(versions["bottino"], "0.1.1")
+        self.assertEqual(list(versions), ["nemici-bottino", "deathtrap", "basta-uno"])
+        self.assertEqual(controls.PACKS[0].kind, "farm")
+        self.assertEqual(controls.DEFAULT.kind, "party_gate")
 
     def test_reject_invalid_builtin_versions(self):
         for version in (None, 42, "not-a-version", "0.1.1\n", "a.3.2"):
-            self.write("bottino", dict(kind="loot", id="bottino", name="Bottino",
+            self.write("nemici-bottino", dict(kind="farm", id="nemici-bottino", name="Nemici e bottino",
                                        version=version, description="Prova"))
             self.assertEqual(controls.discover(self.folder), ((), 1))
 
