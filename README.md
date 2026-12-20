@@ -1,4 +1,4 @@
-# BL2 Mod 0.5.2
+# BL2 Mod 0.5.3
 
 Gestore e pannello F8 per **Borderlands 2 su Steam, Windows, build 9218157**. Richiedono Python a 64 bit con Tk. Il modulo locale `bl2_sdk` usa la libreria standard. L’installazione non scarica PythonSDK, non sostituisce file del gioco e non carica codice nel processo di Borderlands 2.
 
@@ -30,7 +30,9 @@ Il gioco gestisce la sincronizzazione dei nemici, degli oggetti e del diario. La
 
 1. Accordati con i compagni. Il viaggio può interrompere le loro operazioni. Disattiva l’accettazione delle missioni e chiudi i tuoi menu.
 2. Mira a un’uscita finché compare **[E] Spostamento**. Premi **F8**, apri **Sessione** e premi **Aggiorna**. Verifica la destinazione e il numero di compagni nei menu.
-3. Premi **Cambia mappa** e conferma. Torna al gioco con **Alt+Tab** entro 15 secondi e mantieni la mira sulla stessa uscita. Lascia che il programma prema **E** una volta. Controlla l’esito in gioco.
+3. Premi **Cambia mappa** e conferma. Torna al gioco con **Alt+Tab** entro 15 secondi e mantieni la mira sulla stessa uscita. Lascia che il programma prema **E** una volta. Tieni BL2 in primo piano fino al caricamento.
+
+Durante il conto alla rovescia il pannello riconosce l’uscita scelta anche quando BL2 non indica chi ha avviato il viaggio. Segue entrambi i timer per un massimo di 10 secondi dopo il comando. In **Ultimo tentativo** distingue un avvio non rilevato, un conto interrotto e l’inizio del caricamento. Verifica l’arrivo direttamente nel gioco. Se BL2 segnala nuovamente un menu, il pannello interrompe il tentativo senza inviare altri comandi.
 
 Se il pulsante resta grigio, leggi il messaggio sotto la destinazione. L’indicatore ECHO visibile durante il gioco è compatibile con lo spostamento. L’inventario dell’host, le finestre che catturano i comandi e i filmati in corso bloccano il tentativo. Dopo averli chiusi, mira di nuovo all’uscita e premi **Aggiorna** nel pannello. Premere direttamente **E** nel gioco mantiene i normali controlli di Borderlands 2.
 

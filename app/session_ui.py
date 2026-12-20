@@ -109,7 +109,8 @@ class SessionPanel:
                     "il segnale dei loro menu aperti. Il viaggio può interrompere le loro operazioni.\n\n"
                     "Restano attivi i controlli su scambi, salvataggi, caricamenti, duelli e accesso ai DLC.\n\n"
                     "Torna a BL2 con Alt+Tab entro 15 secondi e continua a mirare all’uscita. "
-                    "Il pannello proverà a premere E una sola volta. Confermi?")
+                    "Il pannello proverà a premere E una sola volta. "
+                    "Tieni BL2 in primo piano fino al caricamento. Confermi?")
         if not self._confirm_network(title, question):
             return
         if not self._exit_ready(ticket) or steam != self.steam:
@@ -122,7 +123,7 @@ class SessionPanel:
             import party_exit
             return party_exit.attempt(steam, ticket, self.stop_escape)
 
-        self._start_network(title, "Torna a BL2 con Alt+Tab entro 15 secondi e mira all’uscita senza premere E.",
+        self._start_network(title, "Alt+Tab entro 15 secondi. Mira senza premere E e resta in gioco fino al caricamento.",
                             attempt, party=True)
 
     def _confirm_network(self, title, question):
@@ -239,7 +240,7 @@ class SessionPanel:
         steps = (
             "Mira a un’uscita con il comando E visibile. Torna qui e premi Aggiorna.",
             "Accordati con i compagni. Il viaggio può interrompere le operazioni nei loro menu.",
-            "Conferma e torna al gioco con Alt+Tab entro 15 secondi. Mantieni la mira mentre la mod preme E.",
+            "Conferma e torna con Alt+Tab entro 15 secondi. Mantieni la mira e resta in gioco fino al caricamento.",
         )
         for i, step in enumerate(steps):
             mid = y+60+gap//2+i*(43+gap)

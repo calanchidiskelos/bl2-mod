@@ -120,7 +120,8 @@ class SessionExitTests(unittest.TestCase):
         self.refresh()["Cambia mappa"]()
         question = self.confirm.call_args.args[1]
         for item in ("Sanctuary","tutta la squadra","Accordati","PC dell’host","temporaneamente",
-                     "menu","interrompere","scambi","salvataggi","DLC","Alt+Tab","15 secondi","premere E"):
+                     "menu","interrompere","scambi","salvataggi","DLC","Alt+Tab","15 secondi","premere E",
+                     "in primo piano fino al caricamento"):
             self.assertIn(item,question)
         self.assertEqual(self.confirm.call_args.kwargs["default"],"cancel")
         self.launch.assert_not_called()

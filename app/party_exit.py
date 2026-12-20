@@ -19,6 +19,9 @@ _BUSY = "Gruppo occupato o non verificato. Attendi la fine di scambi, salvataggi
 _HOST = "Solo l’host di un gruppo può usare questo comando."
 _STALE = "Uscita, partita o gruppo cambiati. Aggiorna e riprova."
 _MENU = 0x3D2
+_START_WINDOW = 2.5
+_QUIET_WINDOW = .45
+_WATCH_LIMIT = 10.
 
 
 @dataclass(frozen=True)
@@ -83,13 +86,19 @@ def _team(s,identity):
     return tuple(team),tuple(menus)
 
 
+def _travel_state(s,game):
+    # Read both timers, TravelStationDef and TravelInstigator together.
+    countdown,post,_,_,_,station,initiator = s._unpack("7I",game+0x48C)
+    return countdown,post,station,initiator
+
+
 def _snapshot(s,steam):
     _check(steam.get("role")=="host" and steam.get("status")=="running"
            and steam.get("build")=="9218157" and s.pid==steam.get("pid"),_HOST)
     identity,pos = tp._world(s,shared=True)
     (_,level,_,_),pc,_,world,_ = identity
     game = tp._identity(s,s._uint(world+0x398),"WillowCoopGameInfo")
-    _check(not any(s._unpack("II",game+0x48C)) and not s._uint(game+0x4A4),_BUSY)
+    _check(not any(_travel_state(s,game)),_BUSY)
     members,menus = _team(s,identity)
     target = s._uint(pc+0xCA4)
     _check(target and s._class(target)=="LevelTravelStation",_AIM)
@@ -137,17 +146,56 @@ def _restore(s,ticket,changed):
             continue
         try:
             # Never carry a flag across a level change or a recycled player slot.
-            if s._uint(world+0x420)!=ticket.identity[0][1] or s._object(index)!=pri:
+            if (s._uint(world+0x420)!=ticket.level or s._uint(world+0x398)!=ticket.game
+                    or s._uint(world+0x36C)!=gri or s._object(index)!=pri):
                 continue
-            _check(s._uint(world+0x36C)==gri and s._read(world+0x370,1)==b"\x02"
+            ptr,n,cap = s._unpack("III",gri+0x1C4)
+            _check(ptr and 1<=n<=4 and n<=cap<=128)
+            if pri not in s._unpack(f"{n}I",ptr):
+                continue
+            _check(s._read(world+0x370,1)==b"\x02" and s._uint(pc+0xE0)==world
                    and s._uint(pri+0x20)==index and s._uint(pri+0xA4)==owner and owner!=pc
                    and s._uint(owner+0x194)==pri and s._uint(owner+0x190)==body
+                   and s._uint(body+0x1B0)==owner and s._uint(body+0x3EC)==pri
                    and s._uint(pri+0xE0)==world and not s._uint(pri+0xB8)&16)
-            if s._read(pri+_MENU,1)==b"\0":
+            if s._read(pri+_MENU,1)==b"\0" and s._uint(world+0x420)==ticket.level:
                 _flag(s,pri,0,1)
         except tp._ERRORS:
             failed = True
     _check(not failed,"Ripristino del menu non verificato. Fate riaprire e chiudere il menu al compagno.")
+
+
+def _watch_travel(s,ticket,stop):
+    """Observe one confirmed exit. No more input or changes to menu flags."""
+    _,pc,_,world,_ = ticket.identity
+    start = time.monotonic()
+    last_active = None
+    while True:
+        if stop.wait(.06):
+            return "Monitoraggio interrotto. Il comando era già stato inviato a BL2."
+        now = time.monotonic()
+        if s._uint(world+0x418) or s._uint(world+0x420)!=ticket.level:
+            return "Caricamento rilevato. Verifica l’arrivo in gioco."
+        _check(s._uint(world+0x398)==ticket.game)
+        _check(live.in_foreground(s.pid),"Mantieni BL2 in primo piano fino al termine del conto alla rovescia.")
+        members,menus = _team(s,ticket.identity)
+        _check(members==ticket.members)
+        if menus:
+            return "BL2 segnala di nuovo un menu aperto. Nessun altro comando inviato."
+        countdown,post,station,initiator = _travel_state(s,ticket.game)
+        _check(not initiator or initiator==pc,"Un altro giocatore sta avviando il viaggio.")
+        _check(not station or station in ticket.station[4:6],"BL2 ha selezionato un’altra uscita.")
+        # Level exits can leave TravelInstigator empty for the entire countdown.
+        # In that case the active station must belong to the confirmed pair.
+        if (countdown or post) and (initiator==pc or station):
+            last_active = now
+        elif last_active is None:
+            if now-start >= _START_WINDOW:
+                return "Nessun conto alla rovescia rilevato per questa uscita. Verifica il messaggio in BL2."
+        elif now-last_active >= _QUIET_WINDOW:
+            return "Conto alla rovescia interrotto. Caricamento non rilevato."
+        if now-start >= _WATCH_LIMIT:
+            return "Tempo di verifica scaduto. Controlla in BL2 se il viaggio è partito."
 
 
 def attempt(steam,ticket,stop):
@@ -179,23 +227,6 @@ def attempt(steam,ticket,stop):
                    and current.game==ticket.game and current.identity==ticket.identity and current.label==ticket.label)
             _check(not stop.is_set() and time.monotonic()<deadline)
             keys.press("use")
-            # Leave BL2 in control of countdown, cancellation and map loading.
-            end = time.monotonic()+7
-            started = False
-            while changed and time.monotonic()<end and not stop.wait(.06):
-                _,pc,_,world,_ = ticket.identity
-                if s._uint(world+0x418) or s._uint(world+0x420)!=ticket.identity[0][1]:
-                    break
-                _check(s._uint(world+0x398)==ticket.game and live.in_foreground(pid))
-                members,menus = _team(s,ticket.identity)
-                _check(members==ticket.members and not menus)
-                initiator = s._uint(ticket.game+0x4A4)
-                _check(not initiator or initiator==pc)
-                active = any(s._unpack("II",ticket.game+0x48C))
-                if active and initiator==pc:
-                    started = True
-                elif started or time.monotonic()>=end-6:
-                    break
-            return "Comando inviato una volta. Controlla il conto alla rovescia in BL2."
+            return _watch_travel(s,ticket,stop)
         finally:
             _restore(s,ticket,changed)

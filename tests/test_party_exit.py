@@ -190,3 +190,201 @@ class ExitTests(unittest.TestCase):
             ex.attempt(self.steam,ticket,self.stop)
         self.keys.press.assert_called_once_with("use")
         self.assertEqual(self.s.writes,[0,1])
+
+    def _timeline(self, advance):
+        # Simulated time advances on waits only, independent of how often the clock is read.
+        started = None
+        def press(key):
+            nonlocal started
+            self.assertIsNone(started)
+            started = self.timer
+        def wait(seconds):
+            self.assertGreater(seconds,0)
+            self.timer += seconds
+            self.assertLess(self.timer,30)
+            if started is not None:
+                advance(self.timer-started)
+            return self.stop.is_set()
+        ex.time.monotonic.side_effect = lambda:self.timer
+        self.keys.press.side_effect = press
+        self.stop.wait.side_effect = wait
+
+    def test_delayed_countdown_and_short_timer_gap_do_not_restore_before_loading(self):
+        s = self.s
+        ticket = self.preview()
+        phases = set()
+        def advance(elapsed):
+            if "loading" not in phases:
+                self.assertEqual(s.writes,[0])
+                self.assertEqual(s.memory[s.guest+ex._MENU],0)
+            if elapsed < 1.3:
+                return
+            if elapsed < 1.55:
+                phases.add("timer first")
+                s.memory[self.game+0x48C] = 2
+                s.memory[self.game+0x4A0] = ticket.station[5]
+            elif elapsed < 1.9:
+                phases.add("host")
+                s.memory[self.game+0x4A4] = s.pc
+            elif elapsed < 2.02:
+                phases.add("gap")
+                s.memory[self.game+0x48C] = 0
+            elif elapsed < 2.5:
+                phases.add("post")
+                s.memory[self.game+0x490] = 1
+            else:
+                phases.add("loading")
+                s.memory[s.world+0x418] = 1
+        self._timeline(advance)
+        result = ex.attempt(self.steam,ticket,self.stop)
+        self.assertEqual(phases,{"timer first","host","gap","post","loading"})
+        self.assertIn("caricamento",result.casefold())
+        self.keys.press.assert_called_once_with("use")
+        self.assertIn(s.writes,([0],[0,1]))
+
+    def test_five_second_countdown_without_initiator_keeps_flag_until_loading(self):
+        s = self.s
+        ticket = self.preview()
+        observed = []
+        def advance(elapsed):
+            self.assertEqual(s._uint(self.game+0x4A4),0)
+            s.memory[self.game+0x4A0] = ticket.station[5]
+            remaining = max(0,5-int(elapsed))
+            s.memory[self.game+0x48C] = remaining
+            if remaining:
+                self.assertEqual(s.writes,[0])
+                self.assertEqual(s.memory[s.guest+ex._MENU],0)
+                if not observed or observed[-1] != remaining:
+                    observed.append(remaining)
+            else:
+                s.memory[s.world+0x418] = 1
+        self._timeline(advance)
+        result = ex.attempt(self.steam,ticket,self.stop)
+        self.assertEqual(observed,[5,4,3,2,1])
+        self.assertIn("caricamento",result.casefold())
+        self.keys.press.assert_called_once_with("use")
+        self.assertIn(s.writes,([0],[0,1]))
+
+    def test_level_committed_during_countdown_never_restores_on_the_next_map(self):
+        s = self.s
+        ticket = self.preview()
+        level = s.add("Level","Shelf_P.TheWorld.PersistentLevel")
+        def advance(elapsed):
+            s.memory.update({self.game+0x48C:2,self.game+0x4A4:s.pc})
+            if elapsed > .4:
+                s.memory[s.world+0x420] = level
+        self._timeline(advance)
+        ex.attempt(self.steam,ticket,self.stop)
+        self.assertEqual(s._uint(s.world+0x420),level)
+        self.assertEqual(s.writes,[0])
+        self.keys.press.assert_called_once_with("use")
+
+    def test_unattributed_timer_is_not_a_confirmed_exit(self):
+        s = self.s
+        self._timeline(lambda elapsed:s.memory.update({self.game+0x48C:3}))
+        result = ex.attempt(self.steam,self.preview(),self.stop)
+        self.assertIn("nessun conto",result.casefold())
+        self.keys.press.assert_called_once_with("use")
+        self.assertEqual(s.writes,[0,1])
+
+    def test_unrelated_station_is_rejected_even_when_the_initiator_is_host(self):
+        s = self.s
+        station = s.add("LevelTravelStationDefinition")
+        def advance(elapsed):
+            s.memory.update({self.game+0x48C:3,self.game+0x4A0:station,self.game+0x4A4:s.pc})
+        self._timeline(advance)
+        with self.assertRaises(PatchError):
+            ex.attempt(self.steam,self.preview(),self.stop)
+        self.keys.press.assert_called_once_with("use")
+        self.assertEqual(s.writes,[0,1])
+
+    def test_guest_initiating_the_same_exit_is_rejected(self):
+        s = self.s
+        ticket = self.preview()
+        def advance(elapsed):
+            s.memory.update({self.game+0x48C:3,self.game+0x4A0:ticket.station[4],self.game+0x4A4:s.ally})
+        self._timeline(advance)
+        with self.assertRaises(PatchError):
+            ex.attempt(self.steam,ticket,self.stop)
+        self.keys.press.assert_called_once_with("use")
+        self.assertEqual(s.writes,[0,1])
+
+    def test_menu_republished_by_game_is_never_overwritten_or_retried(self):
+        s = self.s
+        ticket = self.preview()
+        def advance(elapsed):
+            s.memory.update({self.game+0x48C:4,self.game+0x4A0:ticket.station[4]})
+            if elapsed > .25:
+                s.memory[s.guest+ex._MENU] = 1
+        self._timeline(advance)
+        result = ex.attempt(self.steam,ticket,self.stop)
+        self.assertIn("menu",result.casefold())
+        self.assertEqual(s._uint(s.guest+ex._MENU),1)
+        self.keys.press.assert_called_once_with("use")
+        self.assertEqual(s.writes,[0])
+
+    def test_departed_guest_with_intact_replication_object_must_not_be_restored(self):
+        s = self.s
+        ticket = self.preview()
+        slot = s._uint(s.guest+0x20)
+        def depart(elapsed):
+            s.memory[s.gri+0x1C8] = 1
+        self._timeline(depart)
+        with self.assertRaises(PatchError):
+            ex.attempt(self.steam,ticket,self.stop)
+        self.assertEqual(s._object(slot),s.guest)
+        self.assertEqual(s._uint(s.guest+0xA4),s.ally)
+        self.keys.press.assert_called_once_with("use")
+        self.assertEqual(s.writes,[0])
+
+    def test_stopping_after_input_only_cancels_monitoring(self):
+        ticket = self.preview()
+        def stop_after_use(key):
+            self.stop.wait.return_value = self.stop.is_set.return_value = True
+        self.keys.press.side_effect = stop_after_use
+        result = ex.attempt(self.steam,ticket,self.stop)
+        self.assertIn("monitoraggio",result.casefold())
+        self.keys.press.assert_called_once_with("use")
+        self.assertEqual(self.s.writes,[0,1])
+
+    def test_no_countdown_restores_the_original_menu_without_repeating_use(self):
+        result = ex.attempt(self.steam,self.preview(),self.stop)
+        self.assertIn("nessun conto",result.casefold())
+        self.keys.press.assert_called_once_with("use")
+        self.assertEqual(self.s.writes,[0,1])
+
+    def test_no_countdown_detected_even_when_no_menu_was_open(self):
+        self.s.memory[self.s.guest+ex._MENU] = 0
+        self._timeline(lambda elapsed:None)
+        result = ex.attempt(self.steam,self.preview(),self.stop)
+        self.assertIn("nessun conto",result.casefold())
+        self.assertGreater(self.timer,1.3)
+        self.keys.press.assert_called_once_with("use")
+        self.assertFalse(self.s.writes or any(self.s.calls))
+
+    def test_countdown_disappears_without_preparing_another_level(self):
+        s = self.s
+        def advance(elapsed):
+            active = elapsed < .65
+            s.memory.update({self.game+0x48C:2 if active else 0,self.game+0x4A4:s.pc if active else 0})
+        self._timeline(advance)
+        result = ex.attempt(self.steam,self.preview(),self.stop)
+        self.assertIn("interrotto",result.casefold())
+        self.keys.press.assert_called_once_with("use")
+        self.assertEqual(s.writes,[0,1])
+
+    def test_recycled_guest_slot_never_receives_the_previous_menu_flag(self):
+        s = self.s
+        ticket = self.preview()
+        slot = s._uint(s.guest+0x20)
+        replacement = s.add("WillowPlayerReplicationInfo")
+        def recycle(key):
+            s.entries[slot] = replacement
+            s.memory[replacement+0x20] = slot
+            raise PatchError("Giocatore sostituito.")
+        self.keys.press.side_effect = recycle
+        with self.assertRaises(PatchError):
+            ex.attempt(self.steam,ticket,self.stop)
+        self.keys.press.assert_called_once_with("use")
+        self.assertEqual(s.writes,[0])
+        self.assertEqual(s._uint(replacement+ex._MENU),0)
