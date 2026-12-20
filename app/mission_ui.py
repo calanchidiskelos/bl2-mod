@@ -34,12 +34,12 @@ class MissionPanel:
         if active:
             self.quest_mode = "map" if self.engine.single_active else "dialog"
         detail = {
-            "map":"Scegli una missione secondaria nella zona caricata e premi Accetta.",
-            "unknown":"Apri il diario di BL2 con le missioni ignote visibili, torna con F8 e premi Aggiorna.",
+            "map":"Scegli una secondaria e premi Accetta. Il pannello torna al gioco dopo la conferma.",
+            "unknown":"Lascia aperto il diario di BL2, torna con F8 e premi Aggiorna.",
             "dialog":"Parla con un personaggio o apri la bacheca. Il pannello non avvia dialoghi.",
         }[self.quest_mode]
         if active and self.quest_mode == "map":
-            detail = "Premi F8 per tornare a BL2. Chiudi il diario e segui le indicazioni qui sotto."
+            detail = "Per continuare torna a BL2 con F8. Per annullare premi Interrompi."
         self.title("Missioni secondarie", detail, "Singolo o host")
         tabs = (("map","Dalla mappa"),("unknown","Ignote"),("dialog","In dialogo"))
         step = (end-left+8)/len(tabs)
@@ -99,6 +99,26 @@ class MissionPanel:
             self.txt(end-75,top+21,f"{page+1} / {pages}",13,TEXT,"b","center")
             self.button(end-43,top+7,34,"›",following,"soft",h=28)
 
+    def _unknown_offer(self,entry):
+        mission = getattr(entry,"mission",0)
+        if not mission or self.steam.get("role","solo") not in ("solo","host"):
+            return None
+        exact = [q for q in self._quest_items() if getattr(q,"mission",0)==mission
+                 and q.title==entry.title]
+        return exact[0] if len(exact)==1 else None
+
+    def _accept_unknown(self,context,entry,key):
+        if not self._quest_ready(context,"unknown") or not self.steam.get("pid"):
+            return
+        start = self._quest_page*self._quest_rows()
+        if entry not in self.unknown_list[start:start+self._quest_rows()]:
+            return
+        quest = self._unknown_offer(entry)
+        if quest and quest.key==key:
+            self._quest_clear()
+            self.request_single(quest)
+            self.draw()
+
     def _mission_unknown(self, left, end):
         width, top, bottom = end-left, 296, self.h-110
         context = self._quest_context()
@@ -121,11 +141,16 @@ class MissionPanel:
                 y = top+40+i*step
                 if i:
                     self.line(((left+16,y),(end-16,y)),LINE)
-                self.txt(left+18,y+step/2-9," ".join(quest.title.split()),14,TEXT,"b",limit=width-36)
+                offer = self._unknown_offer(quest)
+                space = width-(160 if offer else 36)
+                if offer:
+                    fn = (lambda entry=quest,key=offer.key:self._accept_unknown(context,entry,key)) if ready else None
+                    self.button(end-132,y+step/2-15,116,"Accetta",fn,"soft",h=30)
+                self.txt(left+18,y+step/2-9," ".join(quest.title.split()),14,TEXT,"b",limit=space)
                 self.txt(left+18,y+step/2+10," ".join(quest.area.split()) or "Zona sconosciuta",
-                         13,DIM,limit=width-36)
-        self.txt(left,bottom+24,"Qui puoi consultare il diario. Per accettare una missione, cerca le offerte "
-                 "contrassegnate da ! nella scheda «Dalla mappa» della zona caricata.",
+                         13,DIM,limit=space)
+        self.txt(left,bottom+24,"Accetta compare solo per le missioni con un’offerta ! verificata in questa zona. "
+                 "Dopo la conferma chiudi il diario di BL2 e resta fermo.",
                  14,DIM,anchor="nw",wrap=width)
 
     def _quest_pick(self, context, key, accept=False):
@@ -166,7 +191,7 @@ class MissionPanel:
             phase = getattr(self.engine.single,"phase","")
             title = {
                 "arrive":"Avvicinamento all’offerta",
-                "aim":"Mira al personaggio o alla bacheca",
+                "aim":"Orientamento e verifica del punto esclamativo",
                 "opening":"Apertura della proposta",
                 "dialog":"Verifica dell’offerta",
                 "confirm":"Verifica nel diario",
@@ -184,14 +209,16 @@ class MissionPanel:
         else:
             selected = self._quest_table(left,end,top,bottom,context,ready)
             action = None
-            if selected and ready and self.steam.get("pid"):
+            if (selected and ready and self.steam.get("pid")
+                    and self.steam.get("role","solo") in ("solo","host")):
                 action = lambda:self._quest_pick(context,selected,accept=True)
             label = "Accetta"
-            hint = ("Se serve, conferma lo spostamento e il ritorno. Mira al personaggio o alla bacheca "
-                    "e lascia fare alla mod. Accetterà solo la missione scelta.")
-        if not active and self.steam.get("role")=="host":
-            hint = "Lo spostamento riguarda solo l’host. Mira all’offerta. La missione può coinvolgere tutto il gruppo."
-        elif self.steam.get("role")=="guest":
+            opened = any(q.key==selected and getattr(q,"dialog",False) for q in self._quest_items())
+            hint = ("Proposta aperta. Il pannello conferma solo la missione scelta, senza spostarti." if opened else
+                    "Chiudi il diario e resta fermo. Il pannello può avvicinarti, orientare la visuale e aprire l’offerta.")
+            if self.steam.get("role")=="host":
+                hint += " La missione vale per la squadra."
+        if self.steam.get("role")=="guest":
             hint = "Solo l’host può gestire le missioni condivise."
         self.txt(left,bottom+15,hint,14,TEXT,anchor="nw",wrap=width-196)
         self.button(end-176,bottom+20,176,label,action,"soft" if active else "primary",h=42)
@@ -233,7 +260,8 @@ class MissionPanel:
             self.txt(left+29,mid,"!",12,"#241c0d" if picked else GOLD,"b","center")
             self.txt(left+50,mid-8," ".join(quest.title.split()),14,GOLD if picked else TEXT,"b",
                      limit=width-196)
-            source = quest.source+("  ·  Altre proposte disponibili" if quest.more else "")
+            source = quest.source+("  ·  Proposta aperta" if getattr(quest,"dialog",False) else
+                                   "  ·  Altre proposte disponibili" if quest.more else "")
             self.txt(left+50,mid+9,source,12,DIM,limit=width-196)
             distance = f"{quest.distance:,}".replace(","," ")+" unità"
             self.txt(end-20,mid,distance,13,DIM,"","e",limit=121)
@@ -246,7 +274,7 @@ class MissionPanel:
                 or self.engine.missions_active != active):
             return False
         # Stop must remain available during polling, even if BL2 disconnected.
-        return active or bool(not self.busy and pid and self.steam.get("pid") == pid
+        return active or bool(pid and self.steam.get("pid") == pid
                               and self.steam.get("role","solo") in ("solo","host"))
 
     def _missions_toggle(self, active, pid):

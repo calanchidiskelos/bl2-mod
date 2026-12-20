@@ -1,7 +1,9 @@
 """Small external Python API for our Steam BL2 mods. No game-side imports."""
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from hashlib import sha256
-from math import dist, hypot
+from math import atan2, dist, hypot, isfinite, tau
+import ctypes
+import struct
 
 import mission_map
 import mission_offer
@@ -21,6 +23,8 @@ class Quest:
     source: str
     distance: int
     more: bool
+    mission: int = field(default=0,repr=False)
+    dialog: bool = field(default=False,compare=False)
 
 
 @dataclass(frozen=True)
@@ -46,6 +50,7 @@ def _rows(s, identity, origin):
     """Offer icons are authoritative. Expand lists only from a real open dialogue."""
     player = identity[1:4]
     marks = list(mission_map.available(s,player))
+    opened = set()
     if mission_offer._screen(s,player[0]):
         seen = set()
         for _ in range(64):
@@ -53,6 +58,7 @@ def _rows(s, identity, origin):
             if not offer or offer.mission in seen:
                 break
             seen.add(offer.mission)
+            opened.add((offer.screen[-1],offer.mission))
             if any(m.mission == offer.mission for m in marks):
                 continue
             actor = offer.screen[-1]
@@ -64,7 +70,8 @@ def _rows(s, identity, origin):
             continue
         actor = "Bacheca" if s._class(marker.source) == "WillowInteractiveObject" else "Personaggio"
         yield Quest(_key(s,identity,marker),marker.title,actor,
-                    round(dist(origin,marker.position)),marker.more),marker
+                    round(dist(origin,marker.position)),marker.more,marker.mission,
+                    (marker.source,marker.mission) in opened),marker
 
 
 def context(s,steam):
@@ -125,7 +132,8 @@ def menu(steam):
 def resolve(s,identity,origin,quest):
     _ensure(type(quest) is Quest)
     matches = [marker for row,marker in _rows(s,identity,origin)
-               if row.key == quest.key and row.title == quest.title]
+               if row.key == quest.key and row.title == quest.title and row.mission == quest.mission
+               and (not quest.dialog or row.dialog)]
     _ensure(len(matches) == 1)
     return matches[0]
 
@@ -137,6 +145,46 @@ def nearby(s,identity,pos,marker):
     return dist(pos,marker.position) <= min(reach,360)
 
 
+def _angles(pos,eye,goal,offset):
+    """Pitch and yaw in UE3 rotation units, from the player's eye to a usable object."""
+    dx,dy,dz = (b-a for a,b in zip(pos,goal))
+    _ensure(all(isfinite(v) for v in (dx,dy,dz,eye,offset))
+            and 0 <= eye <= 160 and 0 <= offset <= 160 and hypot(dx,dy) >= 30,
+            "Visuale non verificabile. Mira all’offerta nel gioco.")
+    pitch = round(atan2(dz+offset-eye,hypot(dx,dy))*65536/tau)
+    _ensure(abs(pitch) <= 13500,"Mira all’offerta nel gioco.")
+    return pitch & 65535,round(atan2(dy,dx)*65536/tau) & 65535
+
+
+def face_offer(s,identity,quest,marker,authorize):
+    """One local view adjustment for a confirmed offer. Never alter the NPC or journal."""
+    player = pc,pawn,world = identity[1:4]
+    current,pos = tp._world(s,shared=True)
+    _ensure(current == identity and s._put and not quest.dialog and live.in_foreground(s.pid))
+    _ensure(mission_use.clear(s,player) and nearby(s,identity,pos,marker))
+    tp._stationary(s,pawn)
+    before = s._read(pc+0x6C,12)
+    _ensure(len(before)==12 and before[8:] == bytes(4))
+    kind = s._class(marker.source)
+    _ensure(kind in ("WillowAIPawn","WillowInteractiveObject"))
+    goal = s._unpack("fff",marker.source+0x60)
+    _ensure(tp._vector(goal) and dist(goal,marker.position)<32)
+    eye = s._unpack("f",pawn+0x354)[0]
+    offset = 60.
+    if kind=="WillowAIPawn":
+        base = s._unpack("f",marker.source+0x350)[0]
+        _ensure(isfinite(base) and 0<=base<=200)
+        offset = base*.55
+    pair = _angles(pos,eye,goal,offset)
+    raw = struct.pack("<ii",*pair)
+    _ensure(resolve(s,identity,pos,quest)==marker and mission_use.clear(s,player))
+    _ensure(tp._world(s,shared=True)==(identity,pos) and s._read(pc+0x6C,12)==before)
+    _ensure(authorize() and live.in_foreground(s.pid),"Orientamento annullato.")
+    written = ctypes.c_size_t()
+    _ensure(s._put(s.handle,pc+0x6C,raw,8,ctypes.byref(written)) and written.value==8,
+            "Visuale non confermata. Mira all’offerta nel gioco.")
+
+
 def _arrive(s,identity,marker):
     (_,level,_,name),_,pawn,world,_ = identity
     h,r = tp._size(s,pawn)
@@ -145,7 +193,13 @@ def _arrive(s,identity,marker):
     sectors = travel_stations._levels(s,world,level)
     reach, = s._unpack("f",identity[1]+0x7F8)
     _ensure(0 < reach <= 5000)
-    options = []
+    options, meshes = [], []
+    def collect(points):
+        for point in points:
+            gap = hypot(point[0]-goal[0],point[1]-goal[1])
+            dz = abs(point[2]-goal[2])
+            if gap >= 3*r and dz <= 130 and dist(goal,point) <= min(360,reach-24):
+                options.append((abs(gap-180)+dz,point))
     for sector in sorted(sectors,key=lambda p:(p != level,p))[:32]:
         try:
             if sector != level:
@@ -155,13 +209,16 @@ def _arrive(s,identity,marker):
             data = travel_floor._snapshot(s,world,sector)
             if not data:
                 continue
-            for point in travel_floor._candidates(data,h,r,inset=True):
-                gap = hypot(point[0]-goal[0],point[1]-goal[1])
-                dz = abs(point[2]-goal[2])
-                if gap >= 3*r and dz <= 130 and dist(goal,point) <= min(360,reach-24):
-                    options.append((abs(gap-180)+dz,point))
+            collect(travel_floor._candidates(data,h,r,inset=True))
+            meshes.append(data)
         except tp._ERRORS:
             continue
+    if not options:
+        for data in meshes:
+            try:
+                collect(travel_floor.offer_points(data,h,r,goal))
+            except tp._ERRORS:
+                continue
     _ensure(options and travel_stations._levels(s,world,level) == sectors,
             "Nessun arrivo ravvicinato verificato. Avvicinati e riprova.")
     return min(options)[1]

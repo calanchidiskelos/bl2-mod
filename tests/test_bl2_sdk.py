@@ -2,6 +2,7 @@
 from contextlib import nullcontext
 from dataclasses import replace
 from pathlib import Path
+import struct
 import sys
 import unittest
 from unittest.mock import patch, Mock
@@ -76,6 +77,49 @@ class SdkTests(unittest.TestCase):
         s.memory[s.gri+0x1C8]=5
         self.assertEqual(sdk.role(steam),"waiting")
         self.assertFalse(s.writes)
+
+    def test_open_dialog_cannot_downgrade_to_travel_when_closed(self):
+        quest = next(q for q in sdk.menu(self.steam).quests if q.title==self.marker.title)
+        self.assertTrue(quest.dialog)
+        self.assertEqual(quest.mission,self.s.side)
+        self.s.put(self.s.manager+0x58,"III",0,0,0)
+        with self.assertRaises(PatchError):
+            sdk.resolve(self.s,self.ident,self.pos,quest)
+        self.assertFalse(sdk.menu(self.steam).quests[0].dialog)
+
+    def test_angles_follow_verified_offer_and_camera_height(self):
+        self.assertEqual(sdk._angles((1,1,1),50,(1,101,1),50),(0,16384))
+        self.assertEqual(sdk._angles((1,1,1),50,(101,1,1),50),(0,0))
+        self.assertEqual(sdk._angles((1,1,1),100,(1,-99,1),0),(57344,49152))
+        for goal in ((1,1,31),(float("nan"),1,1),(32,1,1000)):
+            with self.assertRaises(PatchError):
+                sdk._angles((1,1,1),50,goal,50)
+
+    def test_view_adjustment_targets_local_controller_only_after_final_checks(self):
+        s = self.s
+        s.handle = object()
+        s.put(s.source+0x350,"f",80.)
+        s.put(s.actor[1]+0x354,"f",44.)
+        s.put(s.pc+0x6C,"iii",1,2,0)
+        s.put(s.manager+0x58,"III",0,0,0)
+        quest = sdk.menu(self.steam).quests[0]
+        def write(handle,addr,raw,size,result):
+            self.assertIs(handle,s.handle)
+            self.assertEqual((addr,raw,size),(s.pc+0x6C,struct.pack("<ii",0,0),8))
+            result._obj.value = 8
+            return True
+        s._put = Mock(side_effect=write)
+        focus = self.enterContext(patch.object(sdk.live,"in_foreground",return_value=True))
+        self.enterContext(patch.object(sdk.tp,"_stationary",return_value=82))
+        clear = self.enterContext(patch.object(sdk.mission_use,"clear",return_value=True))
+        for enabled,free,allowed,dialog in ((False,True,True,False),(True,False,True,False),
+                                           (True,True,False,False),(True,True,True,True)):
+            focus.return_value,clear.return_value = enabled,free
+            with self.assertRaises(PatchError):
+                sdk.face_offer(s,self.ident,replace(quest,dialog=dialog),self.marker,lambda:allowed)
+        s._put.assert_not_called()
+        sdk.face_offer(s,self.ident,quest,self.marker,lambda:True)
+        s._put.assert_called_once()
 
     def test_arrival_requires_clearance_and_reachable_ground(self):
         with patch.object(sdk.tp,"_size",return_value=(80.,42.)), \

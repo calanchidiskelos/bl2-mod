@@ -7,6 +7,7 @@ from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
 from mission_ui import MissionPanel
+import engine
 
 
 @dataclass(frozen=True)
@@ -16,12 +17,15 @@ class Quest:
     source: str = "Personaggio"
     distance: int = 10203
     more: bool = False
+    mission: int = 0
+    dialog: bool = False
 
 
 @dataclass(frozen=True)
 class Unknown:
     title: str
     area: str
+    mission: int = 0
 
 
 class MissionPickerTests(unittest.TestCase):
@@ -169,7 +173,7 @@ class MissionPickerTests(unittest.TestCase):
     def test_each_step_has_its_own_status_and_only_return_reports_success(self):
         p = self.panel
         p.engine.single_active = p.engine.missions_active = True
-        for phase,name in (("arrive","Avvicinamento"),("aim","Mira"),("opening","Apertura"),
+        for phase,name in (("arrive","Avvicinamento"),("aim","Orientamento"),("opening","Apertura"),
                            ("dialog","Verifica dell’offerta"),("confirm","Verifica nel diario"),
                            ("return","Missione accettata · Rientro")):
             p.engine.single.phase = phase
@@ -221,7 +225,41 @@ class MissionPickerTests(unittest.TestCase):
         self.assertIsNone(self.buttons["Dalla mappa"])
         self.assertIsNone(self.buttons["Ignote"])
 
-    def test_unknown_journal_is_read_only_even_with_map_offers(self):
+    def test_unknown_accept_only_links_one_verified_offer_and_rechecks_at_click(self):
+        p = self.panel
+        entry = Unknown(self.a.title,"Zona",42)
+        p.unknown_list = (entry,)
+        match = replace(self.a,mission=42)
+        self.buttons["Ignote"]()
+        for rows in ((self.a,),(replace(match,title="Diversa"),),
+                     (match,replace(match,key="dup")),(replace(match,mission=43),)):
+            p.quest_list = rows
+            self.draw()
+            self.assertNotIn("Accetta",self.buttons)
+        p.quest_list = (match,)
+        self.draw()
+        self.check_bounds()
+        click = self.buttons["Accetta"]
+        with patch.object(p,"quest_list",(replace(match,key="new"),)):
+            click()
+        with patch.object(p,"unknown_list",()):
+            click()
+        with patch.object(p,"steam",dict(pid=42,role="guest")):
+            click()
+            self.draw()
+            self.assertNotIn("Accetta",self.buttons)
+        p.request_single.assert_not_called()
+        click()
+        click()
+        p.request_single.assert_called_once_with(match)
+
+    def test_open_offer_displays_no_travel_hint(self):
+        self.panel.quest_list = (replace(self.a,dialog=True),)
+        self.draw()
+        self.rows[0]()
+        self.assertIn("senza spostarti"," ".join(self.labels()))
+
+    def test_unmatched_unknown_journal_is_read_only_even_with_map_offers(self):
         p = self.panel
         p.unknown_list = tuple(Unknown(f"Ignota {i}",f"Zona {i}") for i in range(11))
         self.rows[0]()
@@ -256,6 +294,61 @@ class MissionPickerTests(unittest.TestCase):
         self.assertIn("Nessuna missione ignota rilevata",self.labels())
         p.request_single.assert_not_called()
         p.request_missions.assert_not_called()
+
+
+class ConfirmedPickerTests(unittest.TestCase):
+    def setUp(self):
+        p = self.panel = engine.EnginePanel()
+        p.init_engine()
+        p.engine = Mock(missions_active=False)
+        p.page,p.quest_mode,p.revision = 9,"map",1
+        p.root = object()
+        p.steam = {"pid":42,"role":"host"}
+        p.busy = True
+        p.escaping = p.confirming = p.closing = False
+        p.quest_list = (Quest("one","Tra i ghiacci",mission=22),)
+        for name in ("after","draw","tell","engine_report","add","poll","return_to_game"):
+            setattr(p,name,Mock())
+        self.confirm = self.enterContext(patch.object(engine.messagebox,"askokcancel",return_value=True))
+        def inline(target,daemon):
+            return Mock(start=target)
+        self.enterContext(patch.object(engine,"Thread",side_effect=inline))
+
+    def test_return_to_bl2_once_after_successful_confirmation_and_start(self):
+        p = self.panel
+        def start(steam,quest):
+            p.engine.missions_active = True
+            return engine.Report({},"",message="Attivata")
+        p.engine.choose_one.side_effect = start
+        p.request_single(p.quest_list[0])
+        self.assertIn("orienta",self.confirm.call_args.args[1])
+        p.return_to_game.assert_not_called()
+        p._receive_action()
+        p.return_to_game.assert_called_once_with(42)
+        p.engine.choose_one.assert_called_once_with(p.steam,p.quest_list[0])
+
+    def test_cancelled_dialog_or_guest_never_starts_or_switches_windows(self):
+        p = self.panel
+        self.confirm.return_value = False
+        p.quest_list = (replace(p.quest_list[0],dialog=True),)
+        p.request_single(p.quest_list[0])
+        self.assertIn("resta fermo",self.confirm.call_args.args[1])
+        p.steam["role"] = "guest"
+        self.confirm.return_value = True
+        p.request_single(p.quest_list[0])
+        self.confirm.assert_called_once()
+        p.engine.choose_one.assert_not_called()
+        p.return_to_game.assert_not_called()
+
+    def test_backup_failure_keeps_panel_visible(self):
+        p = self.panel
+        p.engine.choose_one.side_effect = engine.PatchError("Backup non disponibile.")
+        p.engine.report.return_value = engine.Report({},"")
+        p.request_single(p.quest_list[0])
+        with patch.object(engine.messagebox,"showwarning") as warn:
+            p._receive_action()
+            warn.assert_called_once()
+        p.return_to_game.assert_not_called()
 
 
 class MissionPanelTests(unittest.TestCase):
@@ -301,7 +394,7 @@ class MissionPanelTests(unittest.TestCase):
     def test_current_page_session_and_idle_state_required_to_start(self):
         p = self.panel
         click = self.render()
-        for field, value in (("page", 4), ("steam", {}), ("busy", True), ("confirming", True),
+        for field, value in (("page", 4), ("steam", {}), ("steam", {"pid":42,"role":"guest"}), ("confirming", True),
                              ("escaping", True), ("action_pending", True), ("closing", True)):
             with self.subTest(field=field), patch.object(p, field, value):
                 click()
@@ -309,6 +402,12 @@ class MissionPanelTests(unittest.TestCase):
         p.steam = {"pid": 84}
         click()
         p.request_missions.assert_not_called()
+
+    def test_background_read_does_not_disable_confirmed_activation(self):
+        p = self.panel
+        p.busy = True
+        self.render()()
+        p.request_missions.assert_called_once_with()
 
     def test_stop_available_even_when_busy_or_disconnected(self):
         p = self.panel

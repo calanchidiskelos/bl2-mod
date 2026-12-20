@@ -15,7 +15,8 @@ class WindowTests(unittest.TestCase):
         with patch.object(manager,"os",SimpleNamespace(name="nt")), \
                 patch.object(manager.ctypes,"WinDLL",create=True) as dll:
             find = dll.return_value.FindWindowW
-            titles = [manager.PANEL_TITLE,"BL2 Mod 0.5.3   •   F8   •   Borderlands 2",
+            titles = [manager.PANEL_TITLE,"BL2 Mod 0.5.4   •   F8   •   Borderlands 2",
+                      "BL2 Mod 0.5.3   •   F8   •   Borderlands 2",
                       "BL2 Mod 0.5.2   •   F8   •   Borderlands 2",
                       "BL2 Mod 0.5.1   •   F8   •   Borderlands 2",
                       "BL2 Mod 0.5.0   •   F8   •   Borderlands 2","BL2 Mod 0.4.2   •   Borderlands 2"]

@@ -14,6 +14,7 @@ class Offer:
     mission: int
     title: str
     rows: tuple
+    stack: tuple = ()
 
     @property
     def action(self):
@@ -55,18 +56,39 @@ def journal(s, world):
     return entries
 
 
-def _screen(s,pc):
+def _dialog_stack(s,pc):
+    """One local accept movie, optionally sharing the stack with passive ECHO."""
     manager = _identity(s,s._uint(pc+0x11C8),"WillowGFxUIManager")
-    ptr,n,cap = s._unpack("III",manager+0x58)
-    if n != 1 or not ptr or not 1 <= cap <= 128:
+    ptr,n,cap = header = s._unpack("III",manager+0x58)
+    if n not in (1,2) or not ptr or ptr % 4 or not n <= cap <= 128:
         return None
-    movie = s._uint(ptr)
-    if not movie or s._class(movie) != "QuestAcceptGFxMovie":
+    stack = s._unpack(f"{n}I",ptr)
+    if not all(stack) or len(set(stack)) != n:
         return None
+    movies = [obj for obj in stack if s._class(obj) == "QuestAcceptGFxMovie"]
+    if len(movies) != 1:
+        return None
+    movie = movies[0]
+    if n == 2:
+        echo = stack[1] if stack[0] == movie else stack[0]
+        if s._class(echo) != "EchoVersionGFxMovie":
+            return None
+        _identity(s,echo,"EchoVersionGFxMovie")
+        # A blocking, pausing or input-capturing overlay is not passive.
+        if s._uint(echo+0x1D8) & 0x20 or s._uint(echo+0xC8) & 0x2100:
+            return None
     _identity(s,movie,"QuestAcceptGFxMovie")
     _check(s._uint(movie+0x260) == pc and s._uint(movie+0xC8) & 0x61 == 0x61)
     _identity(s,s._uint(movie+0x390),"QuestAcceptGFxDefinition")
-    return manager,movie
+    indices = tuple(s._uint(obj+0x20) for obj in stack)
+    _check(s._uint(pc+0x11C8) == manager and s._unpack("III",manager+0x58) == header
+           and s._unpack(f"{n}I",ptr) == stack)
+    return manager,movie,header,stack,indices
+
+
+def _screen(s,pc):
+    dialog = _dialog_stack(s,pc)
+    return dialog[:2] if dialog else None
 
 
 def _source(s,movie,world):
@@ -94,10 +116,10 @@ def _rewards(s,movie):
 def inspect(s, player, sent=(), *, only=None):
     """No call to the game, only the visible mission list and current journal."""
     pc,_,world = player
-    screen = _screen(s,pc)
-    if screen is None:
+    stack = _dialog_stack(s,pc)
+    if stack is None:
         return None
-    manager,movie = screen
+    manager,movie = stack[:2]
     source = _source(s,movie,world)
     if not source or (only is not None and source != only.source):
         return None
@@ -143,5 +165,5 @@ def inspect(s, player, sent=(), *, only=None):
            and s._uint(movie+0x394) == lst and _source(s,movie,world) == source
            and s._unpack("III",movie+0x3B8) == counts and not _rewards(s,movie)
            and s._uint(movie+0x3E0) & 7 == mode and not s._uint(mission+0xA4) & 1
-           and _screen(s,pc) == screen and live.authority(s) == player)
-    return Offer((level,manager,movie,lst,source),index,target,mission,title,rows)
+           and _dialog_stack(s,pc) == stack and live.authority(s) == player)
+    return Offer((level,manager,movie,lst,source),index,target,mission,title,rows,stack)

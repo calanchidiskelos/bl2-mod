@@ -100,7 +100,7 @@ class Engine:
                 raise PatchError("Concludi le altre operazioni prima di scegliere una missione.")
             if self.gate_active:
                 self._require_host(steam)
-            message = self.single.start(steam,quest,_backup)
+            message = self.single.start(steam,quest,_backup,orient=True)
             self.mission_status = self.single
             return self.report(message)
 
@@ -377,6 +377,8 @@ class EnginePanel:
                 self.draw()
             return
         self.action_pending = True
+        self._return_pid = (self.steam.get("pid") if self.page==9 and
+                            func in (self.engine.choose_one,self.engine.set_missions) else None)
         self.keyboard = None
         self.revision += 1
         context = self.steam.copy()
@@ -402,6 +404,7 @@ class EnginePanel:
             self.after(90, self._receive_action)
             return
         self.action_pending = False
+        pid,self._return_pid = getattr(self,"_return_pid",None),None
         self.engine_report(report)
         self.travel = report.travel
         if self.page == 8 and not self.travel:
@@ -421,6 +424,10 @@ class EnginePanel:
             else:
                 msg = report.message
             self.tell(msg)
+        if pid and not error and self.engine.missions_active:
+            handoff = getattr(self,"return_to_game",None)
+            if not handoff or not handoff(pid):
+                self.tell("Premi F8 per tornare al gioco e continuare.")
         self.draw()
         self.poll()
 
@@ -434,19 +441,26 @@ class EnginePanel:
             self.refresh_now()
 
     def request_single(self,quest):
-        if (self.page != 9 or self.quest_mode != "map" or self.engine.missions_active
+        if (self.page != 9 or self.quest_mode not in ("map","unknown") or self.engine.missions_active
                 or quest not in self.quest_list or not self.steam.get("pid")):
             return
-        prompt = (f"Accettare solo «{quest.title}»?\n\n"
-                  "Il pannello salva una copia dell’ultimo salvataggio. Se sei distante, proverà "
-                  "a spostarti vicino al punto esclamativo. Questo sostituisce il precedente punto "
-                  "di ritorno e può avviare eventi o esporti ai nemici.\n\n"
-                  "Torna al gioco con F8, chiudi il diario, fermati e mira al personaggio o alla bacheca. "
-                  "Il pannello usa E, le frecce e Invio solo per l’offerta scelta. "
-                  "Dopo l’accettazione chiudi il dialogo per tentare il rientro.\n\n"
-                  "Confermi la missione e l’eventuale spostamento del tuo personaggio?")
+        if self.steam.get("role","solo") not in ("solo","host"):
+            self.tell("Solo l’host può accettare missioni per la squadra.")
+            return
+        if not quest.dialog and (getattr(self,"ghost_active",False) or getattr(self,"ghost_pending",False)):
+            self.tell("Disattiva Noclip in Sblocco prima di raggiungere l’offerta.")
+            return
+        detail = ("La proposta è aperta. Il pannello torna a BL2 e usa le frecce e Invio "
+                  "solo se riconosce la missione. Il personaggio resta fermo." if quest.dialog else
+                  "Il pannello torna a BL2, prova ad avvicinarti se sei distante e orienta la visuale "
+                  "verso l’offerta. Usa E, le frecce e Invio solo per la missione scelta.\n\n"
+                  "Chiudi il diario e resta fermo a piedi. Lo spostamento può avviare eventi o esporti "
+                  "ai nemici e sostituisce il punto di ritorno. Dopo l’accettazione chiudi l’eventuale "
+                  "dialogo rimasto aperto per consentire il rientro.")
+        prompt = (f"Accettare solo «{quest.title}»?\n\n"+detail+
+                  "\n\nPrima di procedere il pannello verifica una copia dell’ultimo salvataggio.")
         if self.steam.get("role")=="host":
-            prompt = ("Si sposterà solo l’host. La missione può cambiare i progressi del gruppo.\n\n"+prompt)
+            prompt = ("La missione può cambiare i progressi del gruppo.\n\n"+prompt)
         self._action("Missione singola",prompt,self.engine.choose_one,quest)
 
     def request_missions(self):

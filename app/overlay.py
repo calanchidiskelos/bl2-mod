@@ -207,14 +207,38 @@ class Overlay:
 
     def _hide(self, focus):
         if not self._ready(focus):
-            return
+            return False
         self._pin(False)
-        if not self._ready(focus):
-            return
-        if focus == self._panel:
-            self._api.activate(self._game)
+        if not self._ready(focus) or self._api.foreground() != focus:
+            return False
+        if focus == self._panel and not self._api.activate(self._game):
+            return False
+        if self._api.foreground() != self._game:
+            return False
         self._api.show(self._panel,7)  # SW_SHOWMINNOACTIVE, still reachable on the taskbar.
-        self._hidden = True
+        self._hidden = bool(self._api.iconic(self._panel))
+        return self._hidden and self._api.foreground() == self._game
+
+    def return_to_game(self, pid) -> bool:
+        """One attempt from Tk after confirmation, only from our own foreground panel."""
+        api, panel, game = self._api, self._panel, self._game
+        steam = self.dashboard.steam
+        if (not api or not panel or not game or self.dashboard.closing
+                or type(pid) is not int or pid != self._pid
+                or steam.get("status") != "running" or steam.get("pid") != pid):
+            return False
+        try:
+            if self.root.grab_current() is not None or api.panel(self.root) != panel:
+                return False
+            focus = api.foreground()
+            if focus == game:
+                return bool(api.iconic(panel) and self._ready(game))
+            if focus != panel or api.iconic(panel):
+                return False
+            self._exit_armed = False
+            return self._hide(panel)
+        except (OSError,tk.TclError):
+            return False
 
     def _blocked(self):
         d = self.dashboard

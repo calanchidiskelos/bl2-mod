@@ -6,7 +6,7 @@ from pathlib import Path
 import re
 from zipfile import ZipFile, ZIP_DEFLATED
 
-VERSION = "0.5.4"
+VERSION = "0.5.5"
 
 
 @dataclass(frozen=True)

@@ -12,6 +12,7 @@ import solo_bl2 as live
 _WAIT = "Parla con un personaggio o apri una bacheca."
 _CHANGED = "Partita cambiata. Accettazione automatica spenta."
 _MANUAL = "Esito non verificato. Controlla il diario. Automazione spenta."
+_OPENING = 4.
 _ERRORS = live._ERRORS + (LookupError, TypeError, RuntimeError)
 
 
@@ -25,6 +26,7 @@ class SideQuests:
 
     def _reset(self):
         self._candidate = None
+        self._opening_until = None
         self._pending = None
         self._navigation = None
         self._sent = set()
@@ -95,13 +97,32 @@ class SideQuests:
             self._candidate = None
             return
         player = owner[2:]
-        offer = mission_offer.inspect(s,player,self._sent)
+        if self._opening_until is not None and now >= self._opening_until:
+            self.stop("Proposta non verificabile. Riaprila e riattiva l’accettazione.")
+            return
+        try:
+            offer = mission_offer.inspect(s,player,self._sent)
+            closed = offer is None and mission_offer._screen(s,player[0]) is None
+        except PatchError:
+            # Scaleform may expose the dialog before its list is initialized.
+            # Tolerate only initial reads, never a failed final check or a
+            # failure after navigation or acceptance has sent any input.
+            if self._steps or _process(s) != owner[0] or live.authority(s) != player:
+                raise
+            with self._lock:
+                if self._owner is owner:
+                    self._candidate = None
+                    if self._opening_until is None:
+                        self._opening_until = now + _OPENING
+                    self.note = "Attendo il caricamento della proposta. Nessun comando inviato."
+            return
         if offer is None:
-            if mission_offer._screen(s,player[0]) is None:
+            if closed:
                 self._reset()
                 self.note = _WAIT
             else:
                 self._candidate = None
+                self._opening_until = None
                 self.note = "Nessuna secondaria disponibile da accettare qui."
             return
         self.title = offer.title
@@ -118,6 +139,7 @@ class SideQuests:
             return
         if now-self._candidate[1] < .45:
             return
+        self._opening_until = None
         if self._steps >= 64:
             self.stop("Elenco non stabile. Controlla la bacheca manualmente.")
             return

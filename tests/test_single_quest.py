@@ -86,6 +86,87 @@ class SingleQuestTests(unittest.TestCase):
         self.assertEqual(self.home.call_args.args[2],self.identity)
         self.assertFalse(self.mod.active)
 
+    def test_f8_already_open_offer_never_turns_or_moves_even_when_distance_is_large(self):
+        self.close.return_value = False
+        quest = replace(self.quest,dialog=True,distance=834)
+        with patch.object(sq.sdk,"face_offer") as turn:
+            self.mod.start(self.steam,quest,self.backup,orient=True)
+            self.tick()
+            self.tick()
+            self.press.assert_called_once_with("accept")
+            self.s.journal((self.s.side,1,1))
+            self.tick()
+            self.assertFalse(self.mod.active)
+            self.assertIn(quest.title,self.mod.last)
+            turn.assert_not_called()
+            self.go.assert_not_called()
+            self.home.assert_not_called()
+            self.assertFalse(any(c.kwargs.get("change") for c in self.open.call_args_list))
+
+    def test_closed_selected_dialog_never_falls_back_to_an_interaction(self):
+        self.mod.start(self.steam,replace(self.quest,dialog=True),self.backup,orient=True)
+        self.hide()
+        self.tick()
+        self.tick(3)
+        self.assertFalse(self.mod.active)
+        self.press.assert_not_called()
+        self.go.assert_not_called()
+
+    def test_auto_orient_only_once_and_only_prompt_authorizes_interaction(self):
+        self.hide()
+        self.ready.return_value = False
+        self.mod.start(self.steam,self.quest,self.backup,orient=True)
+        with patch.object(sq.sdk,"face_offer") as turn:
+            self.focus.return_value = False
+            self.tick()
+            self.tick()
+            turn.assert_not_called()
+            self.focus.return_value = True
+            self.tick()
+            turn.assert_not_called()
+            self.tick()
+            self.assertTrue(self.open.call_args.kwargs["change"])
+            turn.assert_called_once()
+            self.assertEqual(turn.call_args.args[1:4],(self.identity,self.quest,self.marker))
+            self.assertTrue(turn.call_args.args[-1]())
+            self.tick()
+            self.tick()
+            turn.assert_called_once()
+            self.press.assert_not_called()
+            self.assertFalse(self.open.call_args.kwargs["change"])
+            self.ready.return_value = True
+            self.tick()
+            self.tick()
+            self.press.assert_called_once_with("use")
+            self.show()
+            with patch.object(sq.mission_offer,"inspect",return_value=None):
+                self.tick()
+            self.assertTrue(self.mod.active)
+            self.tick()
+            self.tick()
+            self.assertEqual(self.press.call_args_list,[call("use"),call("accept")])
+            self.s.journal((self.s.side,1,1))
+            self.tick()
+            self.assertFalse(self.mod.active)
+
+    def test_auto_orient_never_moves_while_running_or_after_party_acceptance(self):
+        self.hide()
+        self.ready.return_value = False
+        self.mod.start(self.steam,self.quest,self.backup,orient=True)
+        self.stationary.side_effect = PatchError("Movimento")
+        with patch.object(sq.sdk,"face_offer") as turn:
+            self.tick()
+            self.tick()
+            turn.assert_not_called()
+            self.assertIn("Fermati",self.mod.note)
+            self.stationary.side_effect = None
+            self.tick()
+            self.s.journal((self.s.side,1,1))
+            self.tick()
+            self.assertFalse(self.mod.active)
+            turn.assert_not_called()
+            self.press.assert_not_called()
+
     def test_external_acceptance_in_aim_opening_or_dialog_ends_even_without_focus(self):
         s = self.s
         self.steam["role"] = "host"

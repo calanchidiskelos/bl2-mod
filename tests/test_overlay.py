@@ -120,6 +120,73 @@ class OverlayTests(unittest.TestCase):
         self.pressed = -32768 if down else 0
         self.overlay._tick()
 
+    def test_return_to_game_once_after_confirmation_without_keys_or_retries(self):
+        self.tick()
+        self.dashboard.action_pending = True
+        self.api.GetAsyncKeyState.reset_mock()
+        self.root.after.reset_mock()
+        self.assertIs(self.overlay.return_to_game(12),True)
+        self.assertEqual(self.focus,self.game)
+        self.assertIn(self.panel,self.minimized)
+        self.assertIs(self.overlay.return_to_game(12),True)
+        self.api.SetForegroundWindow.assert_called_once_with(self.game)
+        self.api.ShowWindow.assert_called_once_with(self.panel,7)
+        self.api.GetAsyncKeyState.assert_not_called()
+        self.root.after.assert_not_called()
+
+    def test_return_to_game_rejects_foreign_focus_dialog_and_visible_panel_over_game(self):
+        self.tick()
+        for self.focus in (self.foreign,self.modal,None,self.game):
+            self.assertIs(self.overlay.return_to_game(12),False)
+        self.focus = self.panel
+        self.root.grab_current.return_value = Mock()
+        self.assertIs(self.overlay.return_to_game(12),False)
+        self.api.SetForegroundWindow.assert_not_called()
+        self.api.ShowWindow.assert_not_called()
+
+    def test_return_to_game_requires_same_running_process_and_verified_windows(self):
+        self.assertIs(self.overlay.return_to_game(12),False)
+        self.tick()
+        for pid in (None,True,12.,24):
+            self.assertIs(self.overlay.return_to_game(pid),False)
+        for condition in (patch.dict(self.dashboard.steam,pid=24),
+                          patch.dict(self.dashboard.steam,status="installed"),
+                          patch.object(self.dashboard,"closing",True),
+                          patch.dict(self.owners,{self.game:24}),
+                          patch.object(self,"title","Launcher"),
+                          patch.object(self,"disabled",{self.game}),
+                          patch.object(self,"minimized",{self.game})):
+            with condition:
+                self.assertIs(self.overlay.return_to_game(12),False)
+        self.api.GetAncestor.return_value = self.modal
+        self.assertIs(self.overlay.return_to_game(12),False)
+        self.overlay.stop()
+        self.assertIs(self.overlay.return_to_game(12),False)
+        self.api.SetForegroundWindow.assert_not_called()
+        self.api.ShowWindow.assert_not_called()
+
+    def test_return_to_game_aborts_when_focus_changes_while_unpinning(self):
+        self.tick()
+        def switch(*args):
+            self.focus = self.foreign
+            return True
+        self.api.SetWindowPos.side_effect = switch
+        self.assertIs(self.overlay.return_to_game(12),False)
+        self.api.SetForegroundWindow.assert_not_called()
+        self.api.ShowWindow.assert_not_called()
+
+    def test_failed_focus_return_leaves_panel_available_for_manual_f8(self):
+        self.tick()
+        self.api.SetForegroundWindow.side_effect = lambda _:False
+        self.assertIs(self.overlay.return_to_game(12),False)
+        self.api.SetForegroundWindow.assert_called_once_with(self.game)
+        self.api.ShowWindow.assert_not_called()
+        self.assertEqual(self.focus,self.panel)
+        self.api.SetForegroundWindow.side_effect = self.activate
+        self.tick(True)
+        self.api.ShowWindow.assert_called_once_with(self.panel,7)
+        self.assertEqual(self.focus,self.game)
+
     def enable_exit(self):
         self.focus = self.game
         self.dashboard.steam["role"] = "host"

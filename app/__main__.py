@@ -597,6 +597,7 @@ def main():
     root.title(manager.PANEL_TITLE)
     dashboard=Dashboard(root,scale)
     overlay=Overlay(root,dashboard)
+    dashboard.return_to_game=overlay.return_to_game
     try:
         overlay.start()
         root.mainloop()

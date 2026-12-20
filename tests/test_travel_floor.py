@@ -1,4 +1,5 @@
 """Read-only static BL2 mesh fixtures. No process access, files or teleport."""
+from math import hypot
 from pathlib import Path
 import struct
 import sys
@@ -158,6 +159,59 @@ class SnapshotTests(unittest.TestCase):
             with self.subTest(address=address), patch.object(m,"_read",side_effect=mutate), \
                     self.assertRaises(PatchError):
                 arrivals(m)
+
+
+class OfferPointTests(unittest.TestCase):
+    def setUp(self):
+        self.mesh = Mesh()
+        self.mesh.set(SIZES,"ff8xI",22.,220.,0)
+        self.goal = (-16.,100.,170.)
+
+    def points(self, height=80., radius=42.):
+        data = floor._snapshot(self.mesh,WORLD,LEVEL)
+        return list(floor.offer_points(data,height,radius,self.goal))
+
+    def test_move_out_from_116_to_at_least_126_on_same_sloped_face(self):
+        for i,(x,y,z) in enumerate(POINTS):
+            self.mesh.set(VERTICES+12*i,"fff",x,y,z+x/4)
+        data = floor._snapshot(self.mesh,WORLD,LEVEL)
+        centers = list(floor._candidates(data,80.,42.,inset=True))
+        self.assertEqual(centers,[(100.,100.,170.),(200.,300.,195.)])
+        points = self.points()
+        self.assertTrue(points)
+        for x,y,z in points:
+            self.assertGreater(x,100.)
+            self.assertGreaterEqual(hypot(x+16.,y-100.),126.)
+            self.assertAlmostEqual(z,145.+x/4)
+            # The smaller agent layer adds another 20 units to the inset.
+            self.assertGreaterEqual(min(x,y,(1200.-4*x-3*y)/5),42.+4+20)
+        self.assertEqual(list(floor._candidates(data,80.,42.,inset=True)),centers)
+
+    def test_no_room_beyond_center_with_extra_clearance(self):
+        for i,(x,y,z) in enumerate(POINTS):
+            self.mesh.set(VERTICES+12*i,"fff",x*.67,y*.67,z)
+        self.goal = (-49.,67.,145.)
+        self.assertEqual(self.points(),[])
+        self.mesh.set(SIZES,"ff8xI",42.,220.,0)
+        self.assertTrue(self.points())
+
+    def test_skip_distant_centers_and_handle_goal_on_center(self):
+        self.goal = (-26.,100.,145.)
+        self.assertEqual(self.points(),[])
+        self.goal = (100.,100.,145.)
+        self.assertTrue(self.points(radius=30.))
+
+    def test_require_connected_face_headroom_and_supported_size(self):
+        for address,fmt,value in ((FACES+24,"H",NONE),(FACES+12,"H",1),
+                                  (SIZES,"f",20.),(SIZES+4,"f",199.)):
+            self.mesh = Mesh()
+            self.mesh.set(SIZES,"ff8xI",22.,220.,0)
+            self.mesh.set(address,fmt,value)
+            with self.subTest(address=address):
+                self.assertEqual(self.points(),[])
+        for height,radius in ((34.,42.),(80.,71.)):
+            with self.subTest(height=height,radius=radius), self.assertRaises(PatchError):
+                self.points(height,radius)
 
 
 class GeometryTests(unittest.TestCase):

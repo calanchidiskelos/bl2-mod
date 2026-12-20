@@ -198,6 +198,68 @@ class OfferTests(unittest.TestCase):
         s.put(s.stack,"I",0)
         self.assertIsNone(self.inspect())
 
+    def test_passive_echo_on_either_side_preserves_the_local_dialog_api(self):
+        s = self.s
+        echo = s.obj("EchoVersionGFxMovie")
+        s.put(s.manager+0x58,"III",s.stack,2,4)
+        for pair in ((echo,s.movie),(s.movie,echo)):
+            with self.subTest(stack=pair):
+                s.put(s.stack,"II",*pair)
+                self.assertEqual(offers._screen(s,s.pc),(s.manager,s.movie))
+                offer = self.inspect()
+                self.assertEqual(offer.screen,(s.level,s.manager,s.movie,s.lst,s.source))
+                self.assertEqual((offer.mission,offer.action),(s.side,"accept"))
+                self.assertEqual(self.inspect(),offer)
+                for field,value in ((s.movie+0x3E4,1),(s.side+0xA4,3)):
+                    original = s._uint(field)
+                    s.put(field,"I",value)
+                    self.assertIsNone(self.inspect())
+                    s.put(field,"I",original)
+
+    def test_reject_blocking_echo_ambiguous_stacks_or_any_other_movie(self):
+        s = self.s
+        echo = s.obj("EchoVersionGFxMovie")
+        s.put(s.manager+0x58,"III",s.stack,2,2)
+        s.put(s.stack,"II",s.movie,echo)
+        for offset,mask in ((0x1D8,0x20),(0xC8,0x100),(0xC8,0x2000)):
+            with self.subTest(offset=offset,mask=mask):
+                s.put(echo+offset,"I",mask)
+                self.assertIsNone(self.inspect())
+                self.assertIsNone(offers._screen(s,s.pc))
+                s.put(echo+offset,"I",0)
+        with patch.dict(s.objects,{s._uint(echo+0x20):s.pc}),self.assertRaises(PatchError):
+            self.inspect()
+        for kind in ("QuestAcceptGFxMovie","QuestRewardGFxMovie","PauseGFxMovie","StatusMenuExGFxMovie"):
+            with self.subTest(kind=kind),patch.dict(s.classes,{echo:kind}):
+                self.assertIsNone(self.inspect())
+        s.put(s.stack,"II",s.movie,s.movie)
+        self.assertIsNone(self.inspect())
+        s.put(s.manager+0x58,"III",s.stack,3,3)
+        s.put(s.stack,"III",s.movie,echo,s.obj("EchoVersionGFxMovie"))
+        self.assertIsNone(self.inspect())
+
+    def test_replaced_reordered_or_newly_blocking_echo_invalidates_snapshot(self):
+        s = self.s
+        echo = s.obj("EchoVersionGFxMovie")
+        other = s.obj("EchoVersionGFxMovie")
+        s.put(s.manager+0x58,"III",s.stack,2,2)
+        s.put(s.stack,"II",s.movie,echo)
+        before = self.inspect()
+        read = s._read
+        for field,fmt,values in ((s.stack+4,"I",(other,)),(s.stack,"II",(echo,s.movie)),
+                                 (s.manager+0x5C,"I",(1,)),(echo+0xC8,"I",(0x2000,))):
+            def replace(address,size):
+                data = read(address,size)
+                if address == s.side+0x800:
+                    s.put(field,fmt,*values)
+                return data
+            previous = s._unpack(fmt,field)
+            with self.subTest(field=field),patch.object(s,"_read",side_effect=replace):
+                with self.assertRaises(PatchError):
+                    self.inspect()
+            self.assertNotEqual(before,self.inspect())
+            s.put(field,fmt,*previous)
+
     def test_only_npc_or_recognized_board_in_current_world(self):
         s = self.s
         s.put(s.movie+0x3A4,"I",0)

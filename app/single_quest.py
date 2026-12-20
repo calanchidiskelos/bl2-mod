@@ -42,7 +42,7 @@ class SingleQuest:
             self.note = note
             return note
 
-    def start(self,steam,quest,backup):
+    def start(self,steam,quest,backup,*,orient=False):
         with self.lock:
             if self.active:
                 raise PatchError("Concludi la selezione in corso.")
@@ -51,7 +51,7 @@ class SingleQuest:
             ident,pos = sdk.context(s,steam)
             marker = sdk.resolve(s,ident,pos,quest)
             mission_index = s._uint(marker.mission+0x20)
-            close = sdk.nearby(s,ident,pos,marker)
+            close = quest.dialog or sdk.nearby(s,ident,pos,marker)
             if close is False and quest.distance < 360:
                 raise PatchError("Distanza cambiata. Aggiorna la lista.")
         backup()
@@ -64,12 +64,15 @@ class SingleQuest:
             self.mission_index = mission_index
             self.title, self.last = quest.title,""
             self.trip = self.candidate = self.navigation = None
-            self.phase = "aim" if close else "arrive"
+            self.phase = "dialog" if quest.dialog else "aim" if close else "arrive"
+            self.orient = bool(orient and not quest.dialog)
+            self.turned = False
+            self.opening_until = None
             self.allow_move = not close
             self.steps = 0
             self.deadline = monotonic()+60
-            self.note = ("Torna a BL2, avvicinati e mira all’offerta scelta." if self.phase=="aim" else
-                         "Torna in BL2 con F8. Chiudi il diario e fermati a piedi.")
+            self.note = ("Lascia aperta la proposta. Verifico la missione selezionata." if quest.dialog else
+                         "Chiudi il diario e resta fermo a piedi. Attendi la verifica del punto esclamativo.")
             return self.note
 
     def _recorded(self,s,token,now):
@@ -136,7 +139,13 @@ class SingleQuest:
                 self.trip = None
                 self.stop("Missione accettata. Rientro eseguito.")
             return
-        screen = mission_offer._screen(s,player[0])
+        try:
+            screen = mission_offer._screen(s,player[0])
+        except PatchError:
+            if self.phase!="opening":
+                raise
+            self.note = "Attendo il caricamento della proposta."
+            return
         if screen is None:
             if self.phase == "dialog":
                 # The menu can close just before the journal update arrives.
@@ -154,6 +163,13 @@ class SingleQuest:
                 self.note = "Chiudi i menu di gioco e fermati a piedi."
                 return
             marker = sdk.resolve(s,self.identity,pos,self.quest)
+            if self.phase=="arrive" or (self.orient and not self.turned):
+                try:
+                    sdk.tp._stationary(s,player[1])
+                except PatchError:
+                    self.candidate = None
+                    self.note = "Fermati a piedi su terreno stabile e disattiva Noclip."
+                    return
             if self.phase=="arrive" and not sdk.nearby(s,self.identity,pos,marker):
                 if not self.allow_move or self.trip:
                     self.stop("Distanza cambiata. Scegli di nuovo l’offerta.")
@@ -173,13 +189,37 @@ class SingleQuest:
                     self.candidate = None
                     self.phase = "aim"
                     self.deadline = monotonic()+45
-                    self.note = "Mira al punto esclamativo finché compare il comando Usa."
+                    self.note = "Arrivo eseguito. Resta fermo mentre verifico l’offerta."
                 return
             self.phase = "aim"
             if not mission_use.ready(s,player,marker):
+                if self.orient and not self.turned and sdk.nearby(s,self.identity,pos,marker):
+                    if not self._stable(("face",marker.source,marker.mission),now):
+                        self.note = "Verifico la direzione del punto esclamativo."
+                        return
+                    self.candidate = None
+                    try:
+                        keys = MissionKeys(s.pid)
+                    except PatchError:
+                        self.note = "Rilascia i tasti e il mouse per orientare la visuale."
+                        return
+                    # Keep movement and interaction separate. An orientation is
+                    # never evidence that E targets the intended NPC or board.
+                    def can_turn():
+                        return pending() and keys.check() and allowed()
+                    self.turned = True
+                    try:
+                        sdk.face_offer(s,self.identity,self.quest,marker,can_turn)
+                    except PatchError:
+                        if self.token is token and self.phase=="aim":
+                            self.note = "Visuale non confermata. Mira all’offerta scelta."
+                    else:
+                        self.note = "Controllo che BL2 mostri il comando per l’offerta scelta."
+                    return
                 self.candidate = None
-                self.note = "Mira alla fonte selezionata. Puoi anche aprire la proposta manualmente."
+                self.note = "Comando E non rilevato. Mira al personaggio o apri la proposta manualmente."
                 return
+            self.turned = True
             if not self._stable(("use",marker),now):
                 return
             try:
@@ -201,8 +241,19 @@ class SingleQuest:
                     keys.press("use")
             return
 
-        offer = mission_offer.inspect(s,player,only=self.marker)
+        try:
+            offer = mission_offer.inspect(s,player,only=self.marker)
+        except PatchError:
+            if self.phase!="opening":
+                raise
+            offer = None
         if not offer:
+            if self.phase=="opening":
+                if self.opening_until is None:
+                    self.opening_until = min(self.deadline,now+2)
+                if now<self.opening_until:
+                    self.note = "Verifico la proposta appena aperta. Nessun Invio."
+                    return
             if not self._recorded(s,token,now) and self.token is token:
                 self.stop("Proposta diversa o non disponibile. Nessun Invio.")
             return
@@ -253,7 +304,8 @@ class SingleQuest:
             now = monotonic()
             if not steam.get("pid") or steam.get("folder") != self.folder:
                 raise PatchError("Sessione terminata.")
-            change = now < self.deadline and (self.phase=="return" or (self.phase=="arrive" and self.allow_move))
+            change = now < self.deadline and (self.phase=="return" or (self.phase=="arrive" and self.allow_move)
+                                               or (self.phase=="aim" and self.orient and not self.turned))
             with live._session(self.folder,change=change) as s:
                 identity,pos = sdk.context(s,steam)
                 if self.identity!=identity:

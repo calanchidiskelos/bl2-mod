@@ -85,6 +85,71 @@ class SideQuestTests(unittest.TestCase):
             self.tick()
         self.press.assert_called_once_with("down")
 
+    def test_uninitialized_dialog_waits_for_two_fresh_observations(self):
+        self.start()
+        self.tick()
+        self.offers.inspect.side_effect = PatchError("Elenco non pronto")
+        self.tick()
+        self.assertTrue(self.mod.active)
+        self.assertIn("Nessun comando",self.mod.note)
+        self.offers.inspect.side_effect = None
+        self.tick()
+        self.keys.assert_not_called()
+        self.tick()
+        self.press.assert_called_once_with("accept")
+
+    def test_read_retry_deadline_never_slides_or_permits_input_after_expiry(self):
+        self.start()
+        self.offers.inspect.side_effect = PatchError("Elenco non pronto")
+        self.tick()
+        self.tick(2.)
+        self.assertTrue(self.mod.active)
+        self.offers.inspect.side_effect = None
+        self.tick(2.1)
+        self.tick()
+        self.assertFalse(self.mod.active)
+        self.keys.assert_not_called()
+
+    def test_failed_offer_with_lost_authority_immediately_disarms(self):
+        self.start()
+        self.offers.inspect.side_effect = PatchError("Elenco non pronto")
+        with patch.object(auto.live,"authority",side_effect=[self.player,PatchError("Client")]):
+            self.tick()
+        self.assertFalse(self.mod.active)
+        self.keys.assert_not_called()
+
+    def test_final_offer_read_error_cannot_be_retried(self):
+        self.start()
+        self.offers.inspect.side_effect = [self.first,self.first,PatchError("Cambiata")]
+        self.tick()
+        self.tick()
+        self.assertFalse(self.mod.active)
+        self.press.assert_not_called()
+
+    def test_no_retry_after_navigation_or_failed_confirmation(self):
+        for offer in (self.first,self.second):
+            with self.subTest(action=offer.action):
+                self.start()
+                self.offers.inspect.return_value = offer
+                self.tick()
+                self.tick()
+                with patch.object(self.offers,"inspect",side_effect=PatchError("Cambiata")), \
+                        patch.object(self.offers,"journal",side_effect=PatchError("Diario inaccessibile")):
+                    self.tick()
+                self.assertFalse(self.mod.active)
+                self.press.assert_called_once_with(offer.action)
+                self.press.reset_mock()
+
+    def test_replaced_passive_overlay_requires_a_fresh_stable_candidate(self):
+        self.start()
+        self.offers.inspect.return_value = replace(self.first,stack=(11,12))
+        self.tick()
+        self.offers.inspect.return_value = replace(self.first,stack=(11,13))
+        self.tick()
+        self.keys.assert_not_called()
+        self.tick()
+        self.press.assert_called_once_with("accept")
+
     def test_two_offers_wait_for_journal_and_each_new_selection(self):
         self.start()
         self.tick()
