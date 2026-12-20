@@ -1,6 +1,6 @@
 # BL2 Mod
 
-Pannello esterno per Borderlands 2 su Windows e Steam. La versione 0.3.0 include cinque mod e i comandi della sessione. Le modifiche in partita sono sperimentali.
+Pannello esterno per Borderlands 2 su Windows e Steam. La versione 0.3.1 include cinque mod, i comandi della sessione e l'installazione automatica di PythonSDK. Le modifiche in partita sono sperimentali.
 
 | Mod | Funzione | Uso |
 |---|---|---|
@@ -12,7 +12,7 @@ Pannello esterno per Borderlands 2 su Windows e Steam. La versione 0.3.0 include
 
 ## Avvio rapido
 
-1. Estrai la cartella completa e apri **Avvia BL2 Mod.cmd**. Servono Python e Tkinter. Il pannello usa la libreria standard e non scarica file.
+1. Estrai la cartella completa e apri **Avvia BL2 Mod.cmd**. Il pannello richiede Python con Tkinter. Per installare PythonSDK nel gioco attiva **Impostazioni → Automazione dei file**.
 2. Apri **Libreria mod**, scegli una mod e leggi la sua guida. In Bottino e Nemici seleziona **Abilita mod**, scegli le opzioni e premi **Salva impostazioni**. In Basta Uno basta confermare l'interruttore **Tutte le zone**.
 3. Per le mod che richiedono PythonSDK controlla lo stato del componente nella scheda della mod. **Componente attivo** significa che il modulo risponde dal gioco. La preferenza salvata resta separata dallo stato del componente.
 
@@ -20,11 +20,13 @@ Le tre nuove mod partono disattivate. Il pannello può salvare le impostazioni a
 
 Se l'avviatore non trova Python, esegui `python -I -B app` dalla cartella del progetto. Usa Tab e Invio per i controlli, Esc per tornare indietro e F5 per aggiornare.
 
-## Componenti locali
+## Installazione automatica di PythonSDK
 
-**Impostazioni → Automazione dei file** controlla la cartella Steam all'avvio, ai cambi di stato del gioco e con F5. L'opzione è inizialmente disattivata nelle copie nuove. Prepara i moduli mancanti di Offline, Basta Uno, Bottino e Nemici dai sorgenti inclusi. Puoi anche usare **Crea componente** in una singola scheda. I file esistenti vengono conservati e le differenze segnalate.
+L'automazione è disattivata nelle copie nuove. **Se era già attiva, dopo l'aggiornamento resta attiva e comprende anche il download di PythonSDK.** Il pannello controlla la cartella Steam all'avvio, ai cambi di stato del gioco e con F5.
 
-Per usare il caricatore da un archivio locale leggi [Componenti](componenti/README.md). Il gioco carica i nuovi moduli all'avvio. Disattivare l'automazione interrompe i controlli automatici e lascia i file già presenti.
+Se manca il caricatore, BL2 Mod cerca `componenti/willow2-sdk.zip`. Se manca anche lo ZIP, lo scarica dalla [release ufficiale di Willow2 Mod Manager 3.8](https://github.com/bl-sdk/willow2-mod-manager/releases/tag/v3.8) e lo conserva in `componenti`. Verifica dimensione e impronta SHA-256 prima di installare PythonSDK **solo a gioco chiuso**. Se stai giocando, lascia aperto il pannello e chiudi BL2 quando preferisci. Prima di riavviare il gioco controlla l'esito nel **Registro**. Premi F5 per riprovare.
+
+L'automazione crea anche i moduli mancanti di Offline, Basta Uno, Bottino e Nemici dai sorgenti inclusi. Puoi usare **Crea componente** nella scheda della singola mod. Il pannello segnala eventuali conflitti e conserva i file esistenti anche se disattivi l'automazione. Leggi la [guida ai componenti](componenti/README.md) per usare uno ZIP locale o risolvere un errore.
 
 ## Sessione
 

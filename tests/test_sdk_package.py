@@ -71,6 +71,7 @@ class AutomationTests(unittest.TestCase):
         exe.touch()
         self.flag = Path(temp.name) / "automazione.local.json"
         self.enterContext(patch.object(file_sync, "_FLAG", self.flag))
+        self.enterContext(patch.object(file_sync.local_sdk, "ensure_installed", return_value="SDK simulato"))
         self.info = {"folder": str(self.root), "status": "installed", "build": "9218157", "pid": None}
         self.enterContext(patch.object(component.steam_bl2, "probe", return_value=self.info))
 

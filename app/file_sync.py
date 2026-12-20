@@ -1,10 +1,11 @@
-"""Local installation of missing mod files. No downloads or game commands."""
+"""Opt-in preparation of BL2 components and the official Willow2 SDK."""
 import os
 from pathlib import Path
 import threading
 
 from deathtrap import PatchError
 import game_install
+import local_sdk
 import offline_component
 
 _FLAG = Path(__file__).resolve().parents[1] / "automazione.local.json"
@@ -35,7 +36,7 @@ def set_enabled(value):
             raise PatchError("Impossibile salvare la preferenza di automazione.") from exc
 
 
-def sync(steam):
+def sync(steam, progress=None):
     """Check at launch, when the game closes, and on an explicit refresh."""
     if not enabled() or steam.get("status") not in {"installed", "running"}:
         return ""
@@ -56,16 +57,11 @@ def sync(steam):
                 results.append(label + " · " + message.partition(". ")[0])
             except PatchError as exc:
                 results.append(label + " · " + str(exc))
-        # Only try the separately supplied, hash-verified offline distribution.
-        # If absent, the new .sdkmod simply waits for the loader.
-        archive = _FLAG.parent / "componenti" / "willow2-sdk.zip"
-        if archive.is_file():
-            from local_sdk import install_if_available
-            note = install_if_available(root)
-            if note:
-                results.append(note)
-        elif not (root / offline_component._DLL).is_file():
-            results.append("PythonSDK assente.")
+        try:
+            note = local_sdk.ensure_installed(root, progress)
+        except PatchError as exc:
+            note = str(exc)
+        results.insert(0, note)
         return "  /  ".join(results)
     except PatchError as exc:
         return str(exc)

@@ -75,8 +75,8 @@ class SessionPanel:
             title = "Crea componente"
             question = ("Creare il file mancante nella cartella Steam verificata di Borderlands 2?\n\n"
                         "sdk_mods/bl2_mod_offline.sdkmod\n\n"
-                        "Il pannello crea solo questo file, senza scaricare nulla o sovrascrivere file "
-                        "esistenti. Serve PythonSDK, che il pannello non installa.")
+                        "Questo comando crea solo il modulo Offline. Per installare PythonSDK "
+                        "puoi attivare l’automazione dei file nelle Impostazioni.")
             wait = "Creazione del componente locale in corso…"
         elif not pid or not self.can_offline:
             return
@@ -186,8 +186,8 @@ class SessionPanel:
             self.button(end-183, y+11, 166, "Crea componente",
                         (lambda: self.request_offline(create=True)) if create else None, "soft", "save")
             self.txt(x+18, y+60+gap, "sdk_mods/bl2_mod_offline.sdkmod", 14, GOLD, "m")
-            self.txt(x+18, y+85+gap, "BL2 Mod crea solo i file mancanti. Se hai PythonSDK 3.8 in locale, "
-                     "metti willow2-sdk.zip in componenti e attiva l’automazione in Impostazioni.",
+            self.txt(x+18, y+85+gap, "Con l’automazione attiva nelle Impostazioni, il pannello scarica "
+                     "e installa PythonSDK a gioco chiuso se manca. Premi F5 per riprovare.",
                      14, DIM, anchor="nw", wrap=width-36)
             note = "Tentativo sperimentale. La sessione potrebbe restare bloccata. Steam mantiene le sue impostazioni."
         else:

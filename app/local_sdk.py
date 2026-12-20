@@ -1,11 +1,16 @@
-"""Verify and unpack an optional, user-supplied Willow2 SDK v3.8 ZIP locally."""
+"""Install the pinned Willow2 Mod Manager release from cache or official GitHub."""
 from hashlib import sha256
+from http.client import HTTPException
 from io import BytesIO
 import os
 from pathlib import Path
 import re
 import stat
 import tempfile
+import time
+from urllib.error import HTTPError
+from urllib.parse import urlsplit
+from urllib.request import HTTPRedirectHandler, Request, build_opener
 from zipfile import BadZipFile, ZipFile
 
 from deathtrap import PatchError
@@ -13,11 +18,16 @@ import steam_bl2
 
 
 _ARCHIVE = Path(__file__).resolve().parents[1] / "componenti" / "willow2-sdk.zip"
+_URL = "https://github.com/bl-sdk/willow2-mod-manager/releases/download/v3.8/willow2-sdk.zip"
+_HOSTS = {"github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com"}
 _SIZE = 12_812_753
 _DIGEST = "e1862ddb282cf845369c9ca1ca70ac180d6104cce25d8a133557fc74e157b4c7"
 _LOADER = "binaries/win32/plugins/pyunrealsdk.dll"
-_LATER = "Chiudi BL2 per completare l’installazione locale di PythonSDK. F5 ripete il controllo."
+_LATER = "Chiudi BL2 per installare PythonSDK. Tieni aperto il pannello o riprova con F5."
 _INVALID = "Serve lo ZIP ufficiale Willow2 SDK 3.8 integro. Nessun file installato."
+_NETWORK = "Download di PythonSDK interrotto. Verifica la connessione e riprova con F5."
+_SOURCE = "Origine del download di PythonSDK non riconosciuta. Operazione annullata."
+_CACHE_ERROR = "Impossibile salvare PythonSDK. Verifica la cartella componenti e riprova con F5."
 _UNSAFE = "Percorso non sicuro o collegato. Installazione di PythonSDK annullata."
 _CONFLICT = "Esistono file diversi da quelli dello ZIP. Nessun file sostituito."
 _RESERVED = re.compile(r"(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\..*)?", re.I)
@@ -33,6 +43,84 @@ def _stat(path):
     return info
 
 
+def _check_url(url):
+    parts = urlsplit(url)
+    if parts.scheme != "https" or parts.netloc.lower() not in _HOSTS:
+        raise PatchError(_SOURCE)
+
+
+class _ReleaseRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        _check_url(newurl)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _check_bytes(data):
+    if len(data) != _SIZE or sha256(data).hexdigest() != _DIGEST:
+        raise PatchError(_INVALID)
+    return data
+
+
+def _fetch():
+    """Fetch only one release. Keep partial or unverified bytes off disk."""
+    request = Request(_URL, headers={"User-Agent": "BL2-Mod", "Accept-Encoding": "identity"})
+    try:
+        deadline = time.monotonic() + 120
+        with build_opener(_ReleaseRedirect()).open(request, timeout=20) as response:
+            _check_url(response.geturl())
+            size = response.headers.get("Content-Length")
+            if response.status != 200 or (size is not None and size != str(_SIZE)):
+                raise PatchError(_INVALID)
+            data = bytearray()
+            while len(data) <= _SIZE:
+                if time.monotonic() > deadline:
+                    raise PatchError(_NETWORK)
+                chunk = response.read(min(128 * 1024, _SIZE + 1 - len(data)))
+                if not chunk:
+                    break
+                data.extend(chunk)
+            return _check_bytes(bytes(data))
+    except HTTPError as exc:
+        exc.close()
+        raise PatchError(f"Download di PythonSDK non riuscito (HTTP {exc.code}). Riprova con F5.") from exc
+    except (OSError, HTTPException) as exc:
+        raise PatchError(_NETWORK) from exc
+
+
+def _cache_folder():
+    folder = _ARCHIVE.parent
+    info = _stat(folder)
+    if (info and not stat.S_ISDIR(info.st_mode)) or folder.resolve() != folder:
+        raise PatchError(_UNSAFE)
+    return folder
+
+
+def _download():
+    _cache_folder()
+    data = _check_bytes(_fetch())
+    folder = _cache_folder()
+    folder.mkdir(exist_ok=True)
+    out = tempfile.NamedTemporaryFile(dir=folder, suffix=".tmp", delete=False)
+    tmp = Path(out.name)
+    try:
+        with out:
+            out.write(data)
+            out.flush()
+            os.fsync(out.fileno())
+        _cache_folder()
+        if _stat(_ARCHIVE) is None:
+            try:
+                if os.name == "nt":
+                    os.rename(tmp, _ARCHIVE)
+                else:
+                    os.link(tmp, _ARCHIVE)
+            except FileExistsError:
+                pass  # Another panel may have finished first. Recheck below.
+    finally:
+        tmp.unlink(missing_ok=True)
+    _verified()
+
+
 def _verified():
     info = _stat(_ARCHIVE)
     if not info:
@@ -41,10 +129,29 @@ def _verified():
         raise PatchError(_UNSAFE)
     if info.st_size != _SIZE:
         raise PatchError(_INVALID)
-    data = _ARCHIVE.read_bytes()
-    if len(data) != _SIZE or sha256(data).hexdigest() != _DIGEST:
-        raise PatchError(_INVALID)
-    return data
+    return _check_bytes(_ARCHIVE.read_bytes())
+
+
+def ensure_installed(root: Path, progress=None) -> str:
+    """Called only by file automation, never by startup diagnostics or a mod toggle."""
+    try:
+        loader = _check_path(root, Path("Binaries/Win32/Plugins/pyunrealsdk.dll"))
+        if loader and not stat.S_ISREG(loader.st_mode):
+            raise PatchError(_CONFLICT)
+        if loader and not _ARCHIVE.is_file():
+            return "PythonSDK già presente."
+        if not _closed(root):
+            return "PythonSDK già presente." if loader else _LATER
+        _cache_folder()
+        if _stat(_ARCHIVE) is None:
+            if progress:
+                progress("Download di PythonSDK 3.8 da GitHub in corso…")
+            _download()
+        if progress:
+            progress("Verifica e installazione di PythonSDK 3.8 in corso…")
+        return install_if_available(root) or "Archivio di PythonSDK non trovato. Riprova con F5."
+    except OSError as exc:
+        raise PatchError(_CACHE_ERROR) from exc
 
 
 def _closed(root):
@@ -153,7 +260,7 @@ def install_if_available(root: Path) -> str:
                     os.link(tmp, target)
             finally:
                 tmp.unlink(missing_ok=True)
-        return "PythonSDK 3.8 installato dallo ZIP locale. Avvia BL2 per caricarlo."
+        return "PythonSDK 3.8 installato. Avvia BL2 per caricarlo."
     except (BadZipFile, NotImplementedError, EOFError) as exc:
         raise PatchError(_INVALID) from exc
     except OSError as exc:

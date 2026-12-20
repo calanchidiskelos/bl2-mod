@@ -47,6 +47,7 @@ class GameInstallTests(unittest.TestCase):
         self.info = {"folder": str(self.root), "build": "9218157", "status": "running", "pid": 42}
         self.probe = self.enterContext(patch.object(offline.steam_bl2, "probe", return_value=self.info))
         self.enterContext(patch.object(file_sync, "_FLAG", tmp / "automazione.local.json"))
+        self.enterContext(patch.object(file_sync.local_sdk, "ensure_installed", return_value="SDK simulato"))
         self.config = Mock()
         self.config.ready.return_value = False
         self.enterContext(patch.dict(sys.modules, {"mod_config": self.config}))

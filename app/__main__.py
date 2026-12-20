@@ -120,7 +120,7 @@ class Dashboard(SessionPanel, GatePanel, LootPanel, MobPanel, RobotPanel, Surfac
         self.sync_key=None
         if not self.busy:
             self.poll()
-        self.tell("Aggiornamento dei dati locali in corso")
+        self.tell("Aggiornamento in corso…")
 
     def poll(self):
         if self.busy or self.confirming or self.escaping:return
@@ -140,7 +140,7 @@ class Dashboard(SessionPanel, GatePanel, LootPanel, MobPanel, RobotPanel, Surfac
             try:
                 s=steam_bl2.probe(folder)
                 key=(s.get("folder"),s.get("status"),s.get("build"))
-                note=file_sync.sync(s) if auto and previous_key!=key else ""
+                note=file_sync.sync(s, self.inbox.put) if auto and previous_key!=key else ""
                 a=map_bl2.detect(s.get("pid"),log,s.get("folder"))
                 state=deathtrap.inspect_game(s) if self.robot_available else None
                 live=solo_bl2.inspect(s,state,want_robot) if need_session else (None,"",False)
@@ -155,14 +155,23 @@ class Dashboard(SessionPanel, GatePanel, LootPanel, MobPanel, RobotPanel, Surfac
 
     def receive(self):
         try:
-            rev,s,a,state,live,network,key,note,component=self.inbox.get_nowait()
+            message=self.inbox.get_nowait()
         except queue.Empty:
             self.after(80,self.receive)
             return
+        if isinstance(message,str):
+            self.sync_note=message
+            self.add(message)
+            self.draw()
+            self.after(80,self.receive)
+            return
+        rev,s,a,state,live,network,key,note,component=message
         self.busy=False
         if self.auto_files and note:
-            self.add("Automazione · "+note)
-            self.sync_note=note
+            details=note.split("  /  ")
+            for entry in reversed(details):
+                self.add("Automazione · "+entry)
+            self.sync_note=details[0]
             self.sync_key=key
         if rev!=self.revision:
             if not self.confirming:self.poll()
@@ -242,12 +251,12 @@ class Dashboard(SessionPanel, GatePanel, LootPanel, MobPanel, RobotPanel, Surfac
         if self.busy or self.confirming or self.escaping:return
         enable=not self.auto_files
         if enable and not messagebox.askokcancel(
-            "Automazione locale",
+            "Automazione dei file e PythonSDK",
             "Creare i file mancanti di Offline, Basta Uno, Bottino e Nemici nella cartella Steam di BL2? "
             "Il controllo parte all’avvio, al cambio di stato del gioco e con F5.\n\n"
-            "Se metti anche l’archivio ufficiale 3.8 in componenti\\willow2-sdk.zip, "
-            "il programma ne verifica l’impronta SHA-256 e installa i file mancanti a gioco chiuso. "
-            "Non scarica nulla e non sovrascrive i file esistenti.",
+            "Se manca PythonSDK, a gioco chiuso il pannello usa lo ZIP locale oppure scarica "
+            "Willow2 Mod Manager 3.8 da GitHub (12,8 MB). Verifica l’impronta SHA-256 e installa "
+            "i file mancanti. I file esistenti e le impostazioni delle mod restano invariati.",
             parent=self.root,default="cancel"):
             return
         try:
@@ -517,10 +526,10 @@ class Dashboard(SessionPanel, GatePanel, LootPanel, MobPanel, RobotPanel, Surfac
         self.switch(end-65,y+36,self.pin,self.switch_pin)
         y+=86
         self.box(x,y,end-x,109,TILE,11,LINE)
-        self.txt(x+18,y+23,"Automazione dei file di Offline, Basta Uno, Bottino e Nemici",16,TEXT,"b")
+        self.txt(x+18,y+23,"Automazione dei file e PythonSDK",16,TEXT,"b")
         self.switch(end-65,y+36,self.auto_files,self.switch_files)
-        self.txt(x+18,y+41,"Prepara i file mancanti all’avvio e quando chiudi il gioco. F5 ripete il controllo. "
-                 "Puoi fornire PythonSDK 3.8 in componenti\\willow2-sdk.zip.",14,DIM,anchor="nw",wrap=end-x-120)
+        self.txt(x+18,y+41,"Crea le mod mancanti. Se serve, a gioco chiuso scarica PythonSDK 3.8 da GitHub, "
+                 "verifica lo ZIP e lo installa. Premi F5 per riprovare.",14,DIM,anchor="nw",wrap=end-x-120)
         self.txt(x+18,y+90,self.sync_note or ("Controllo attivo" if self.auto_files else "Controllo automatico disattivato"),
                  13,GOLD if self.auto_files else QUIET,limit=end-x-36)
         if self.h>682:
@@ -566,7 +575,8 @@ def main():
     if sys.argv[1:] == ["--abilita-automazione"]:
         try:
             file_sync.set_enabled(True)
-            print(file_sync.sync(steam_bl2.probe()) or "Automazione attiva. In attesa dell’installazione Steam.")
+            print(file_sync.sync(steam_bl2.probe(), lambda msg: print(msg, flush=True))
+                  or "Automazione attiva. In attesa dell’installazione Steam.")
         except deathtrap.PatchError as exc:
             raise SystemExit(str(exc))
         return
