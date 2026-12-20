@@ -1,0 +1,182 @@
+{
+  "id": "basta-uno",
+  "name": "Basta Uno",
+  "version": "0.1.0",
+  "kind": "party_gate",
+  "description": "Prova ad avviare gli scontri quando un solo giocatore è in zona.",
+  "profiles": [
+    {
+      "key": "draghi",
+      "boss": "Draghi Antichi",
+      "point": "Cristallo di evocazione",
+      "area": "Winged Storm",
+      "zone": "DungeonRaid_P",
+      "image": "gem",
+      "explanation": "La verifica riguarda i giocatori vicini al cristallo. Il cancello ha un comando separato.",
+      "targets": [
+        [
+          "DungeonRaid_Dynamic.TheWorld:PersistentLevel.Main_Sequence.SeqAct_IsInVolume_1",
+          "bAllActorsInVolumes"
+        ]
+      ]
+    },
+    {
+      "key": "haderax1",
+      "boss": "Haderax",
+      "point": "Prima zona di attivazione",
+      "area": "Writhing Deep",
+      "zone": "SandwormLair_P",
+      "image": "worm",
+      "explanation": "La prima zona ha due verifiche collegate allo stesso volume. La prova modifica entrambe e lascia intatto il reset.",
+      "targets": [
+        [
+          "SandwormLair_Terrain.TheWorld:PersistentLevel.Main_Sequence.SeqAct_AllPlayersInVolume_1",
+          "bCheckForAllPlayers"
+        ],
+        [
+          "SandwormLair_Terrain.TheWorld:PersistentLevel.Main_Sequence.SeqAct_IsInVolume_1",
+          "bAllActorsInVolumes"
+        ]
+      ]
+    },
+    {
+      "key": "snow",
+      "boss": "Tinder Snowflake",
+      "point": "Campane di evocazione",
+      "area": "Marcus’s Mercenary Shop",
+      "zone": "Xmas_P",
+      "image": "bell",
+      "explanation": "La verifica controlla il gruppo nella zona delle campane. La sequenza che ripristina lo scontro resta invariata.",
+      "targets": [
+        [
+          "Xmas_Boss.TheWorld:PersistentLevel.Main_Sequence.SeqAct_IsInVolume_1",
+          "bAllActorsInVolumes"
+        ]
+      ]
+    },
+    {
+      "key": "wattle",
+      "boss": "Wattle Gobbler",
+      "point": "Ascensore di accesso",
+      "area": "Gluttony Gulch",
+      "zone": "Hunger_P",
+      "image": "lift",
+      "explanation": "La verifica riguarda il pulsante dell’ascensore. Le condizioni della missione restano in vigore.",
+      "targets": [
+        [
+          "Hunger_Boss.TheWorld:PersistentLevel.Main_Sequence.SeqAct_IsInVolume_1",
+          "bAllActorsInVolumes"
+        ]
+      ]
+    },
+    {
+      "key": "porta",
+      "boss": "Draghi Antichi",
+      "point": "Cancello di accesso",
+      "area": "Winged Storm",
+      "zone": "DungeonRaid_P",
+      "image": "gate",
+      "explanation": "Questo controllo appartiene al cancello e può influire anche sul passaggio adiacente. Provalo separatamente dal cristallo.",
+      "targets": [
+        [
+          "DungeonRaid_Dynamic.TheWorld:PersistentLevel.Main_Sequence.SeqAct_IsInVolume_0",
+          "bAllActorsInVolumes"
+        ]
+      ]
+    },
+    {
+      "key": "haderax2",
+      "boss": "Haderax",
+      "point": "Seconda zona di attivazione",
+      "area": "Writhing Deep",
+      "zone": "SandwormLair_P",
+      "image": "worm",
+      "explanation": "La seconda zona usa due controlli di gruppo. Il parametro della missione e l’evento di reset rimangono invariati.",
+      "targets": [
+        [
+          "SandwormLair_Terrain.TheWorld:PersistentLevel.Main_Sequence.SeqAct_AllPlayersInVolume_2",
+          "bCheckForAllPlayers"
+        ],
+        [
+          "SandwormLair_Terrain.TheWorld:PersistentLevel.Main_Sequence.SeqAct_IsInVolume_4",
+          "bAllActorsInVolumes"
+        ]
+      ]
+    },
+    {
+      "key": "rotgut",
+      "boss": "Rotgut Distillery",
+      "point": "Interazione nella zona del matrimonio",
+      "area": "Rotgut Distillery",
+      "zone": "Distillery_P",
+      "image": "ring",
+      "explanation": "La verifica riguarda il gruppo vicino al punto di interazione di questa zona.",
+      "targets": [
+        [
+          "Distillery_Boss.TheWorld:PersistentLevel.Main_Sequence.SeqAct_IsInVolume_1",
+          "bAllActorsInVolumes"
+        ]
+      ]
+    },
+    {
+      "key": "island",
+      "boss": "Wam Bam Island",
+      "point": "Manovella di accesso",
+      "area": "Wam Bam Island",
+      "zone": "Easter_P",
+      "image": "wheel",
+      "explanation": "La verifica del gruppo è collegata alla manovella nella zona del boss.",
+      "targets": [
+        [
+          "Easter_Boss.TheWorld:PersistentLevel.Main_Sequence.SeqAct_IsInVolume_1",
+          "bAllActorsInVolumes"
+        ]
+      ]
+    },
+    {
+      "key": "pumpkin",
+      "boss": "Hallowed Hollow",
+      "point": "Ruota del campo",
+      "area": "Hallowed Hollow",
+      "zone": "Pumpkin_Patch_P",
+      "image": "wheel",
+      "explanation": "La verifica appartiene alla ruota nella sequenza BloodField. Le altre sequenze della mappa restano invariate.",
+      "targets": [
+        [
+          "Pumpkin_Patch_Dynamic.TheWorld:PersistentLevel.Main_Sequence.BloodField.SeqAct_IsInVolume_1",
+          "bAllActorsInVolumes"
+        ]
+      ]
+    },
+    {
+      "key": "terra",
+      "boss": "Terramorphous",
+      "point": "Corno di evocazione",
+      "area": "Terramorphous Peak",
+      "zone": "ThresherRaid_P",
+      "image": "horn",
+      "explanation": "Il corno dipende dalla missione. Il controllo dei singoli giocatori serve anche a resettare il boss quando l’arena si svuota. Occorre verificare il blocco al corno in cooperativa.",
+      "targets": []
+    },
+    {
+      "key": "hyperius",
+      "boss": "Hyperius",
+      "point": "Leva e ingresso nell’arena",
+      "area": "Washburne Refinery",
+      "zone": "Orchid_Refinery_P",
+      "image": "bolt",
+      "explanation": "Nei dati esaminati i tre controlli bCheckForAllPlayers valgono già False. In partita va distinto il blocco alla leva dalla chiusura del cancello dopo l’avvio.",
+      "targets": []
+    },
+    {
+      "key": "flynt",
+      "boss": "Capitan Flynt",
+      "point": "Portone di Claptrap",
+      "area": "Southern Shelf",
+      "zone": "SouthernShelf_P",
+      "image": "gate",
+      "explanation": "Per il portone contano l’arrivo di Claptrap e l’ingresso di un giocatore. La sequenza di Claptrap resta invariata.",
+      "targets": []
+    }
+  ]
+}
