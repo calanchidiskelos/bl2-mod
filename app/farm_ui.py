@@ -8,20 +8,20 @@ from engine import FarmSettings
 
 _CARDS = (
     ("enemies", "Nemici comuni", "crosshair", "variants", "Varianti casuali",
-     "Solo gruppi compatibili. Boss e nemici speciali esclusi."),
+     "Le varianti includono anche i Badass nei gruppi di banditi compatibili."),
     ("loot", "Quantità di equipaggiamento", "chest", "randomize", "Bottino casuale dal blu in su",
-     "Il gioco determina il livello e il numero effettivo di oggetti."),
+     "×2 e ×3 portano al 100% la probabilità di rilascio standard."),
 )
 _GUIDE = (
     ("crosshair", "Nemici comuni",
-     "×1 mantiene la quantità normale. ×2 e ×3 aumentano i limiti dei gruppi comuni compatibili. "
-     "Le varianti casuali usano solo nemici riconosciuti. Boss e nemici speciali sono esclusi."),
+     "×2 e ×3 aumentano i limiti dei gruppi compatibili. Con le varianti sono inclusi i Badass "
+     "nei gruppi di banditi. Restano esclusi boss, unici e incontri di missione riconosciuti."),
     ("chest", "Equipaggiamento",
-     "×1 mantiene la quantità normale. ×2 e ×3 si applicano alle fonti compatibili. "
-     "Il gioco determina il livello e il numero effettivo di oggetti."),
+     "×2 e ×3 aumentano la quantità e portano il rilascio standard al 100%. "
+     "Alcuni nemici usano altre regole. Il livello dipende dal gioco."),
     ("shuffle", "Bottino casuale dal blu in su",
-     "Il filtro riguarda le nuove estrazioni compatibili. Alcuni contenitori e rilasci possono restare "
-     "invariati. Gli oggetti dei boss e dei DLC non sono garantiti."),
+     "Pesi indicativi nelle tabelle complete · 50% blu, 35% viola e 15% leggendari o superiori. "
+     "Fonti e rarità disponibili variano nella partita."),
     ("gem", "Raccolta al contatto",
      "Avvicinati fino a toccare le risorse. Il gioco gestisce la raccolta e i limiti di capienza. "
      "Prova con nuovi oggetti. Se cambi zona controlla lo stato della mod."),
@@ -43,7 +43,7 @@ class FarmPanel:
 
     def farm_report(self):
         return {"proposta": asdict(self.farm_draft), "attiva": bool(self.engine.farm_active),
-                "stato": {key: self.farm_notes.get(key, "") for key in ("enemies", "loot", "collect")},
+                "stato": self.farm_notes.copy(),
                 "osservazioni": self.farm_stats}
 
     def _farm_ready(self):
@@ -85,6 +85,8 @@ class FarmPanel:
 
     def _farm_note(self, x, y, width, key, fallback):
         text = self.farm_notes.get(key) or fallback
+        if key == "loot" and self.farm_notes.get("chance"):
+            text = self.farm_notes["chance"]+"  ·  "+text
         self.txt(x, y, " ".join(text.split()), 13, DIM, limit=width)
 
     def farm_view(self):

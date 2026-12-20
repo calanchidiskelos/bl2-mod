@@ -306,3 +306,41 @@ class DenTests(unittest.TestCase):
         s.variant("Rakk","Rakk")
         self.mod.start(self.steam,3,True)
         self.assertFalse(s.writes)
+
+    def bandits(self):
+        s = self.s
+        s.names[s.den] = "Ice_Dynamic.TheWorld:PersistentLevel.PopulationOpportunityDen_6"
+        s.names[s.pop] = "GD_Population_Bandit.Population.PopDef_BanditMix_Ice"
+        s.names[s.bal] = "GD_Population_Nomad.Balance.PawnBalance_Nomad"
+        bad = s.variant("Psycho","PsychoBadass")
+        s.memory[bad+0x54] = 1
+        return bad
+
+    def test_badass_only_inside_verified_normal_bandit_mix_with_variants(self):
+        s = self.s
+        bad = self.bandits()
+        s.arrays[bad+0x44] = [0]
+        s.arrays[0x900000 + bad + 0x44 + 0x10] = [s.actor]
+        self.mod.start(self.steam,3,False)
+        self.assertFalse(s.writes)
+        self.mod.stop()
+        status = self.mod.start(self.steam,3,True)
+        self.assertIn("8 → 24",status)
+        self.assertEqual(ds._limits(s,s.den),(24,3,9,3))
+        self.mod.stop()
+        self.assertEqual(ds._limits(s,s.den),s.original)
+
+    def test_exclude_unique_boss_mission_and_unknown_mixed_groups(self):
+        s = self.s
+        bad = self.bandits()
+        for data,override in (
+                (s.names,{bad:"GD_Population_Psycho.Balance.Unique.PawnBalance_PsychoBadass"}),
+                (s.names,{bad:"GD_Population_Psycho.Balance.PawnBalance_Boss"}),
+                (s.names,{s.pop:"GD_Population_Bandit.Population.PopDef_BanditMix_Mission"}),
+                (s.names,{s.pop:"GD_Population_Bandit.Population.PopDef_NomadBadass"}),
+                (s.memory,{s.den+0x20C:s.actor}),(s.memory,{s.den+0x1B0:s.actor}),
+                (s.memory,{s.den+0x21C:1}),(s.memory,{bad+0x54:3})):
+            with self.subTest(override=override),patch.dict(data,override):
+                self.mod.start(self.steam,3,True)
+                self.mod.stop()
+                self.assertFalse(s.writes)

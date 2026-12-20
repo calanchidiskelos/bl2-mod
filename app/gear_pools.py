@@ -2,6 +2,7 @@
 from dataclasses import dataclass
 import math
 import re
+import struct
 import threading
 
 from auto_collect import _process
@@ -26,6 +27,17 @@ _CHILD = re.compile(
     r"|ShieldPools\.Pool_Shields_(?:All|Absorption|Booster|Chimera|Impact|Juggernaut|NovaShields_All|Roid|SpikeShields_All|Standard))_"
     r"(01_Common|02_Uncommon|03_Rare|04_Rare|04_VeryRare|05_VeryRare(?:_Alien)?|05_Legendary|06_Legendary|07_LegendaryPlusPearl)", re.I)
 _LOW = {"01_common", "02_uncommon"}
+_WEAPONS = "gd_itempools.weaponpools.pool_weapons_"
+_PISTOLS, _SMG = _WEAPONS+"pistols", _WEAPONS+"smg"
+_CHESTS = "gd_itempools.treasure_chestpools.pool_"
+_CHECK_FILTER = {_WEAPONS+"all", _PISTOLS, _SMG, _CHESTS+"weaponchest_weapons_pistols",
+                 _CHESTS+"epicchest_weapons_pistols"}
+# These two sources are observed only. Never include them in _PARENT.
+_LOCKERS = {"gd_itempools.lootablepools.pool_locker_items":(_PISTOLS,),
+            "gd_itempools.lootablepools.pool_locker_items_smgsandpistols":(_PISTOLS,_SMG)}
+_SHARES = {"03_rare":50, "04_rare":50, "04_veryrare":35, "05_veryrare":35,
+           "05_veryrare_alien":35, "05_legendary":15, "06_legendary":15,
+           "07_legendarypluspearl":15}
 _QUANTITY, _ROWS, _STRIDE, _SCALE = 0x5C, 0x50, 28, 20
 _UNSAFE = "Tabella di equipaggiamento non riconosciuta."
 _STOP = "Bottino disattivato."
@@ -35,6 +47,45 @@ _RESTART = "Ripristino del bottino incompleto. Riavvia BL2 prima della cooperati
 def _check(ok):
     if not ok:
         raise PatchError(_UNSAFE)
+
+
+def _f32(value):
+    return struct.unpack("<f", struct.pack("<f", value))[0]
+
+
+_FACTORS = {"gd_balance.weighting.weight_4_rare":1.,
+            "gd_balance.weighting.weight_5_veryrare":_f32(0.1),
+            "gd_balance.weighting.weight_6_legendary":_f32(0.01)}
+
+
+def _factor(s, init):
+    _check(init and s._object(s._uint(init+0x20)) == init
+           and s._class(init) == "AttributeInitializationDefinition")
+    factor = _FACTORS.get(objects.path(s, init).casefold())
+    _check(factor and s._uint(init+0x40) & 1
+           and s._unpack("fIIf", init+0x44) == (factor,0,0,1.))
+    return factor
+
+
+def _targets(s, children, scales):
+    # The child determines rarity. Even a purple chest row can use a
+    # legendary initializer. Change only the row's scale, never that object.
+    groups = {}
+    for i, (_,base,att,init,tier) in enumerate(children):
+        if tier in _LOW or not scales[i]:
+            continue
+        _check(base in (0.,1.) and not att)
+        groups.setdefault(_SHARES[tier], []).append((i,_factor(s,init)))
+    if len(groups) < 2:
+        return {}
+    total = sum(groups)
+    result = {}
+    for share, rows in groups.items():
+        for i, factor in rows:
+            wanted = _f32(share / total / len(rows) / factor)
+            _check(0. < wanted <= 100.)
+            result[i] = (factor,wanted)
+    return result
 
 
 def _layout(s):
@@ -68,6 +119,8 @@ class _Pool:
     array: int
     children: tuple
     low: dict
+    scales: tuple
+    targets: dict
 
     def valid(self, s):
         _check(s._object(self.index) == self.ptr and s._uint(self.ptr+0x20) == self.index
@@ -76,11 +129,15 @@ class _Pool:
         a, n, cap = s._unpack("III", self.ptr+_ROWS)
         _check(a == self.array and n == len(self.children) and n <= cap <= 128)
 
-    def validate_children(self, s):
+    def validate_children(self, s, applied=False):
         # A compatible-looking parent can still have been edited in place.
-        current = _inspect(s, self.ptr, self.cls)
+        current = _inspect(s, self.ptr, self.cls, bool(self.targets))
         _check(current and current.array == self.array and current.index == self.index
-               and current.children == self.children and current.name == self.name)
+               and current.children == self.children and current.name == self.name
+               and current.targets == self.targets)
+        for i, (_,wanted) in self.targets.items():
+            _check(current.scales[i] == (wanted if applied else self.scales[i]))
+        return current
 
     def slot(self, s, row):
         self.valid(s)
@@ -88,23 +145,27 @@ class _Pool:
             value, att, init, scale = s._unpack("fIIf", self.ptr+_QUANTITY)
             _check(not att and not init and scale == 1.0 and value in (1., 2., 3.))
             return self.ptr+_QUANTITY, value
-        _check(row in self.low)
+        _check(row in self.low or row in self.targets)
         entry = self.array + row*_STRIDE
-        child, balance, base, att, init, scale, _ = s._unpack("IIfIIfI", entry)
-        _check((child, base, att, init) == self.children[row] and not balance
-               and s._uint(child+0x34) == self.cls)
+        child, balance, base, att, init, scale, flags = s._unpack("IIfIIfI", entry)
+        _check(not balance and flags & 1 and child and s._uint(child+0x34) == self.cls)
         match = _CHILD.fullmatch(objects.path(s, child))
-        _check(match and match[1].casefold() in _LOW)
+        _check(match and (child,base,att,init,match[1].casefold()) == self.children[row])
+        if row in self.targets:
+            _check(_factor(s, init) == self.targets[row][0])
         return entry+_SCALE, scale
 
 
-def _inspect(s, ptr, cls):
+def _inspect(s, ptr, cls, rebalance=False, lockers=None):
     name = objects.path(s, ptr)
+    if lockers is not None and name.casefold() in _LOCKERS:
+        lockers[name.casefold()] = (s._uint(ptr+0x20), ptr)
+        return None
     if not _PARENT.fullmatch(name):
         return None
     address, count, cap = s._unpack("III", ptr+_ROWS)
     _check(2 <= count <= cap <= 128 and address >= 65536 and address % 4 == 0)
-    children, low, high = [], [], False
+    children, low, high, scales = [], [], False, []
     for i in range(count):
         child, balance, base, att, init, scale, flags = s._unpack("IIfIIfI", address+i*_STRIDE)
         _check(child and not balance and s._uint(child+0x34) == cls
@@ -113,14 +174,23 @@ def _inspect(s, ptr, cls):
         _check(match and (not match[0].lower().startswith("gd_gladiolus_")
                           or match[1].casefold() == "07_legendarypluspearl"))
         tier = match[1].casefold()
-        children.append((child, base, att, init))
+        children.append((child, base, att, init, tier))
+        scales.append(scale)
         if tier in _LOW:
             if scale > 0:
                 low.append((i,scale))
         elif tier in ("03_rare","04_rare","04_veryrare","05_veryrare") and scale > 0 and (base > 0 or att or init):
             high = True
     _check(high)
-    pool = _Pool(s._uint(ptr+0x20), ptr, cls, name, address, tuple(children), dict(low))
+    targets = {}
+    if rebalance:
+        try:
+            targets = _targets(s, children, scales)
+        except (KeyError, *live._ERRORS):
+            # Unknown or dynamic weights still allow the original low-tier filter.
+            pass
+    pool = _Pool(s._uint(ptr+0x20), ptr, cls, name, address, tuple(children),
+                 dict(low), tuple(scales), targets)
     pool.valid(s)
     return pool
 
@@ -149,20 +219,27 @@ class _Change:
             owned.append(self)
 
 
-def plan(s, quantity, blue):
+def plan(s, quantity, blue, lockers=None):
     """Read-only plan, applied only after revalidating the exact session."""
     _check(type(quantity) is int and quantity in (1,2,3) and type(blue) is bool)
     cls = _layout(s)
     changes = []
     for ptr in objects.instances(s,"ItemPoolDefinition"):
         try:
-            pool = _inspect(s, ptr, cls)
+            pool = _inspect(s, ptr, cls, blue, lockers if blue else None)
             if pool is None:
                 continue
-            if quantity > 1 and pool.slot(s,-1)[1] == 1.:
-                changes.append(_Change(pool,-1,1.,float(quantity)))
+            if quantity > 1:
+                try:
+                    if pool.slot(s,-1)[1] == 1.:
+                        changes.append(_Change(pool,-1,1.,float(quantity)))
+                except live._ERRORS:
+                    # Dynamic quantity is independent of rarity.
+                    pass
             if blue:
                 changes.extend(_Change(pool,i,v,0.) for i,v in pool.low.items())
+                changes.extend(_Change(pool,i,pool.scales[i],wanted)
+                               for i,(_,wanted) in pool.targets.items() if pool.scales[i] != wanted)
         except live._ERRORS:
             continue
     return tuple(changes)
@@ -170,7 +247,40 @@ def plan(s, quantity, blue):
 
 def coverage(changes):
     return (len({c.pool.index for c in changes if c.row == -1}),
-            len({c.pool.index for c in changes if c.row != -1}))
+            len({c.pool.index for c in changes if c.row in c.pool.low and c.wanted == 0.}))
+
+
+def _containers_verified(s, changes, lockers, current):
+    # A mix-only adjustment does not prove that the filter ran. Require
+    # ownership of low-tier edits AND no positive low rows on re-reading.
+    filtered = {c.pool.name.casefold(): c.pool for c in changes
+                if c.row in c.pool.low and c.wanted == 0.}
+    if not (_CHECK_FILTER <= filtered.keys() and _LOCKERS.keys() <= lockers.keys()):
+        return False
+    try:
+        for name in _CHECK_FILTER:
+            pool = filtered[name]
+            observed = current[pool.ptr] if current is not None else pool.validate_children(s, applied=True)
+            if observed.low:
+                return False
+        # Reuse the two references from the initial scan. A locker can also
+        # offer non-weapons. Its pistol links can have bDropOnDeath cleared.
+        for name, destinations in _LOCKERS.items():
+            index, ptr = lockers[name]
+            _check(s._object(index) == ptr and s._uint(ptr+0x20) == index
+                   and s._uint(ptr+0x34) == filtered[_PISTOLS].cls
+                   and objects.path(s, ptr).casefold() == name)
+            address, count, cap = s._unpack("III", ptr+_ROWS)
+            _check(1 <= count <= cap <= 128 and address >= 65536 and address % 4 == 0)
+            children = set()
+            for i in range(count):
+                child,balance,_,_,_,scale,_ = s._unpack("IIfIIfI", address+i*_STRIDE)
+                if child and not balance and math.isfinite(scale) and scale > 0.:
+                    children.add(child)
+            _check(all(filtered[dest].ptr in children for dest in destinations))
+        return True
+    except (KeyError, *live._ERRORS):
+        return False
 
 
 class GearPools:
@@ -181,7 +291,22 @@ class GearPools:
     def _clear(self):
         self._owner = self._folder = self._player = None
         self._changed = []
+        self._lockers = {}
+        self._quantity = self._blue = None
         self._status = _STOP
+
+    def _report(self, s, current=None):
+        amounts, filters = coverage(self._changed)
+        parts = [f"×{self._quantity} · {amounts} tabelle"] if self._quantity > 1 else []
+        if self._blue:
+            balanced = len({c.pool.index for c in self._changed if c.row in c.pool.targets})
+            verified = _containers_verified(s, self._changed, self._lockers, current)
+            parts.extend((f"Blu+ {filters}", f"Mix {balanced}",
+                          "Casse e armadietti ✓" if verified else "Casse e armadietti parziali"))
+        else:
+            parts.append("Blu+ spento")
+        self._status = " · ".join(parts)
+        return self._status
 
     @property
     def active(self):
@@ -197,7 +322,8 @@ class GearPools:
                 with live._session(steam["folder"]) as s:
                     _check(s.pid == steam["pid"])
                     owner, player = _process(s), s.player()
-                    changes = plan(s, quantity, blue)
+                    lockers = {}
+                    changes = plan(s, quantity, blue, lockers)
                     _check(s.player() == player)
                 if not changes:
                     return "Nessuna tabella compatibile. Bottino invariato."
@@ -205,6 +331,7 @@ class GearPools:
                     _check(owner == _process(s) and player == s.player())
                     _layout(s)
                     self._folder, self._owner, self._player = steam["folder"],owner,player
+                    self._quantity, self._blue, self._lockers = quantity, blue, lockers
                     checked = set()
                     for change in changes:
                         if change.pool.ptr not in checked:
@@ -213,9 +340,7 @@ class GearPools:
                         _check(player == s.player())
                         change.switch(s, owned=self._changed)
                     _check(s.player() == player)
-                    amounts, filters = coverage(changes)
-                    self._status = f"Tabelle con quantità ×{quantity} · {amounts}     Dal blu in su · {filters}"
-                    return self._status
+                    return self._report(s)
             except (KeyError, *live._ERRORS) as exc:
                 if self.active and self.stop() == _RESTART:
                     return _RESTART
@@ -229,10 +354,10 @@ class GearPools:
                 _check(steam.get("pid") == self._owner[0] and steam.get("folder") == self._folder)
                 with live._session(self._folder) as s:
                     _check(self._owner == _process(s) and self._player == s.player())
-                    for pool in {c.pool.ptr:c.pool for c in self._changed}.values():
-                        pool.validate_children(s)
+                    pools = {c.pool.ptr:c.pool for c in self._changed}
+                    current = {ptr:pool.validate_children(s, applied=True) for ptr,pool in pools.items()}
                     _check(all(c.pool.slot(s,c.row)[1] == c.wanted for c in self._changed))
-                return self._status
+                    return self._report(s, current)
             except live._ERRORS:
                 return self.stop()
 

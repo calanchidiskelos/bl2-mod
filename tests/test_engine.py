@@ -19,6 +19,11 @@ class EngineTests(unittest.TestCase):
         self.steam = {"pid":55, "folder":"fixture", "status":"running", "build":"9218157"}
         self.session = Mock(pid=55)
         self.session.player.return_value = (1, 2, 3)
+        self.session._uint.side_effect = lambda a: 12 if a==3+0x420 else 0
+        self.session._class.return_value = "Level"
+        self.session._path.return_value = "Ice_P.TheWorld.PersistentLevel"
+        self.session.vehicle_driver.return_value = None
+        self.stamp = fake(engine.auto_collect, "_process",return_value=(55,1))
         self.connect = fake(engine.live, "_session", return_value=nullcontext(self.session))
         self.backup = fake(engine.save_backup, "snapshot", return_value="Backup verificato")
         self.write = fake(engine.mod_config, "write")
@@ -50,7 +55,7 @@ class EngineTests(unittest.TestCase):
             return m
 
         self.gate = self.coordinator._gate = module("gate")
-        self.mods = self.coordinator._mods = {k:module(k) for k in ("enemies","loot","collect")}
+        self.mods = self.coordinator._mods = {k:module(k) for k in ("enemies","loot","chance","collect")}
         self.farm = self.coordinator.farm
         self.choice = engine.FarmSettings()
 
@@ -82,7 +87,7 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(self.events.mock_calls, [
             call.player(), call.backup(), call.save("farm",self.choice),
             call.enemies.start(self.steam,3,True), call.loot.start(self.steam,3,True),
-            call.collect.start(self.steam)])
+            call.chance.start(self.steam), call.collect.start(self.steam)])
         self.assertIn("Backup", r.message)
         self.assertTrue(self.coordinator.farm_active)
         updated = self.coordinator.poll(self.steam)
@@ -91,8 +96,8 @@ class EngineTests(unittest.TestCase):
         self.farm(self.steam, None)
         self.coordinator.stop()
         self.assertFalse(self.coordinator.active)
-        self.assertEqual(self.events.mock_calls[-3:],
-                         [call.collect.stop(), call.loot.stop(), call.enemies.stop()])
+        self.assertEqual(self.events.mock_calls[-4:],
+                         [call.collect.stop(), call.chance.stop(), call.loot.stop(), call.enemies.stop()])
         for mod in self.mods.values():
             mod.stop.assert_called_once()
         self.backup.assert_called_once()
@@ -106,7 +111,7 @@ class EngineTests(unittest.TestCase):
                 (engine.FarmSettings(1,3,False,False,False), "loot", (3,False))):
             with self.subTest(option=name):
                 r = self.farm(self.steam, config)
-                self.assertEqual(set(r.farm), {name})
+                self.assertEqual(set(r.farm), {name,"chance"} if config.loot>1 else {name})
                 self.mods[name].start.assert_called_with(self.steam, *args)
                 self.coordinator.stop()
 
@@ -162,6 +167,48 @@ class EngineTests(unittest.TestCase):
         self.mods["collect"].start.assert_not_called()
         self.mods["enemies"].stop.assert_called_once()
         self.assertFalse(self.coordinator.active)
+
+    def test_driver_in_same_solo_game_keeps_filter_until_return_on_foot(self):
+        self.farm(self.steam,self.choice)
+        self.session.vehicle_driver.return_value = (1,2,3)
+        r = self.coordinator.poll(self.steam,observe=True)
+        self.assertIn("veicolo",r.info)
+        for mod in self.mods.values():
+            mod.tick.assert_not_called()
+            mod.stop.assert_not_called()
+        self.session.vehicle_driver.return_value = None
+        self.coordinator.poll(self.steam,observe=True)
+        for mod in self.mods.values():
+            mod.tick.assert_called_once()
+            mod.start.assert_called_once()
+
+    def test_never_increase_drop_rate_if_loot_cannot_start(self):
+        self.mods["loot"].start.side_effect = lambda *args: "Indisponibile"
+        r = self.farm(self.steam,self.choice)
+        self.assertIn("Solo alcune",r.message)
+        self.mods["chance"].start.assert_not_called()
+        self.assertIn("spento",self.coordinator.poll(self.steam,observe=True).info)
+
+    def test_only_live_approved_enemy_limit_rescans_on_zone_change(self):
+        self.farm(self.steam,self.choice)
+        self.session._path.return_value = "Dust_P.TheWorld.PersistentLevel"
+        self.coordinator.poll(self.steam)
+        self.mods["enemies"].stop.assert_called_once()
+        self.assertEqual(self.mods["enemies"].start.call_count,2)
+        self.mods["loot"].start.assert_called_once()
+        self.coordinator.poll(self.steam)
+        self.assertEqual(self.mods["enemies"].start.call_count,2)
+        self.stamp.return_value = (55,2)
+        self.session._path.return_value = "Cove_P.TheWorld.PersistentLevel"
+        self.coordinator.poll(self.steam)
+        self.assertEqual(self.mods["enemies"].start.call_count,2)
+
+    def test_if_filter_stops_do_not_continue_chance_boost(self):
+        self.farm(self.steam,self.choice)
+        self.mods["loot"].tick.side_effect = lambda *_: self.mods["loot"].stop()
+        self.coordinator.poll(self.steam)
+        self.mods["chance"].stop.assert_called_once()
+        self.mods["chance"].tick.assert_not_called()
 
     def test_incomplete_restore_aborts_subsequent_activation(self):
         self.mods["loot"].start.side_effect = None

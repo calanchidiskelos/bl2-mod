@@ -1,16 +1,19 @@
 """Relative objective diagram. Only the dedicated action requests travel."""
-from math import hypot, isfinite
+from collections import Counter
+from math import hypot
 
 from art import TILE, LINE, TEXT, DIM, QUIET, GOLD, GREEN, icon
 
 
 _MAP = "#111921"
 _GRID = "#1c2a35"
+_TABS = {"objective": "Obiettivi", "exit": "Uscite", "fast": "Viaggio rapido", "ride": "Catch-A-Ride"}
+_BLOCKED = "#dfa684"
 
 
 def _position(value):
     return (isinstance(value, tuple) and len(value) == 3
-            and all(isinstance(v, (int, float)) and isfinite(v) for v in value))
+            and all(type(v) in (int, float) and abs(v) <= 3.403e38 for v in value))
 
 
 def _project(origin, points, width, height):
@@ -71,22 +74,63 @@ class TeleportPanel:
     def init_teleport(self):
         self.travel = None
         self.travel_key = None
+        self.travel_reading = False
+        self.travel_category = "objective"
+        self.travel_page = 0
 
-    def _travel_idle(self):
-        return (self.page == 8 and not self.busy and not self.escaping
+    def _travel_selectable(self):
+        # A local highlight is safe during an objective scan. Never queue a move.
+        return (self.page == 8 and (not self.busy or self.travel_reading) and not self.escaping
                 and not self.confirming and not self.action_pending and not getattr(self,"closing",False))
 
-    def _travel_points(self):
+    def _travel_idle(self):
+        return not self.busy and self._travel_selectable()
+
+    def _travel_groups(self):
+        groups = {name: [] for name in _TABS}
         if not self.travel or not _position(self.travel.origin):
-            return ()
-        points = self.travel.points[:6]
-        if len({p.key for p in points}) != len(points) or any(
-                not p.key or not _position(p.position) for p in points):
-            return ()
-        return points
+            return groups
+        counts = Counter(p.key for p in self.travel.points)
+        for point in self.travel.points:
+            category = getattr(point, "category", "objective")
+            if (category in groups and point.key and counts[point.key] == 1
+                    and _position(point.position)):
+                groups[category].append(point)
+        return groups
+
+    def _travel_rows(self):
+        return min(6, max(4, (self.h-452)//46))
+
+    def _travel_points(self, groups=None):
+        if groups is None:
+            groups = self._travel_groups()
+        rows = self._travel_rows()
+        start = self.travel_page * rows
+        return groups[self.travel_category][start:start+rows]
+
+    def _travel_filter(self, category, page=0):
+        if not self._travel_selectable():
+            return
+        points = self._travel_groups().get(category, ())
+        if not 0 <= page * self._travel_rows() < len(points):
+            return
+        self.travel_category, self.travel_page = category, page
+        self.travel_key = self.keyboard = None
+        self.notice = ""
+        self.draw()
+
+    def _travel_tabs(self, left, width, groups, selectable):
+        step = (width+8)/len(_TABS)
+        for i, (name, label) in enumerate(_TABS.items()):
+            count = len(groups[name])
+            action = None
+            if selectable and count:
+                action = lambda tab=name: self._travel_filter(tab)
+            style = "primary" if name == self.travel_category else "soft"
+            self.button(left+i*step,254,step-8,f"{label}  ·  {count}",action,style,h=32)
 
     def _travel_select(self, key):
-        if not self._travel_idle() or not any(p.key == key for p in self._travel_points()):
+        if not self._travel_selectable() or not any(p.key == key for p in self._travel_points()):
             return
         self.travel_key = key
         self.notice = ""
@@ -104,7 +148,7 @@ class TeleportPanel:
         if point and point.allowed and key == self.travel_key:
             self.request_travel(point)
 
-    def _travel_map(self, x, y, width, height, points, idle):
+    def _travel_map(self, x, y, width, height, points, selectable):
         self.box(x, y, width, height, TILE, 12, LINE)
         self.txt(x+15, y+22, "Posizioni relative", 16, TEXT, "b")
         self.txt(x+width-15, y+22, "Schema XY · fuori scala", 12, DIM, "", "e")
@@ -133,16 +177,22 @@ class TeleportPanel:
         self.txt(px,py+26,"TU",12,GREEN,"b","center")
         for n, (point, (u,v)) in enumerate(zip(points, markers), 1):
             _diamond(self,x+u,y+v,n,point.key == self.travel_key,point.allowed,16)
-            if idle:
+            if selectable:
                 self.hot(x+u-20,y+v-20,40,40,lambda key=point.key:self._travel_select(key))
 
-    def _travel_list(self, x, y, width, height, points, idle):
+    def _travel_list(self, x, y, width, height, points, selectable, pages):
         self.box(x,y,width,height,TILE,12,LINE)
         self.txt(x+15,y+22,"Destinazioni",16,TEXT,"b")
-        self.txt(x+width-16,y+22,str(len(points)),14,GOLD,"b","e")
+        if pages > 1:
+            tab, page = self.travel_category, self.travel_page
+            previous = (lambda: self._travel_filter(tab,page-1)) if selectable and page else None
+            following = (lambda: self._travel_filter(tab,page+1)) if selectable and page+1 < pages else None
+            self.button(x+width-141,y+7,34,"‹",previous,"soft",h=28)
+            self.txt(x+width-75,y+21,f"{page+1} / {pages}",13,TEXT,"b","center")
+            self.button(x+width-43,y+7,34,"›",following,"soft",h=28)
         if not points:
-            self.txt(x+18,y+height/2-10,"Nessun obiettivo rilevato",15,TEXT,"b",limit=width-36)
-            self.txt(x+18,y+height/2+10,"Seleziona una missione in singolo e premi Aggiorna.",
+            self.txt(x+18,y+height/2-10,"Nessun punto rilevato",15,TEXT,"b",limit=width-36)
+            self.txt(x+18,y+height/2+10,"Entra in una mappa in singolo e premi Aggiorna.",
                      14,DIM,anchor="nw",wrap=width-36)
             return
         step = min(72,(height-48)/len(points))
@@ -158,9 +208,10 @@ class TeleportPanel:
             _diamond(self,x+31,mid,n,selected,point.allowed,13)
             color = GOLD if selected and point.allowed else TEXT if point.allowed else DIM
             self.txt(x+55,mid-8,point.label,14,color,"b",limit=width-75)
-            kind = point.kind if point.allowed else "Non disponibile"
-            self.txt(x+55,mid+9,f"{kind}  ·  {_units(point.distance)}",12,DIM,limit=width-75)
-            if idle:
+            detail = (f"{point.kind}  ·  {_units(point.distance)}" if point.allowed
+                      else f"Non disponibile  ·  {point.kind}")
+            self.txt(x+55,mid+9,detail,12,DIM if point.allowed else _BLOCKED,limit=width-70)
+            if selectable:
                 self.hot(x+8,top+1,width-16,step-2,lambda key=point.key:self._travel_select(key))
         if height-40-step*len(points) >= 83:
             bottom = y+height
@@ -171,13 +222,27 @@ class TeleportPanel:
 
     def teleport_view(self):
         left, end = 232, self.w-28
-        width, height = end-left, self.h-364
-        data, points = self.travel, self._travel_points()
+        width, height = end-left, self.h-404
+        data, groups = self.travel, self._travel_groups()
         idle = self._travel_idle()
-        if not any(p.key == self.travel_key for p in points):
-            self.travel_key = points[0].key if len(points) == 1 else None
+        selectable = self._travel_selectable()
+        if not groups[self.travel_category]:
+            self.travel_category = next((name for name in _TABS if groups[name]), "objective")
+            self.travel_key, self.travel_page = None, 0
+        group, rows = groups[self.travel_category], self._travel_rows()
+        pages = max(1, (len(group)+rows-1)//rows)
+        index = next((i for i,p in enumerate(group) if p.key == self.travel_key), None)
+        if index is None:
+            self.travel_key = group[0].key if len(group) == 1 else None
+            self.travel_page = min(self.travel_page, pages-1)
+        else:
+            self.travel_page = index//rows
+        points = self._travel_points(groups)
         selected = next((p for p in points if p.key == self.travel_key), None)
-        self.title("Teletrasporto",data.status if data else "Lettura degli obiettivi in corso…","Sperimentale")
+        status = data.status if data else "Lettura non riuscita. Premi Aggiorna per riprovare."
+        if self.busy:
+            status = "Aggiornamento delle destinazioni in corso…"
+        self.title("Teletrasporto",status,"Sperimentale")
         if self.w < 950 or self.h < 630:
             self.txt(left,280,"Ingrandisci il pannello per vedere le destinazioni.",15,DIM,limit=width)
             return
@@ -185,16 +250,18 @@ class TeleportPanel:
             back = (lambda: self._travel_submit(data,None)) if idle and _position(data.origin) else None
             self.button(end-322,184,176,"Torna alla partenza",back,"soft","reset")
         self.button(end-136,184,136,"Aggiorna",self.refresh_now if idle else None,"soft","refresh")
+        self._travel_tabs(left,width,groups,selectable)
         side = round(width*.41)
-        self._travel_map(left,256,width-side-12,height,points,idle)
-        self._travel_list(end-side,256,side,height,points,idle)
+        self._travel_map(left,296,width-side-12,height,points,selectable)
+        self._travel_list(end-side,296,side,height,points,selectable,pages)
         if selected and not selected.allowed:
             hint = selected.reason or "Destinazione non disponibile."
         elif selected:
             hint = selected.reason or f"{selected.label}  ·  {_units(selected.distance)}"
         else:
-            hint = "Scegli un rombo o una destinazione." if points else "In attesa di un obiettivo in singolo."
-        self.txt(left,self.h-78,hint,15,GOLD if selected else TEXT,"b",limit=width-216)
+            hint = "Scegli un rombo o una destinazione." if points else "In attesa di una destinazione."
+        color = TEXT if not selected else GOLD if selected.allowed else _BLOCKED
+        self.txt(left,self.h-78,hint,15,color,"b",limit=width-216)
         self.txt(left,self.h-42,"Potresti incastrarti o saltare una fase della missione. Usa il teletrasporto solo in singolo.",
                  13,DIM,wrap=width-216)
         submit = None

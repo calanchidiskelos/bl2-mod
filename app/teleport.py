@@ -1,12 +1,13 @@
 """Local mission diamonds on Steam BL2. Inspection never enables a move."""
 import ctypes as ct
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from hashlib import sha256
 from math import dist, isfinite
 import struct
 from threading import RLock
 
-import bl2_objects
+import travel_floor
+import travel_stations
 import solo_bl2 as live
 from auto_collect import _process
 from deathtrap import PatchError
@@ -14,7 +15,8 @@ from deathtrap import PatchError
 
 _STALE = "Destinazione cambiata. Aggiorna e scegli di nuovo il rombo."
 _FOOT = "Scendi dal veicolo se necessario e fermati su terreno stabile."
-_UNAVAILABLE = "Nessun rombo della missione attiva verificato su questa mappa."
+_UNAVAILABLE = "Nessuna destinazione verificata in questa zona. Attendi il caricamento e premi Aggiorna."
+_LOADING = "Cambio di mappa in corso. Attendi il caricamento della zona."
 _ERRORS = live._ERRORS + (LookupError, TypeError, RuntimeError)
 _FLOOR = {"PathNode", "PhysicsJumpNode", "WillowCoopPlayerStart", "PlayerStart", "CoverLink"}
 
@@ -29,6 +31,7 @@ class Point:
     allowed: bool
     reason: str
     landing: tuple = field(repr=False)
+    category: str = "objective"
 
 
 @dataclass(frozen=True)
@@ -76,26 +79,45 @@ def _text(s, objective):
     return "Obiettivo attivo"
 
 
-def _world(s):
-    pc, pawn, world = s.player()
+def _world(s, preview=False):
+    try:
+        pc, pawn, world = s.player()
+    except PatchError:
+        if not preview or not hasattr(s,"vehicle_driver"):
+            raise
+        seated = s.vehicle_driver()
+        if not seated:
+            raise
+        pc, pawn, world = seated
     gri = _identity(s,s._uint(world+0x36C),"WillowGameReplicationInfo")
     _alive(s,pawn,world)
     _alive(s,gri,world)
     _check(not s._uint(world+0x284) & 0x80000, _FOOT)
+    # WorldInfo belongs to Loader and can outlive a whole BL2 zone. Bind
+    # both the current selection and the return point to the committed level.
+    level = s._uint(world+0x420)
+    _check(level and not s._uint(world+0x418),_LOADING)
+    _identity(s,level,"Level")
+    name = s._path(level)
+    _check(name.endswith(".TheWorld.PersistentLevel") and not name.startswith("Loader."),_LOADING)
     vector = s._unpack("fff",pawn+0x60)
     _check(_vector(vector),_FOOT)
-    return (_process(s),pc,pawn,world,gri), vector
+    return ((_process(s),level,s._uint(level+0x20),name),pc,pawn,world,gri), vector
+
+
+def _size(s, pawn):
+    cylinder = _identity(s,s._uint(pawn+0x434),"CylinderComponent")
+    _check(s._uint(cylinder+0x28) == pawn and s._uint(pawn+0x158) == cylinder, _FOOT)
+    height,radius = s._unpack("ff",cylinder+0x210)
+    _check(35 <= height <= 140 and 20 <= radius <= 70,_FOOT)
+    return height,radius
 
 
 def _stationary(s, pawn):
     velocity = s._unpack("fff",pawn+0x104)
     _check(s._read(pawn+0x9C,1) == b"\x01" and s._read(pawn+0x7AA,1) == b"\0"
            and dist(velocity,(0,0,0)) < 8 and s._read(pawn+0xBF,1)[0] & 0x50 == 0x50, _FOOT)
-    cylinder = _identity(s,s._uint(pawn+0x434),"CylinderComponent")
-    _check(s._uint(cylinder+0x28) == pawn and s._uint(pawn+0x158) == cylinder, _FOOT)
-    height,radius = s._unpack("ff",cylinder+0x210)
-    _check(35 <= height <= 140 and 20 <= radius <= 70,_FOOT)
-    return height
+    return _size(s,pawn)[0]
 
 
 def _nodes(s, world):
@@ -124,7 +146,7 @@ def _landing(destination, nodes):
     return nearest[0], nearest[1], nearest[2]+100.
 
 
-def _points(s, identity, origin):
+def _mission(s, identity, origin, nodes):
     _, _, pawn, world, gri = identity
     tracker = _identity(s,s._uint(gri+0x354),"MissionTracker")
     mission = s._uint(tracker+0x1DC)
@@ -134,7 +156,6 @@ def _points(s, identity, origin):
     ptr,n,cap = s._unpack("III",mission+0xE0)
     _check(ptr and 1 <= n <= cap <= 512, _UNAVAILABLE)
     definitions = set(s._unpack(f"{n}I",ptr))
-    nodes = tuple(_nodes(s,world))
     results = []
     for index in range(6):
         try:
@@ -161,13 +182,78 @@ def _points(s, identity, origin):
             key = sha256(repr((identity,mission,index,objective,actor)).encode()).hexdigest()
             landing = _landing(pos,nodes) if valid else ()
             length = round(dist(origin,pos))
-            reason = (f"Arrivo a circa {round(dist(landing,pos))} unità dal rombo"
-                      if landing else "Nessun punto di arrivo vicino verificato")
-            results.append(Point(key,pos,_text(s,objective),kind,length,bool(landing),reason,landing))
+            results.append((Point(key,pos,_text(s,objective),kind,length,bool(landing),"",landing),
+                            1600 if valid else 0))
+        except _ERRORS:
+            continue
+    # Search zones are separate from the six single-coordinate objectives.
+    for index in range(4):
+        try:
+            x,y,z,radius,objective = s._unpack("fffII",gri+0x27C+20*index)
+            pos = x,y,z
+            if (not objective or objective not in definitions or not _vector(pos)
+                    or not 1 <= radius <= 100000):
+                continue
+            _identity(s,objective,"MissionObjectiveDefinition")
+            key = sha256(repr((identity,mission,"area",index,objective,radius)).encode()).hexdigest()
+            landing = _landing(pos,nodes)
+            if landing and dist(landing,pos)>radius:
+                landing = ()
+            results.append((Point(key,pos,_text(s,objective),"Zona di ricerca",round(dist(origin,pos)),
+                                  bool(landing),"",landing), min(radius,1600)))
         except _ERRORS:
             continue
     _check(s._uint(tracker+0x1DC) == mission and s._uint(gri+0x354) == tracker)
     return tuple(results)
+
+
+def _points(s, identity, origin):
+    (_,level,_,_),_,pawn,world,_ = identity
+    try:
+        nodes = tuple(_nodes(s,world))
+    except _ERRORS:
+        nodes = ()
+    try:
+        points = list(_mission(s,identity,origin,nodes))
+    except _ERRORS:
+        points = []
+    kinds = {"exit":"Uscita a piedi","fast":"Viaggio rapido","ride":"Terminale veicoli"}
+    for st in travel_stations.stations(s,world,level):
+        key = sha256(repr((identity,st.category,st.key)).encode()).hexdigest()
+        landing = st.landing
+        if st.category == "ride":
+            node = _landing(st.position,nodes)
+            if node and (not landing or dist(node,st.position) < dist(landing,st.position)):
+                landing = node
+        p = Point(key,st.position,st.label,kinds[st.category],round(dist(origin,st.position)),
+                  bool(landing),"",landing,st.category)
+        points.append((p,1600 if st.category=="ride" else 0))
+    pending = {i:(p.position,limit) for i,(p,limit) in enumerate(points)
+               if limit and (not p.landing or dist(p.landing,p.position)>400)}
+    if pending:
+        height,radius = _size(s,pawn)
+        root = identity[0][3].partition(".")[0].removesuffix("_P") + "_"
+        # Outdoor areas can belong to a streamed sector, e.g. Sanctuary_Land.
+        # Never borrow an anchor from an adjacent map during seamless travel.
+        sectors = travel_stations._levels(s,world,level)
+        for sector in sorted(sectors,key=lambda p:(p != level,p))[:32]:
+            try:
+                if sector != level:
+                    name = s._path(_identity(s,sector,"Level"))
+                    if not name.startswith(root) or not name.endswith(".TheWorld.PersistentLevel"):
+                        continue
+                arrivals = travel_floor.arrivals(s,world,sector,height,radius,tuple(pending.values()),inset=True)
+                for i,arrive in zip(pending,arrivals):
+                    p,limit = points[i]
+                    if arrive and (not p.landing or dist(arrive,p.position)<dist(p.landing,p.position)):
+                        points[i] = replace(p,landing=arrive,allowed=True),limit
+            except _ERRORS:
+                continue
+        _check(travel_stations._levels(s,world,level) == sectors,_LOADING)
+    return tuple(replace(p,reason=(
+        f"Arrivo a circa {round(dist(p.landing,p.position))} unità dalla destinazione"
+        if p.landing else "Nessun punto di arrivo a piedi verificato nelle vicinanze."))
+        for p,_ in points)
 
 
 def _relocate(s, identity, destination):
@@ -204,15 +290,18 @@ class Navigator:
             try:
                 with live._session(steam["folder"]) as s:
                     _check(s.pid == steam["pid"])
-                    identity, origin = _world(s)
+                    identity, origin = _world(s,preview=True)
                     if self._return and self._return[0] != identity:
                         self._return = None
                     try:
                         points = _points(s,identity,origin)
                     except _ERRORS:
                         points = ()
-                    _check(_world(s)[0] == identity)
-                    text = "Seleziona un rombo sulla mappa o nell’elenco." if points else _UNAVAILABLE
+                    _check(_world(s,preview=True)[0] == identity)
+                    text = "Scegli una categoria, poi un rombo o una riga dell’elenco." if points else _UNAVAILABLE
+                    if s._uint(identity[1]+0x190) not in (0,identity[2]):
+                        text = "Scendi dal veicolo e fermati per usare il teletrasporto."
+                        return View(text,origin,tuple(replace(p,allowed=False,reason=text) for p in points))
                     return View(text,origin,points,self._return is not None)
             except _ERRORS as exc:
                 return View(str(exc) if isinstance(exc, PatchError) else _FOOT)

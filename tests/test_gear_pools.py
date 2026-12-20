@@ -12,6 +12,12 @@ from deathtrap import PatchError
 
 
 _WEAPONS = "GD_Itempools.WeaponPools.Pool_Weapons_All"
+_PISTOLS = "GD_Itempools.WeaponPools.Pool_Weapons_Pistols"
+_SMG = "GD_Itempools.WeaponPools.Pool_Weapons_SMG"
+_CHEST = "GD_Itempools.Treasure_ChestPools.Pool_WeaponChest_Weapons_Pistols"
+_EPIC = "GD_Itempools.Treasure_ChestPools.Pool_EpicChest_Weapons_Pistols"
+_LOCKER = "GD_Itempools.LootablePools.Pool_Locker_Items"
+_MIXED = _LOCKER+"_SMGsAndPistols"
 _SHIELDS = "GD_Itempools.ShieldPools.Pool_Shields_All"
 _RELICS = "GD_Itempools.ArtifactPools.Pool_Artifacts"
 _PEARL = "GD_Gladiolus_Itempools.WeaponPools.Pool_Weapons_All_07_LegendaryPlusPearl"
@@ -85,8 +91,53 @@ class Fixture:
         self.put(pointer+0x50, "III", start, len(children), len(children))
         self.put(pointer+0x5C, "fIIf", quantity, 0, 0, 1.)
         for i, name in enumerate(children):
-            self.put(start+i*28, "IIfIIfI", self.item_pool(name), 0, 1., 0, 0, weights[i], 1)
+            child = self.item_pool(name) if isinstance(name,str) else name
+            self.put(start+i*28, "IIfIIfI", child, 0, 1., 0, 0, weights[i], 1)
         return pointer
+
+    def containers(self):
+        # Observed pistol and SMG selectors. Epic chest weights are synthetic.
+        group = self.make("Weighting", "Package", self.make("GD_Balance", "Package"))
+        inits = {}
+        for key, name, value in ((1,"Common_RareMod",None), (2,"Uncommon",None),
+                                 (4,"Rare",1.), (5,"VeryRare",0.1), (6,"Legendary",0.01)):
+            init = self.make(f"Weight_{key}_{name}", "AttributeInitializationDefinition", group)
+            if value is not None:
+                self.put(init+0x40, "IfIIf", 1, value, 0, 0, 1.)
+            inits[key] = init
+        tables = {}
+        tiers = ("01_Common","02_Uncommon","04_Rare","05_VeryRare","05_VeryRare_Alien")
+        for name in (_WEAPONS,_PISTOLS,_SMG,_CHEST,_EPIC):
+            child = _PISTOLS if name in (_CHEST,_EPIC) else name
+            names = tuple(child+"_"+suffix for suffix in tiers)
+            if name == _EPIC:
+                tables[name] = self.selector(name,names)
+                continue
+            if name == _CHEST:
+                base, keys, scales = 0., (2,2,4,6,6), (0.5,0.66,0.35,5.,5.)
+            else:
+                names += (child.replace("GD_Itempools","GD_Gladiolus_Itempools")+"_07_LegendaryPlusPearl",)
+                base, keys, scales = 1., (1,2,4,5,5,6), (1.,)*6
+            pool = tables[name] = self.selector(name,names,scales)
+            for i, key in enumerate(keys):
+                self.put(self.arrays[pool]+28*i+8,"fII",base,0,inits[key])
+        for name, targets in ((_LOCKER,(_PISTOLS,)), (_MIXED,(_PISTOLS,_SMG))):
+            pool = tables[name] = self.selector(name,tuple(tables[t] for t in targets))
+            self.put(self.arrays[pool]+24,"I",0)
+        return tables
+
+    def weighted(self, **kwargs):
+        pool = self.selector(**kwargs)
+        group = self.make("Weighting", "Package", self.make("GD_Balance", "Package"))
+        inits = []
+        for name, value in (("4_Rare",1.), ("5_VeryRare",0.1), ("6_Legendary",0.01)):
+            init = self.make("Weight_"+name, "AttributeInitializationDefinition", group)
+            self.put(init+0x40, "IfIIf", 1, value, 0, 0, 1.)
+            inits.append(init)
+        # A purple chest row with the legendary initializer must stay purple.
+        for row, index in enumerate((0,2,1,2,2), 2):
+            self.put(self.arrays[pool]+28*row+8, "fII", float(row%2), 0, inits[index])
+        return pool
 
     def _uint(self, address):
         return self._unpack("I", address)[0]
@@ -201,6 +252,155 @@ class GearPoolTests(unittest.TestCase):
         self.s.put(pool+0x5C, "fIIf", 1., 0x26000, 0, 1.)
         self.assertEqual(gp.plan(self.s,3,False), ())
         self.assertFalse(self.s.writes)
+
+    def test_chest_weights_split_within_tiers_and_restore_exactly(self):
+        s = self.s
+        pool = s.weighted(parent="GD_Itempools.Treasure_ChestPools.Pool_WeaponChest_Weapons_LongGuns")
+        rows = s.arrays[pool]
+        original = bytes(s.memory)
+        self.assertEqual(gp.plan(s,1,False), ())
+        status = self.mod.start(self.steam,1,True)
+        self.assertIn("Mix 1",status)
+        self.assertEqual(self.mod.tick(self.steam),status)
+        expected = bytearray(original)
+        for i, weight in enumerate((0.,0.,0.50,0.175,0.175,0.075,0.075)):
+            offset = rows+28*i
+            init = s._uint(offset+16)
+            factor = s._unpack("f",init+0x44)[0] if init else 1.
+            scale = s._unpack("f",offset+20)[0]
+            self.assertAlmostEqual(scale*factor,weight)
+            struct.pack_into("<f",expected,offset+20,weight/factor)
+        self.assertEqual(s.memory,expected)
+        self.mod.stop()
+        self.assertEqual(s.memory,original)
+
+    def test_real_pistol_and_smg_routes_filter_both_colors_and_restore(self):
+        s = self.s
+        tables = s.containers()
+        original = bytes(s.memory)
+        status = self.mod.start(self.steam,3,True)
+        self.assertEqual(status,"×3 · 5 tabelle · Blu+ 5 · Mix 4 · Casse e armadietti ✓")
+        for name in (_WEAPONS,_PISTOLS,_SMG,_CHEST,_EPIC):
+            rows = s.arrays[tables[name]]
+            for i in (0,1):
+                offset = rows+28*i
+                self.assertEqual(s.memory[offset:offset+20],original[offset:offset+20])
+                self.assertEqual(s._unpack("f",offset+20),(0.,))
+        for name in (_LOCKER,_MIXED):
+            ptr = tables[name]
+            rows = s.arrays[ptr]
+            self.assertEqual(s.memory[ptr:ptr+0x100],original[ptr:ptr+0x100])
+            self.assertEqual(s.memory[rows:rows+0x1000],original[rows:rows+0x1000])
+        writes = s.writes.copy()
+        with patch.object(gp.objects,"instances",side_effect=AssertionError("rescan")):
+            self.assertEqual(self.mod.tick(self.steam),status)
+        self.assertEqual(s.writes,writes)
+        self.assertEqual(self.mod.stop(),gp._STOP)
+        self.assertEqual(s.memory,original)
+
+    def test_mix_or_quantity_without_filter_cannot_confirm_containers(self):
+        tables = self.s.containers()
+        self.assertIn("Blu+ spento",self.mod.start(self.steam,2,False))
+        self.mod.stop()
+        for name in (_WEAPONS,_PISTOLS,_SMG,_CHEST,_EPIC):
+            with self.subTest(name=name):
+                rows = self.s.arrays[tables[name]]
+                old = self.s.memory[rows:rows+56]
+                for i in (0,1):
+                    self.s.put(rows+28*i+20,"f",0.)
+                status = self.mod.start(self.steam,3,True)
+                self.assertIn("Blu+ 4 · Mix 4",status)
+                self.assertIn("parziali",status)
+                self.mod.stop()
+                self.s.memory[rows:rows+56] = old
+
+    def test_locker_route_drift_only_updates_status(self):
+        s = self.s
+        tables = s.containers()
+        self.assertIn("armadietti ✓",self.mod.start(self.steam,1,True))
+        writes = s.writes.copy()
+        for source, row in ((_LOCKER,0), (_MIXED,0), (_MIXED,1)):
+            with self.subTest(source=source,row=row):
+                entry = s.arrays[tables[source]]+28*row
+                child = s._uint(entry)
+                s.put(entry,"I",tables[_WEAPONS])
+                self.assertIn("parziali",self.mod.tick(self.steam))
+                self.assertTrue(self.mod.active)
+                s.put(entry,"I",child)
+                self.assertIn("armadietti ✓",self.mod.tick(self.steam))
+        self.assertEqual(s.writes,writes)
+        self.mod.stop()
+
+    def test_new_positive_low_row_revokes_confirmation_even_if_not_owned(self):
+        s = self.s
+        tables = s.containers()
+        scale = s.arrays[tables[_CHEST]]+20
+        s.put(scale,"f",0.)
+        self.assertIn("armadietti ✓",self.mod.start(self.steam,1,True))
+        s.put(scale,"f",0.5)
+        self.assertIn("parziali",self.mod.tick(self.steam))
+        self.mod.stop()
+        self.assertEqual(s._unpack("f",scale),(0.5,))
+
+    def test_missing_tier_renormalizes_and_never_activates_disabled_rows(self):
+        pool = self.s.weighted(weights=(1.,1.,1.,0.,1.,0.,0.))
+        rows = self.s.arrays[pool]
+        self.s.put(pool+0x5C, "fIIf", 1., 0x26000, 0, 1.)
+        original = bytes(self.s.memory)
+        self.mod.start(self.steam,3,True)
+        self.assertEqual({a for a,_,_ in self.s.writes}, {rows+i*28+20 for i in (0,1,2,4)})
+        self.assertAlmostEqual(self.s._unpack("f",rows+2*28+20)[0],50/85)
+        self.assertAlmostEqual(self.s._unpack("f",rows+4*28+20)[0]*0.1,35/85)
+        self.mod.stop()
+        self.assertEqual(self.s.memory,original)
+
+    def test_one_active_tier_or_unrecognized_initializers_only_filter_low_rows(self):
+        s = self.s
+        pool = s.weighted()
+        row = s.arrays[pool]+2*28
+        init = s._uint(row+16)
+        expected = [(0,0.),(1,0.)]
+
+        def verify():
+            self.assertEqual([(c.row,c.wanted) for c in gp.plan(s,1,True)],expected)
+
+        for field, value in ((s.names,"Weight_5_Other"),(s.types,"AttributeDefinition")):
+            with self.subTest(value=value), patch.dict(field,{init:value}):
+                verify()
+        for addr,fmt,bad in ((row+8,"f",2.),(row+12,"I",0x27000),(row+16,"I",0),
+                             (init+0x40,"I",2),(init+0x44,"f",0.5),(init+0x48,"I",0x28000),
+                             (init+0x4C,"I",0x29000),(init+0x50,"f",0.99)):
+            with self.subTest(addr=addr):
+                old = s._uint(addr)
+                s.put(addr,fmt,bad)
+                verify()
+                s.put(addr,"I",old)
+        for i in (3,4,5,6):
+            s.put(s.arrays[pool]+28*i+20,"f",0.)
+        verify()
+        self.assertFalse(s.writes)
+
+    def test_partial_high_tier_failure_rolls_back_original_floats(self):
+        pool = self.s.weighted()
+        original = bytes(self.s.memory)
+        self.s.fail_at = self.s.arrays[pool]+4*28+20
+        self.mod.start(self.steam,3,True)
+        self.assertFalse(self.mod.active)
+        self.assertEqual(len(self.s.writes),10)
+        self.assertEqual(self.s.memory,original)
+
+    def test_drifted_initializer_stops_without_touching_its_row(self):
+        pool = self.s.weighted()
+        row = self.s.arrays[pool]+2*28
+        init = self.s._uint(row+16)
+        expected = bytearray(self.s.memory)
+        self.mod.start(self.steam,3,True)
+        self.s.put(init+0x44,"f",2.)
+        self.assertEqual(self.mod.tick(self.steam),gp._RESTART)
+        self.assertFalse(self.mod.active)
+        struct.pack_into("<f",expected,init+0x44,2.)
+        struct.pack_into("<f",expected,row+20,0.5)
+        self.assertEqual(self.s.memory,expected)
 
     def test_reject_bad_inputs_and_unverified_session(self):
         self.s.selector()

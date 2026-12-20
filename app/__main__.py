@@ -127,6 +127,9 @@ class Dashboard(EnginePanel, TeleportPanel, SessionPanel, GatePanel, FarmPanel, 
         self.busy=True
         folder,log,revision=self.folder,self.manual_log,self.revision
         kind,page=self.pack.kind,self.page
+        self.travel_reading=page==8
+        if self.travel_reading and self.travel is not None:
+            self.draw()
         want_robot=kind=="deathtrap" and page in (0,1,2)
         need_session=want_robot or page in (6,7)
         def read():
@@ -152,12 +155,15 @@ class Dashboard(EnginePanel, TeleportPanel, SessionPanel, GatePanel, FarmPanel, 
             return
         rev,s,a,state,live,network,report=message
         self.busy=False
+        self.travel_reading=False
         # A previous page's poll can still have restored active game changes.
         if report is not None:
             self.engine_report(report)
         if rev!=self.revision:
             self.poll()
             return
+        # A partial or failed read must not leave the previous mission actionable.
+        self.travel=report.travel if self.page==8 and s is not None and report else None
         self.update_robot(state)
         self.update_live(live[0])
         self.escape_info,self.can_escape=live[1:]
@@ -180,6 +186,7 @@ class Dashboard(EnginePanel, TeleportPanel, SessionPanel, GatePanel, FarmPanel, 
 
     def reload_sources(self):
         self.revision+=1
+        self.init_teleport()
         self.steam,self.area={},{}
         self.last_check=""
         self.update_robot(None)
@@ -192,6 +199,8 @@ class Dashboard(EnginePanel, TeleportPanel, SessionPanel, GatePanel, FarmPanel, 
     def nav(self,page):
         if self.confirming or self.action_pending or self.escaping:return
         refresh=page in (0,5,6,7,8) or self.page in (5,6,7,8)
+        if page!=self.page and (page==8 or self.page==8):
+            self.init_teleport()
         self.page=page
         self.offset=0
         self.keyboard=None

@@ -167,7 +167,7 @@ class _Session:
         raise PatchError("Entra in partita e seleziona Gaige." if cls == "AIClassDefinition"
                          else "Attendi il caricamento della partita.")
 
-    def player(self):
+    def _controlled(self):
         local, count, _ = self._unpack("III",self.engine+0x48C)
         _require(count == 1, "È richiesto un solo giocatore locale.")
         player = self._uint(local)
@@ -182,9 +182,26 @@ class _Session:
         n = self._uint(gri+0x1C8)
         _require(mode in (0,2) and n==1, "Disponibile solo in singolo, senza altri giocatori.")
         pawn = self._uint(pc+0x190)
+        return pc,pawn,world
+
+    def player(self):
+        pc,pawn,world = self._controlled()
         _require(self._class(pawn) == "WillowPlayerPawn" and self._uint(pawn+0xE0) == world,
                  "Attendi che il personaggio sia a piedi in partita.")
         return pc,pawn,world
+
+    def vehicle_driver(self):
+        """Read-only identity for previews and observing an already active mod."""
+        pc,vehicle,world = self._controlled()
+        if self._class(vehicle) not in ("WillowVehicle_WheeledVehicle","WillowVehicle_Tank",
+                                       "WillowVehicle_ChopperVehicle","WillowVehicle"):
+            return None
+        driver = self._uint(vehicle+0x694)
+        _require(self._class(driver) == "WillowPlayerPawn" and self._uint(driver+0xE0) == world
+                 and self._uint(vehicle+0xE0) == world and self._object(self._uint(driver+0x20)) == driver
+                 and not self._uint(driver+0xB8) & 0x10,
+                 "Scendi dal veicolo per aggiornare la posizione.")
+        return pc,driver,world
 
     def robot(self):
         pc,pawn,world = self.player()

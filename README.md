@@ -1,4 +1,4 @@
-# BL2 Mod 0.4.0
+# BL2 Mod 0.4.1
 
 Pannello esterno per **Borderlands 2 su Steam, Windows, build 9218157**. Usa Python a 64 bit con Tk e la libreria standard. Non richiede PythonSDK e non scarica o installa componenti nel gioco.
 
@@ -10,10 +10,19 @@ Pannello esterno per **Borderlands 2 su Steam, Windows, build 9218157**. Usa Pyt
 
 ## Teletrasporto
 
-Apri **Strumenti → Teletrasporto** in singolo, con una missione selezionata. Fermati a piedi su terreno stabile e premi **Aggiorna**. Lo schema del pannello mostra la tua posizione e fino a sei rombi della missione attiva nella mappa caricata. Non occorre cliccare sulla mappa di gioco.
+Apri **Strumenti → Teletrasporto** in singolo. Finché questa pagina è aperta, il pannello rilegge periodicamente la zona caricata e la missione selezionata. **Aggiorna** o **F5** avviano un nuovo controllo. Durante una lettura puoi selezionare un punto. Per confermare attendi la fine del controllo e fermati a piedi su terreno stabile.
+
+| Scheda | Destinazioni |
+| --- | --- |
+| Obiettivi | Rombi della missione attiva e zone di ricerca con un centro identificabile. |
+| Uscite | Punti pedonali presso i passaggi visibili. Attraversa tu il passaggio per cambiare zona. |
+| Viaggio rapido | Stazioni visibili nella zona attuale. L'arrivo alla stazione non sblocca nuove destinazioni. |
+| Catch-A-Ride | Terminali dei veicoli con ricerca di un arrivo a piedi nelle vicinanze. |
+
+Le stazioni si possono cercare anche senza una missione selezionata. Le frecce dell’elenco cambiano pagina. Lo schema mostra i punti della pagina corrente. Una destinazione grigia rimane bloccata quando manca un arrivo verificabile.
 
 - Scegli un rombo numerato oppure la riga corrispondente. Se più punti hanno lo stesso nome, controlla il tipo e la distanza. Per esempio, «Trova Flynt» può mostrare sia un personaggio sia un punto fisso.
-- Controlla la distanza prevista tra il punto di arrivo e il rombo. Premi **Teletrasporto** e conferma. Il programma cerca un punto di navigazione già presente nella zona. Se il bersaglio si sposta troppo, la sessione cambia o manca un punto adatto, aggiorna e scegli di nuovo.
+- Controlla la distanza prevista tra il punto di arrivo e il rombo. Premi **Teletrasporto** e conferma. Il programma verifica i punti pedonali e la superficie di navigazione dei settori caricati. Se il bersaglio si sposta troppo, la sessione cambia o manca un punto adatto, aggiorna e scegli di nuovo.
 - **Torna alla partenza** permette un solo ritorno al punto precedente all’ultimo salto finché restano disponibili personaggio, partita e mappa. Il ritorno si perde chiudendo il pannello.
 
 Lo schema mostra le posizioni relative sul piano. I simboli molto vicini vengono distanziati. Terreno, dislivelli e ostacoli non sono disegnati. Il teletrasporto è sperimentale e non verifica le collisioni. Il gioco può correggere la posizione o lasciarti incastrato. Saltare una tappa può impedire il proseguimento della missione. Tornare indietro ripristina solo la posizione.

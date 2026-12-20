@@ -1,4 +1,4 @@
-"""Reversible local spawn limits for strictly identified ordinary BL2 dens.
+"""Reversible local spawn limits for recognized BL2 groups and stock bandits.
 
 The game chooses every actor. No changes to global population limits, shared
 definitions, encounter scripts, spawn counters or random selection weights.
@@ -27,6 +27,18 @@ _AREA = re.compile(
 )
 _SPECIAL = re.compile("boss|mission|quest|tutorial|script|named|unique|champion|badass|friendly|neutral", re.I)
 _RAKK = re.compile(r"southernshelf_p\.theworld:persistentlevel\.populationopportunityden_\d+", re.I)
+# Only the stock bandit mix can combine these ordinary families and Badasses.
+# An unknown variant, included population or named character rejects the den.
+_BANDIT = re.compile(r"GD_Population_Bandit\.Population\.PopDef_BanditMix(?:_[a-z0-9]+)*",re.I)
+_BANDITS = {
+    f"GD_Population_{family}.Balance.PawnBalance_{name}".casefold(): family
+    for family,names in {
+        "Marauder": ("MarauderGrunt","MarauderRegular","MarauderPsycho"),
+        "Psycho": ("Psycho","PsychoArmored","PsychoSuicide","PsychoSnow","PsychoBurning","PsychoBadass"),
+        "Nomad": ("Nomad","NomadPyro","NomadBadass"),
+        "Midget": ("FlamingMidget",),
+    }.items() for name in names
+}
 _LIMITS = (0x250, 0x1F4, 0x1F8, 0x270)
 _RESCAN = 20.
 _OFF = "Moltiplicatore disattivato."
@@ -122,7 +134,7 @@ def _hostile(f, team, player):
             _check(s._read(own + f.at(cls, "DefaultOpinion", "ByteProperty"), 1) == b"\0")
 
 
-def _ordinary(f, factory, player, den_team):
+def _ordinary(f, factory, player, den_team, bandit=False):
     s = f.s
     cls = "PopulationFactoryBalancedAIPawn"
     _check(_kind(s, factory) == cls and not f.flag(factory, "PopulationFactory", "bIsCriticalActor")
@@ -133,17 +145,22 @@ def _ordinary(f, factory, player, den_team):
     bc = "AIPawnBalanceDefinition"
     _check(_kind(s, bal) == bc)
     name = objects.path(s, bal).casefold()
-    _check(name in _COMMON and not f.flag(bal, bc, "Champion")
+    valid = _BANDITS if bandit else _COMMON
+    _check(name in valid and f.flag(bal, bc, "Champion") == (bandit and name.endswith("badass"))
            and not f.flag(bal, bc, "bUnlockOnDeathAchievementForAllPlayers")
            and not s._uint(bal + f.at(bc, "CanSpawnIf"))
            and not s._uint(bal + f.at(bc, "BalanceModifier")))
     for i, (row, cls) in enumerate(f.rows(bal, bc, "PlayThroughs", 8, "AIPawnPlaythroughData")):
-        # The stock Rakk has one size adjustment in its second playthrough.
-        # Reject any other customization or a behavior owned by another asset.
         for action in f.rows(row, cls, "OnSpawnCustomizations", 1):
-            _check(i == 1 and name == "gd_population_rakk.balance.pawnbalance_rakk"
-                   and _kind(s, action) == "Behavior_ChangeScale" and s._uint(action + 0x28) == bal)
-        f.rows(row, cls, "TransformedNames", 0)
+            allowed = {"gd_population_rakk.balance.pawnbalance_rakk":"Behavior_ChangeScale"}
+            if bandit:
+                allowed["gd_population_psycho.balance.pawnbalance_psychoburning"] = "Behavior_ChangeInstanceDataSwitch"
+            _check(i == 1 and _kind(s, action) == allowed.get(name) and s._uint(action + 0x28) == bal)
+        if bandit and i == 0 and name.endswith(("_psycho","_psychosuicide","_psychoburning","_marauderpsycho","_psychobadass")):
+            data,n,cap = s._unpack("III",row+f.at(cls,"TransformedNames","ArrayProperty"))
+            _check(0 <= n <= 1 and n <= cap <= 16 and (not n or data >= 0x10000))
+        else:
+            f.rows(row, cls, "TransformedNames", 0)
     for row, cls in f.rows(bal, bc, "Grades", 128, "AIPawnGameStageGradeWeightData"):
         prop = f._prop(cls, "GradeModifiers", "StructProperty")
         mod = row + f.at(cls, "GradeModifiers", "StructProperty")
@@ -154,9 +171,11 @@ def _ordinary(f, factory, player, den_team):
     pawn = s._uint(bal + f.at(bc, "AIPawnArchetype"))
     _check(_kind(s, pawn) == "WillowAIPawn")
     team = s._uint(pawn + f.at("Pawn", "Allegiance"))
-    _check(not team or not den_team or team == den_team)
+    if team and den_team and team != den_team:
+        _check(bandit)
+        _hostile(f, den_team, player)
     _hostile(f, team or den_team, player)
-    return bal, _COMMON[name]
+    return bal, valid[name]
 
 
 @dataclass(frozen=True)
@@ -212,9 +231,14 @@ def _group(f, den, player, randomize):
     team = s._uint(pawn + f.at("Pawn", "Allegiance"))
     den_team = s._uint(den + f.at(_DEN, "Allegiance"))
     rows = f.rows(pop, "PopulationDefinition", "ActorArchetypeList", 32, "PopulationActor")
-    balances = tuple(_ordinary(f, s._uint(row + f.at(cls, "SpawnFactory")), team, den_team)
+    bandit = randomize and bool(_BANDIT.fullmatch(pop_name))
+    balances = tuple(_ordinary(f, s._uint(row + f.at(cls, "SpawnFactory")), team, den_team,bandit)
                      for row, cls in rows)
-    _check(len({family for _, family in balances}) == 1 and (randomize or len(set(balances)) == 1))
+    if bandit:
+        _check(len(balances) >= 2 and any(not f.flag(bal,"AIPawnBalanceDefinition","Champion")
+                                          for bal,_ in balances))
+    else:
+        _check(len({family for _, family in balances}) == 1 and (randomize or len(set(balances)) == 1))
     if _RAKK.fullmatch(path):
         _check(balances[0][1] == "Rakk")
     known = {bal for bal, _ in balances}
@@ -380,7 +404,9 @@ class DenScale:
                         _check(s.player() == self._player)
                 if not self._records:
                     return "In attesa di gruppi comuni compatibili. Nessuna modifica."
-                return f"Limiti locali ×{self._scale} · Gruppi compatibili {len(self._records)}"
+                base = sum(r.original[0] for r in self._records.values())
+                return (f"×{self._scale} · Gruppi compatibili {len(self._records)}"
+                        f" · Limite totale {base} → {base*self._scale}")
             except live._ERRORS as exc:
                 if self.stop() == _INCOMPLETE:
                     return _INCOMPLETE

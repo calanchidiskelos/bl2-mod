@@ -18,13 +18,14 @@ class Fixture:
     pawn, world, gri = 0x10000, 0x12000, 0x14000
     tracker, mission, objective = 0x16000, 0x18000, 0x20000
     actor, node, cylinder = 0x22000, 0x24000, 0x26000
+    level = 0x28000
     origin, target, floor = (10., 20., 30.), (950., 300., 200.), (1020., 310., 180.)
 
     def __init__(self):
         self.stamp, self.solo, self.writable = (43, 777), True, False
         self.before_write = lambda: None
         self.writes, self.opens = [], []
-        self.classes = {self.pawn:"WillowPlayerPawn", self.world:"WorldInfo",
+        self.classes = {self.pawn:"WillowPlayerPawn", self.world:"WorldInfo", self.level:"Level",
                         self.gri:"WillowGameReplicationInfo", self.tracker:"MissionTracker",
                         self.mission:"MissionDefinition", self.objective:"MissionObjectiveDefinition",
                         self.actor:"WillowAIPawn", self.node:"PathNode", self.cylinder:"CylinderComponent"}
@@ -33,6 +34,7 @@ class Fixture:
         for actor in (self.gri, self.pawn, self.node, self.actor):
             self.mem[actor+0xE0] = self.world
         self.mem.update({
+            self.world+0x420:self.level,
             self.world+0x36C:self.gri, self.world+0x3B0:self.node,
             self.pawn+0x434:self.cylinder, self.pawn+0x158:self.cylinder,
             self.cylinder+0x28:self.pawn, self.cylinder+0x210:(80.,42.),
@@ -63,6 +65,10 @@ class Fixture:
 
     def _class(self, obj):
         return self.classes[obj]
+
+    def _path(self, obj):
+        assert obj == self.level
+        return "Ice_P.TheWorld.PersistentLevel"
 
     def _unpack(self, fmt, address):
         return self.mem[address]
@@ -267,3 +273,134 @@ class TeleportTests(unittest.TestCase):
             thread.call_args.kwargs["target"]()
             self.backup.assert_called_once()
             self.assertEqual(len(self.s.writes),1)
+
+    def test_committed_level_change_invalidates_return_and_selection_in_same_world(self):
+        s = self.s
+        old = self.point()
+        self.nav.move(self.steam,old)
+        self.assertTrue(self.nav.inspect(self.steam).can_return)
+        other = 0x48000
+        s.classes[other], s.ids[71] = "Level", other
+        s.mem[other+0x20] = 71
+        # Same process, controller, pawn, world, GRI and even level path.
+        with patch.object(s,"level",other), patch.dict(s.mem,{s.world+0x420:other}):
+            view = self.nav.inspect(self.steam)
+            self.assertFalse(view.can_return)
+            self.assertNotEqual(view.points[0].key,old.key)
+            for selection in (None,old):
+                with self.assertRaises(PatchError):
+                    self.nav.move(self.steam,selection)
+        self.assertFalse(self.nav.inspect(self.steam).can_return)
+        self.assertEqual(len(s.writes),1)
+
+    def test_loading_or_loader_level_cannot_supply_a_destination(self):
+        s = self.s
+        point = self.point()
+        for pending, path in ((1,"Ice_P.TheWorld.PersistentLevel"),(0,"Loader.TheWorld.PersistentLevel")):
+            with self.subTest(path=path), patch.dict(s.mem,{s.world+0x418:pending}), \
+                    patch.object(s,"_path",return_value=path):
+                self.assertFalse(self.nav.inspect(self.steam).points)
+                with self.assertRaises(PatchError):
+                    self.nav.move(self.steam,point)
+        self.assertNotIn(True,s.opens)
+        self.assertFalse(s.writes)
+
+    def test_search_areas_coexist_with_diamonds_and_enforce_radius(self):
+        s = self.s
+        for i,(radius,objective) in enumerate(((130,s.objective),(90,s.objective),
+                                               (0,s.objective),(200,s.actor))):
+            s.mem[s.gri+0x27C+20*i] = (*s.target,radius,objective)
+        fixed,wide,narrow = self.nav.inspect(self.steam).points
+        self.assertEqual([p.kind for p in (fixed,wide,narrow)],
+                         ["Punto fisso","Zona di ricerca","Zona di ricerca"])
+        self.assertEqual(len({fixed.key,wide.key,narrow.key}),3)
+        self.assertEqual(wide.category,"objective")
+        self.assertTrue(wide.allowed)
+        self.assertFalse(narrow.allowed)
+        with self.assertRaises(PatchError):
+            self.nav.move(self.steam,narrow)
+        self.nav.move(self.steam,wide)
+        self.assertEqual(s.writes,[wide.landing])
+
+    def _station_without_mission(self):
+        s = self.s
+        s.classes[s.actor] = "VehicleSpawnStationTerminal"
+        s.mem.update({s.tracker+0x1DC:0, s.level+0x3C:(0x40000,1,1),
+                      0x40000:(s.actor,), s.actor+0x28:s.level})
+
+    def test_station_without_active_mission_and_disappearance_before_write(self):
+        s = self.s
+        self._station_without_mission()
+        station, = self.nav.inspect(self.steam).points
+        self.assertEqual((station.category,station.position),("ride",s.target))
+        self.assertTrue(station.allowed)
+        s.before_write = lambda: s.mem.update({s.level+0x3C:(0,0,0)})
+        with self.assertRaises(PatchError):
+            self.nav.move(self.steam,station)
+        self.assertIn(True,s.opens)
+        self.assertFalse(s.writes)
+        self.assertFalse(self.nav.inspect(self.steam).can_return)
+
+    def test_disappearing_station_during_confirmation_never_opens_for_changes(self):
+        self._station_without_mission()
+        panel = engine.EnginePanel()
+        panel.init_engine()
+        panel.page, panel.root, panel.steam = 8, object(), self.steam
+        panel.revision = 0
+        panel.closing = panel.busy = panel.escaping = panel.confirming = False
+        panel.draw, panel.after = Mock(),Mock()
+        panel.travel = panel.engine.travel.inspect(self.steam)
+        def confirm(*args,**kwargs):
+            self.s.mem[self.s.actor+0xB8] = 4
+            return True
+        with patch.object(engine.messagebox,"askokcancel",side_effect=confirm), \
+                patch.object(engine,"Thread") as thread:
+            panel.request_travel(panel.travel.points[0])
+            thread.call_args.kwargs["target"]()
+        _,error = panel._actions.get_nowait()
+        self.assertTrue(error)
+        self.assertNotIn(True,self.s.opens)
+        self.assertFalse(self.s.writes)
+
+    def test_vehicle_driver_permits_preview_but_never_move(self):
+        s = self.s
+        driver = s.player()
+        s.mem[driver[0]+0x190] = 0x51000
+        with patch.object(s,"player",side_effect=PatchError("Personaggio nel veicolo")), \
+                patch.object(s,"vehicle_driver",return_value=driver,create=True) as seated:
+            view = self.nav.inspect(self.steam)
+            self.assertEqual(view.origin,s.origin)
+            self.assertIn("veicolo",view.status)
+            self.assertEqual(view.points[0].position,s.target)
+            self.assertFalse(view.points[0].allowed)
+            self.assertFalse(view.can_return)
+            seated.reset_mock()
+            with self.assertRaises(PatchError):
+                self.nav.move(self.steam,view.points[0])
+            seated.assert_not_called()
+        self.assertNotIn(True,s.opens)
+        self.assertFalse(s.writes)
+
+    def test_station_without_nodes_uses_verified_static_navigation_surface(self):
+        s = self.s
+        self._station_without_mission()
+        s.mem[s.world+0x3B0] = 0
+        self.assertFalse(self.point().allowed)
+        m,vertices,faces,sizes = 0x50000,0x51000,0x52000,0x53000
+        s.classes[m], s.ids[81] = "GBXNavMesh",m
+        none = 65535
+        s.mem.update({
+            s.world+0x3C4:m, m+0x20:81, m+0x28:s.level, m+0xE0:s.world,
+            m+0x188:4, m+0x18C:struct.pack("<4I",1,2,3,4),
+            m+0x230:tuple(float(i%5==0) for i in range(16)),
+            m+0x1AC:(vertices,4,4), m+0x1B8:(faces,2,2), m+0x1D0:(sizes,1,1),
+            vertices:struct.pack("<12f",1000,200,105,1300,200,105,1000,600,105,1300,600,105),
+            faces:struct.pack("<14H",0,1,2,1,none,none,none,1,3,2,none,none,0,none),
+            sizes:struct.pack("<ff8xI",50,185,0),
+        })
+        station = self.point()
+        self.assertEqual(station.category,"ride")
+        self.assertEqual(station.landing,(1100.,300.,200.))
+        self.assertTrue(station.allowed)
+        self.nav.move(self.steam,station)
+        self.assertEqual(s.writes,[station.landing])

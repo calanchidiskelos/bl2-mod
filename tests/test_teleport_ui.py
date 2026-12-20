@@ -1,12 +1,19 @@
 """Headless objective picker tests. No game, active window or travel action."""
 from dataclasses import dataclass, replace
+from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
+from queue import Queue
 import sys
+from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
 import teleport_ui as ui
+
+spec = spec_from_file_location("test_dashboard", Path(ui.__file__).with_name("__main__.py"))
+dashboard = module_from_spec(spec)
+spec.loader.exec_module(dashboard)
 
 
 @dataclass(frozen=True)
@@ -18,6 +25,11 @@ class Point:
     distance: int = 10203
     allowed: bool = True
     reason: str = ""
+
+
+@dataclass(frozen=True)
+class Destination(Point):
+    category: str = "objective"
 
 
 @dataclass(frozen=True)
@@ -53,6 +65,121 @@ class Panel(ui.TeleportPanel):
 
     def txt(self, x, y, label, *args, **kwargs):
         self.labels.append(label)
+
+
+class PollPanel(Panel, dashboard.Dashboard):
+    """Run only the main-thread dashboard logic. The worker never starts."""
+    def __init__(self):
+        Panel.__init__(self)
+        self.closing = False
+        self.folder = self.manual_log = self.cycle = None
+        self.pack = SimpleNamespace(kind="farm")
+        self.inbox = Queue()
+        self.entries = []
+        self.farm_notes, self.gate_note = {}, ""
+        self.steam, self.area = {}, {}
+        self.engine = SimpleNamespace(active=True)
+        self.revision = 1
+        self.after, self.after_cancel = Mock(), Mock()
+        self.update_live, self.update_robot = Mock(), Mock()
+
+    def poll(self):
+        with patch.object(dashboard, "threading"):
+            dashboard.Dashboard.poll(self)
+
+    def finish(self, travel=None, *, failed=False, revision=1):
+        steam = None if failed else {"pid": 42}
+        report = SimpleNamespace(farm={}, gate="", info="", travel=travel, message="")
+        if failed and travel is None:
+            report = None
+        self.inbox.put((revision, steam, {}, None, (None, "", False), None, report))
+        self.receive()
+
+
+class TravelPollingTests(unittest.TestCase):
+    def setUp(self):
+        self.panel = PollPanel()
+        self.a = Point("alpha", (-200., 5., 8.))
+        self.b = Point("beta", (700., 300., 200.))
+        self.panel.travel = Map((self.a, self.b), can_return=True)
+        self.panel.draw()
+
+    def test_failed_poll_clears_previous_mission_and_return(self):
+        p = self.panel
+        p.zones[1][-1]()
+        for stale in (None, p.travel):
+            p.travel = Map((self.a,), can_return=True)
+            p.poll()
+            p.finish(stale, failed=True)
+            self.assertIsNone(p.travel)
+            self.assertIsNone(p.travel_key)
+            self.assertEqual(p.zones, [])
+            self.assertIsNone(p.buttons.get("Torna alla partenza"))
+            self.assertIsNone(p.buttons["Teletrasporto"])
+            self.assertIn("Aggiorna", p.title.call_args.args[1])
+
+    def test_action_error_drops_previous_view_before_next_read(self):
+        p = self.panel
+        p.root, p.action_pending, p._actions = Mock(), True, Queue()
+        p._actions.put((SimpleNamespace(farm={}, gate="", info="", travel=None, message=""),
+                        "Missione cambiata"))
+        with patch.object(dashboard.messagebox, "showwarning") as warn:
+            p._receive_action()
+        warn.assert_called_once()
+        self.assertTrue(p.busy)
+        self.assertIsNone(p.travel)
+        self.assertEqual(p.zones, [])
+        self.assertNotIn("Torna alla partenza", p.buttons)
+
+    def test_reenter_page_ignores_stale_poll(self):
+        p = self.panel
+        stale = p.travel
+        p.poll()
+        p.nav(4)
+        p.nav(8)
+        self.assertIsNone(p.travel)
+        p.finish(stale)
+        self.assertIsNone(p.travel)
+        self.assertTrue(p.busy)
+        p.finish(Map((self.b,)), revision=p.revision)
+        self.assertEqual(p.travel_key, self.b.key)
+        self.assertNotIn("Torna alla partenza", p.buttons)
+
+    def test_poll_accepts_local_selection_only_and_keeps_latest_point(self):
+        p = self.panel
+        p.zones[0][-1]()
+        move, back = p.buttons["Teletrasporto"], p.buttons["Torna alla partenza"]
+        p.poll()
+        self.assertTrue(p.busy)
+        self.assertIsNone(p.buttons["Teletrasporto"])
+        self.assertIsNone(p.buttons["Torna alla partenza"])
+        p.zones[1][-1]()
+        p.zones[2][-1]()
+        self.assertEqual(p.travel_key, self.a.key)
+        p.zones[3][-1]()
+        self.assertEqual(p.travel_key, self.b.key)
+        move()
+        back()
+        moved = replace(self.b, position=(-500., 42., 0.))
+        p.finish(Map((moved, self.a)))
+        p.request_travel.assert_not_called()
+        self.assertEqual(p.travel_key, self.b.key)
+        p.buttons["Teletrasporto"]()
+        p.request_travel.assert_called_once_with(moved)
+
+    def test_mission_change_drops_selection_while_polling(self):
+        p = self.panel
+        p.poll()
+        p.zones[1][-1]()
+        c = replace(self.b, key="gamma")
+        d = replace(self.a, key="delta", kind="Zona di ricerca", allowed=False, reason="Area estesa")
+        p.finish(Map((c, d)))
+        self.assertIsNone(p.travel_key)
+        p.zones[-1][-1]()
+        self.assertTrue(any("Zona di ricerca" in label for label in p.labels))
+        self.assertIn(d.reason, p.labels)
+        self.assertIsNone(p.buttons["Teletrasporto"])
+        p.request_travel.assert_not_called()
 
 
 class TeleportTests(unittest.TestCase):
@@ -105,8 +232,106 @@ class TeleportTests(unittest.TestCase):
         p.draw()
         p.zones[-1][-1]()
         self.assertIn(blocked.reason,p.labels)
+        self.assertTrue(any("Non disponibile" in label for label in p.labels))
         self.assertIsNone(p.buttons["Teletrasporto"])
         p._travel_submit(p.travel,blocked.key)
+        p.request_travel.assert_not_called()
+
+    def test_all_categories_and_all_pages_are_reachable(self):
+        p = self.panel
+        categories = (("exit","Uscite",10), ("fast","Viaggio rapido",7),
+                      ("ride","Catch-A-Ride",11), ("objective","Obiettivi",9))
+        destinations = tuple(Destination(f"{name}{i}",(i,i*10,3),category=name)
+                             for name,_,count in categories for i in range(count))
+        p.travel = Map(destinations,can_return=True)
+        p.draw()
+        self.assertEqual(p.travel_category, "objective")
+        for w,h in ((968,650),(1120,798)):
+            p.w,p.h = w,h
+            p.draw()
+            seen = set()
+            for name,label,count in categories:
+                p.buttons[f"{label}  ·  {count}"]()
+                self.assertEqual(p.travel_category, name)
+                self.assertEqual(p.travel_page, 0)
+                self.assertIsNone(p.buttons["Teletrasporto"])
+                self.assertIsNone(p.buttons["‹"])
+                pages = 0
+                while True:
+                    pages += 1
+                    self.assertLessEqual(pages, 3)
+                    for i in range(len(p.zones)//2):
+                        p.zones[i][-1]()
+                        self.assertTrue(p.travel_key.startswith(name))
+                        self.assertNotIn(p.travel_key, seen)
+                        seen.add(p.travel_key)
+                        self.assertIsNotNone(p.buttons["Teletrasporto"])
+                    if not p.buttons["›"]:
+                        break
+                    previous = p.buttons["Teletrasporto"]
+                    p.buttons["›"]()
+                    previous()
+                    self.assertIsNone(p.travel_key)
+                p.buttons["‹"]()
+                self.assertEqual(p.travel_page, pages-2)
+            self.assertEqual(seen, {d.key for d in destinations})
+            self.assertIsNotNone(p.buttons["Torna alla partenza"])
+        p.request_travel.assert_not_called()
+
+    def test_tabs_clear_old_selection_and_handle_missing_categories(self):
+        p = self.panel
+        target = Destination("ride",(1,2,3),category="ride")
+        p.travel = Map((target,self.a,self.b))
+        p.draw()
+        self.assertIsNone(p.buttons["Uscite  ·  0"])
+        p.zones[1][-1]()
+        old = p.buttons["Teletrasporto"]
+        p.buttons["Catch-A-Ride  ·  1"]()
+        self.assertEqual(p.travel_key, "ride")
+        old()
+        p.request_travel.assert_not_called()
+        p.buttons["Teletrasporto"]()
+        p.request_travel.assert_called_once_with(target)
+        p.travel = Map((self.a,self.b))
+        p.draw()
+        self.assertEqual(p.travel_category, "objective")
+        self.assertIsNone(p.travel_key)
+
+    def test_selected_key_follows_sort_and_resize_without_using_stale_position(self):
+        p = self.panel
+        points = tuple(Destination(str(i),(i*100,2,3),category="fast") for i in range(13))
+        p.travel = Map(points)
+        p.draw()
+        self.assertEqual(p.travel_category,"fast")
+        p.buttons["›"]()
+        p.zones[0][-1]()
+        old = p.buttons["Teletrasporto"]
+        self.assertEqual(p.travel_key, "4")
+        fresh = replace(points[4],position=(44,5,6))
+        p.travel = Map(points[:4]+points[5:]+(fresh,))
+        p.draw()
+        self.assertEqual(p.travel_page, 3)
+        p.h = 798
+        p.draw()
+        self.assertEqual(p.travel_page, 2)
+        old()
+        p.request_travel.assert_not_called()
+        p.buttons["Teletrasporto"]()
+        p.request_travel.assert_called_once_with(fresh)
+        p.travel = Map(points[:3])
+        p.draw()
+        self.assertEqual(p.travel_page, 0)
+        self.assertIsNone(p.travel_key)
+
+    def test_malformed_entries_never_hide_valid_diamonds_or_enable_duplicates(self):
+        p = self.panel
+        p.travel = Map((self.a,self.a,self.b,
+                        Destination("unknown",(1,2,3),category="other"),
+                        Destination("overflow",(1e308,-1e308,2),category="fast")))
+        p.draw()
+        self.assertEqual(p._travel_points(), [self.b])
+        self.assertIsNone(p.buttons["Viaggio rapido  ·  0"])
+        p._travel_submit(p.travel, self.a.key)
         p.request_travel.assert_not_called()
 
     def test_missing_data_or_invalid_positions_cannot_move(self):
@@ -155,7 +380,7 @@ class TeleportTests(unittest.TestCase):
                     p.w, p.h = w,h
                     p.travel = Map(tuple(Point(str(i),(10,20,i)) for i in range(count)),can_return=True)
                     p.draw()
-                    self.assertEqual(len(p.zones), 2*count)
+                    self.assertEqual(len(p.zones), 2*min(count,4 if h==650 else 6))
                     for x,y,dx,dy in p.shapes+[z[:4] for z in p.zones]:
                         self.assertTrue(232 <= x < x+dx <= w-28)
                         self.assertTrue(168 <= y < y+dy <= h)

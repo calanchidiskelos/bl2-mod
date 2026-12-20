@@ -6,6 +6,7 @@ from tkinter import messagebox
 
 import auto_collect
 import den_scale
+import drop_chance
 import gear_pools
 import mob_observer
 import mod_config
@@ -57,7 +58,10 @@ class Engine:
         self.travel = Navigator()
         self._lock = RLock()
         self._mods = {"enemies": den_scale.DenScale(), "loot": gear_pools.GearPools(),
+                      "chance": drop_chance.DropChance(),
                       "collect": auto_collect.AutoCollect()}
+        self._farm_session = None
+        self._zone = self._choice = None
         self._gate = party_gate.PartyGate()
         self._notes = {}
         self._gate_note = ""
@@ -86,11 +90,25 @@ class Engine:
             return "Ripristino non confermato. Riavvia BL2 prima della cooperativa."
 
     def _end_farm(self):
+        self._farm_session = None
+        self._zone = self._choice = None
         for key, mod in reversed(tuple(self._mods.items())):
             if mod.active:
                 self._notes[key] = self._stop(mod)
         return next((note for note in self._notes.values() if "Ripristino" in note),
                     "Nemici e bottino disattivata.")
+
+    @staticmethod
+    def _loaded_zone(session,player):
+        world = player[2]
+        level = session._uint(world+0x420)
+        if not level or session._uint(world+0x418):
+            return None
+        name = session._path(level)
+        if (session._class(level) != "Level" or not name.endswith(".TheWorld.PersistentLevel")
+                or name.startswith("Loader.")):
+            return None
+        return level,session._uint(level+0x20),name
 
     def farm(self, steam, choice):
         with self._lock:
@@ -103,6 +121,8 @@ class Engine:
                 requests["enemies"] = (choice.enemies, choice.variants)
             if choice.loot > 1 or choice.randomize:
                 requests["loot"] = (choice.loot, choice.randomize)
+            if choice.loot > 1:
+                requests["chance"] = ()
             if choice.collect:
                 requests["collect"] = ()
             if not requests:
@@ -110,12 +130,19 @@ class Engine:
             with live._session(steam.get("folder")) as session:
                 if session.pid != steam.get("pid"):
                     raise PatchError("Partita cambiata. Premi F5.")
-                session.player()
+                player = session.player()
+                zone = self._loaded_zone(session,player)
+                stamp = auto_collect._process(session)
             backup = _backup()
             mod_config.write("farm", choice)
             self._notes = {}
+            self._farm_session = steam.get("pid"),steam.get("folder"),player,stamp
+            self._zone,self._choice = zone,choice
             try:
                 for key, args in requests.items():
+                    if key == "chance" and not self._mods["loot"].active:
+                        self._notes[key] = "Rilascio invariato"
+                        continue
                     mod = self._mods[key]
                     self._notes[key] = mod.start(steam, *args)
                     if "Ripristino" in self._notes[key]:
@@ -129,6 +156,8 @@ class Engine:
                 raise
             if not self.farm_active:
                 return self.report("Nessuna opzione attiva. Controlla i dettagli e riprova.")
+            if any(not self._mods[key].active for key in requests):
+                return self.report("Solo alcune opzioni sono attive. Controlla le singole righe.")
             return self.report(backup)
 
     def gate(self, steam, enable):
@@ -138,11 +167,57 @@ class Engine:
             self._gate_note = self._gate.start(steam) if enable else self._stop(self._gate)
             return self.report(self._gate_note)
 
+    def _check_zone(self, steam):
+        if not self.farm_active or not self._farm_session:
+            return False
+        pid, folder, player, stamp = self._farm_session
+        if (not pid or steam.get("pid") != pid or steam.get("folder") != folder
+                or steam.get("build") != "9218157" or steam.get("status") != "running"):
+            return False
+        try:
+            with live._session(folder) as s:
+                if s.pid != pid or auto_collect._process(s) != stamp:
+                    return False
+                if s.vehicle_driver() == player:
+                    self._stats = "In veicolo · Nuove modifiche sospese fino al ritorno a piedi."
+                    return True
+                if s.player() != player:
+                    return False
+                zone = self._loaded_zone(s,player)
+        except live._ERRORS:
+            return False
+        if not zone:
+            self._stats = "Caricamento della mappa · Controlli in attesa."
+            return True
+        if self._zone and self._zone != zone:
+            # Only the existing single-player session can continue on a new
+            # map. Retire the old limits before scanning this map's groups.
+            mod = self._mods["enemies"]
+            if mod.active:
+                status = self._stop(mod)
+                self._notes["enemies"] = status
+                if "Ripristino" not in status:
+                    choice = self._choice
+                    try:
+                        with live._session(folder) as s:
+                            live._require(s.pid == pid and auto_collect._process(s) == stamp and
+                                          s.player() == player and self._loaded_zone(s,player) == zone)
+                        self._notes["enemies"] = mod.start(steam,choice.enemies,choice.variants)
+                    except Exception:
+                        self._notes["enemies"] = self._stop(mod)
+        self._zone = zone
+        return False
+
     def poll(self, steam, observe=False, travel=False):
         with self._lock:
             notes = self._notes
+            if self._check_zone(steam):
+                return self.report(travel=self.travel.inspect(steam) if travel else None)
             for key, mod in self._mods.items():
                 if mod.active:
+                    if key == "chance" and not self._mods["loot"].active:
+                        notes[key] = self._stop(mod)
+                        continue
                     try:
                         notes[key] = mod.tick(steam)
                     except Exception:
@@ -164,6 +239,8 @@ class Engine:
                                        f"    ·    Varianti comuni riconosciute {stats.common}")
                 except live._ERRORS:
                     self._stats = "In attesa di una partita in singolo con personaggio a piedi."
+            if self._farm_session and "loot" in notes and not self._mods["loot"].active:
+                self._stats = "Filtro del bottino spento. Controlla il registro e riapplica la mod in singolo."
             return self.report(travel=self.travel.inspect(steam) if travel else None)
 
     def jump(self, steam, point):
@@ -198,8 +275,6 @@ class EnginePanel:
         self.farm_notes = report.farm
         self.farm_stats = report.info
         self.gate_note = report.gate
-        if report.travel is not None:
-            self.travel = report.travel
         if report.message and report.message != report.gate:
             self.add(report.message)
 
@@ -245,6 +320,7 @@ class EnginePanel:
             return
         self.action_pending = False
         self.engine_report(report)
+        self.travel = report.travel
         if self.closing:
             self.root.destroy()
             return
@@ -267,12 +343,14 @@ class EnginePanel:
         prompt = ""
         if choice is not None:
             flag = lambda x: "sì" if x else "no"
-            prompt = (f"Nemici comuni ×{choice.enemies}  ·  Varianti casuali {flag(choice.variants)}\n"
+            prompt = (f"Nemici comuni ×{choice.enemies}  ·  Varianti con Badass {flag(choice.variants and choice.enemies > 1)}\n"
                       f"Equipaggiamento ×{choice.loot}  ·  Dal blu in su {flag(choice.randomize)}\n"
+                      f"Rilascio standard al 100% {flag(choice.loot > 1)}\n"
                       f"Raccolta al contatto {flag(choice.collect)}\n\n"
                       "Il pannello crea una copia dell’ultimo salvataggio su disco. Le tabelle del bottino "
                       "possono essere condivise da più fonti. I risultati dipendono dalla mappa.\n\n"
-                      "Prova in singolo. Prima della cooperativa disattiva la mod. Applicare ora?")
+                      "Nella stessa partita in singolo i gruppi vengono ricontrollati quando cambi zona. "
+                      "Disattiva la mod prima della cooperativa. Applicare ora?")
         self._action("Nemici e bottino", prompt, self.engine.farm, choice)
 
     def request_gate(self):
