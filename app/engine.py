@@ -235,23 +235,32 @@ class Engine:
         if not zone:
             self._stats = "Caricamento della mappa · Controlli in attesa."
             return True
-        if self._zone and self._zone != zone:
-            # Only the existing authorized session can continue on a new
-            # map. Retire the old limits before scanning this map's groups.
-            mod = self._mods["enemies"]
-            if mod.active:
-                status = self._stop(mod)
-                self._notes["enemies"] = status
-                if "Ripristino" not in status:
-                    choice = self._choice
-                    try:
-                        with live._session(folder) as s:
-                            live._require(s.pid == pid and auto_collect._process(s) == stamp and
-                                          live.authority(s) == player and self._loaded_zone(s,player) == zone)
-                        self._notes["enemies"] = mod.start(steam,choice.enemies,choice.variants)
-                    except Exception:
-                        self._notes["enemies"] = self._stop(mod)
+        previous = self._zone
         self._zone = zone
+        if not previous or previous == zone:
+            return False
+        # Retire the previous map's Blu+ edits before scanning mission routes
+        # and containers again. Never bring back a filter that stopped itself.
+        choice = self._choice
+        for key in ("loot", "enemies"):
+            mod = self._mods[key]
+            if not mod.active or (key == "loot" and not choice.randomize):
+                continue
+            status = self._stop(mod)
+            self._notes[key] = status
+            restored = status == gear_pools._STOP if key == "loot" else "Ripristino" not in status
+            if not restored or mod.active or self._choice is not choice:
+                continue
+            try:
+                with live._session(folder) as s:
+                    live._require(s.pid == pid and auto_collect._process(s) == stamp and
+                                  live.authority(s) == player and self._loaded_zone(s,player) == zone)
+                args = ((choice.loot,choice.randomize) if key == "loot"
+                        else (choice.enemies,choice.variants))
+                self._notes[key] = mod.start(steam,*args)
+            except Exception:
+                if mod.active:
+                    self._notes[key] = self._stop(mod)
         return False
 
     def _travel_view(self, steam, mode):

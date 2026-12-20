@@ -49,7 +49,7 @@ class EngineTests(unittest.TestCase):
 
             def stop():
                 m.active = False
-                return label+" off"
+                return engine.gear_pools._STOP if label=="loot" else label+" off"
             m.start.side_effect = start
             m.stop.side_effect = stop
             m.tick.return_value = label+" tick"
@@ -259,19 +259,23 @@ class EngineTests(unittest.TestCase):
         self.mods["chance"].start.assert_not_called()
         self.assertIn("spento",self.coordinator.poll(self.steam,observe=True).info)
 
-    def test_only_live_approved_enemy_limit_rescans_on_zone_change(self):
+    def test_only_active_enemy_limits_and_blue_filter_rescan_on_zone_change(self):
         self.farm(self.steam,self.choice)
         self.session._path.return_value = "Dust_P.TheWorld.PersistentLevel"
         self.coordinator.poll(self.steam)
         self.mods["enemies"].stop.assert_called_once()
         self.assertEqual(self.mods["enemies"].start.call_count,2)
-        self.mods["loot"].start.assert_called_once()
+        self.mods["loot"].stop.assert_called_once()
+        self.assertEqual(self.mods["loot"].start.call_count,2)
+        self.mods["chance"].start.assert_called_once()
+        self.mods["collect"].start.assert_called_once()
         self.coordinator.poll(self.steam)
         self.assertEqual(self.mods["enemies"].start.call_count,2)
         self.stamp.return_value = (55,2)
         self.session._path.return_value = "Cove_P.TheWorld.PersistentLevel"
         self.coordinator.poll(self.steam)
         self.assertEqual(self.mods["enemies"].start.call_count,2)
+        self.assertEqual(self.mods["loot"].start.call_count,2)
 
     def test_if_filter_stops_do_not_continue_chance_boost(self):
         self.farm(self.steam,self.choice)

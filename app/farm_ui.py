@@ -20,8 +20,8 @@ _GUIDE = (
      "A ×2 e ×3 aggiungi un’estrazione per compagno e porti il rilascio standard al 100%. "
      "A ×1 la quantità resta invariata. Le tabelle delle missioni riconosciute sono escluse."),
     ("shuffle", "Bottino casuale dal blu in su",
-     "Pesi indicativi nelle tabelle complete · 50% blu, 35% viola e 15% leggendari o superiori. "
-     "Fonti e rarità disponibili variano nella partita."),
+     "Armi 7/7 ed Extra 3/3 indicano le tabelle protette per i nuovi rilasci. "
+     "Mix indicativo · 50% blu, 35% viola e 15% leggendari o superiori."),
     ("gem", "Raccolta al contatto",
      "Avvicinati fino a toccare le risorse. Il gioco gestisce la raccolta e i limiti di capienza. "
      "Prova con nuovi oggetti. Se cambi zona controlla lo stato della mod."),
@@ -86,7 +86,10 @@ class FarmPanel:
     def _farm_note(self, x, y, width, key, fallback):
         text = self.farm_notes.get(key) or fallback
         if key == "loot" and self.farm_notes.get("chance"):
-            text = self.farm_notes["chance"]+"  ·  "+text
+            chance = self.farm_notes["chance"]
+            if chance == "Rilascio standard al 100%":
+                chance = "Rilascio 100%"
+            text = chance+"  ·  "+text
         self.txt(x, y, " ".join(text.split()), 13, DIM, limit=width)
 
     def farm_view(self):

@@ -487,7 +487,7 @@ class GearPoolTests(unittest.TestCase):
         tables = s.containers()
         original = bytes(s.memory)
         status = self.mod.start(self.steam,3,True)
-        self.assertEqual(status,"×3 · 5 tabelle · Blu+ 5 · Mix 4 · Casse e armadietti ✓")
+        self.assertEqual(status,"×3 · 5 tabelle · Blu+ 5 · Mix 4 · Armi 0/7 · Extra 0/3 · Casse e armadietti ✓")
         for name in (_WEAPONS,_PISTOLS,_SMG,_CHEST,_EPIC):
             rows = s.arrays[tables[name]]
             for i in (0,1):

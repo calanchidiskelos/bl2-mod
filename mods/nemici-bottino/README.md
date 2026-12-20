@@ -27,7 +27,13 @@ Le quote dei gruppi partono sempre dai valori originali. Se un giocatore lascia 
 
 Attendi l’esito di ogni opzione nella rispettiva riga. **Blu+** indica il numero di tabelle filtrate e **Mix** quelle ribilanciate. **Casse e armadietti ✓** conferma che i pesi bianchi e verdi sono a zero nelle tabelle controllate di armi, pistole, mitragliette e casse e che gli armadietti usano i collegamenti previsti. È un controllo delle tabelle di riferimento. Prova con un gruppo nuovo, una cassa ancora chiusa e un armadietto appena caricato.
 
-Quando il pannello riconosce lo stesso giocatore alla guida, sospende gli interventi nuovi e mantiene le regolazioni già attive. Quando torni a piedi riprende i controlli. Dopo ogni cambio di mappa controlla le singole righe. Se il filtro risulta spento, disattiva la mod e conferma di nuovo **Applica**. Il programma interrompe anche l’aumento della probabilità quando perde il controllo delle tabelle di equipaggiamento.
+**Armi 7/7** indica che il filtro ha verificato la tabella generale e sei famiglie di armi. Oltre ad azzerare i pesi di bianco e verde, collega le righe di riserva al gruppo blu della stessa famiglia. Le estrazioni ordinarie continuano a usare i pesi delle rarità superiori.
+
+**Extra 3/3** riguarda tre tabelle di rilascio aggiuntive, una bianca e due verdi. Anche alcuni Loader Badass possono usare direttamente una di queste tabelle. Per ogni categoria riconosciuta il filtro usa la corrispondente selezione blu del gioco. Non aggiunge un altro moltiplicatore. Le tabelle di equipaggiamento dei nemici e gli oggetti già generati restano invariati.
+
+Un contatore incompleto indica una copertura parziale. Prova con un gruppo di robot Hyperion generato dopo l’attivazione. Controlla il colore del nome nella scheda dell’arma. Per segnalare un problema annota mappa, tipo di robot, arma e contatori del pannello.
+
+Quando il pannello riconosce lo stesso giocatore alla guida, sospende gli interventi nuovi e mantiene le regolazioni già attive. Quando torni a piedi riprende i controlli. Al cambio di mappa il filtro Blu+ attivo verifica di nuovo i rilasci della zona e le esclusioni di missione. Se il filtro risulta spento, disattiva la mod e conferma di nuovo **Applica**. Il programma interrompe anche l’aumento della probabilità quando perde il controllo delle tabelle di equipaggiamento.
 
 Prima di **Applica** viene verificata una copia dell’ultimo salvataggio su disco. Controlla che l’oggetto raccolto sia nello zaino. Disattiva la mod, salva ed esci normalmente dal gioco, quindi ricarica il personaggio per verificarne la presenza. Se l’oggetto manca, conserva il backup e annota tipo, nome, livello e origine.
 

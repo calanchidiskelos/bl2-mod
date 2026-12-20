@@ -7,6 +7,7 @@ import threading
 
 from auto_collect import _process
 import bl2_objects as objects
+import enemy_loot
 import mission_loot
 from deathtrap import PatchError
 import solo_bl2 as live
@@ -15,13 +16,18 @@ import steam_bl2
 # Only regular equipment selectors. A selector may feed multiple sources.
 # Its children must be the game's tier-specific equipment pools, never another
 # selector, a particular weapon balance, a story item, currency or ammunition.
+# The two Iris sniper tables also contain a dedicated Cobra balance.
+_IRIS = "gd_iris_itempools.weaponpools.pool_weapons_"
+_IRIS_TIERS = {"01_common","02_uncommon","04_rare","05_veryrare","05_veryrare_alien","06_legendary"}
 _PARENT = re.compile(
     r"GD_Itempools\.(?:WeaponPools\.Pool_Weapons_(?:All|AssaultRifles|Launchers|Pistols|Shotguns|SMG|SniperRifles)"
     r"|GrenadeModPools\.Pool_GrenadeMods_All|ClassModPools\.Pool_ClassMod_All"
     r"|ArtifactPools\.Pool_Artifacts_All"
     r"|ShieldPools\.Pool_Shields_(?:All|Absorption|Booster|Chimera|Impact|Juggernaut|NovaShields_All|Roid|SpikeShields|Standard)"
     r"|Treasure_ChestPools\.Pool_(?:EpicChest|WeaponChest)_(?:Weapons_(?:LongGuns|Pistols|Launchers)"
-    r"|Shields|GrenadeMods|ClassMods|Artifacts|Items))", re.I)
+    r"|Shields|GrenadeMods|ClassMods|Artifacts|Items))"
+    r"|" + re.escape(_IRIS) + r"(?:AngelGang_(?:Pistols|Shotguns|SMG)|DragonGang_(?:Pistols|SMG)"
+    r"|TorgueGang_(?:AR|Pistols|Shotguns))", re.I)
 _CHILD = re.compile(
     r"GD_(?:Gladiolus_)?Itempools\.(?:WeaponPools\.Pool_Weapons_(?:All|AssaultRifles|Launchers|Pistols|Shotguns|SMG|SniperRifles)"
     r"|GrenadeModPools\.Pool_GrenadeMods|ClassModPools\.Pool_ClassMod|ArtifactPools\.Pool_Artifacts"
@@ -48,6 +54,22 @@ _RESTART = "Ripristino del bottino incompleto. Riavvia BL2 prima di continuare."
 def _check(ok):
     if not ok:
         raise PatchError(_UNSAFE)
+
+
+def _tier(s, ptr, name, child):
+    path = objects.path(s,child).casefold()
+    family = name.casefold()
+    if family in enemy_loot.WEAPON_TABLES or family.startswith(_IRIS):
+        # Reject auto-equipped and shop items on both ends of the link.
+        _check(not (s._uint(ptr+0x4C) | s._uint(child+0x4C)) & (2|8))
+    if family.startswith(_IRIS):
+        prefix = family+"_"
+        tier = path[len(prefix):]
+        _check(path.startswith(prefix) and tier in _IRIS_TIERS)
+        return tier
+    match = _CHILD.fullmatch(path)
+    _check(match and (not path.startswith("gd_gladiolus_") or match[1] == "07_legendarypluspearl"))
+    return match[1]
 
 
 def _f32(value):
@@ -143,6 +165,7 @@ class _Pool:
     def slot(self, s, row):
         self.valid(s)
         if row == -1:
+            _check(not self.name.casefold().startswith(_IRIS))
             value, att, init, scale = s._unpack("fIIf", self.ptr+_QUANTITY)
             _check(not att and not init and scale == 1.0 and value in (1., 2., 3., 4., 5., 6.))
             return self.ptr+_QUANTITY, value
@@ -150,8 +173,8 @@ class _Pool:
         entry = self.array + row*_STRIDE
         child, balance, base, att, init, scale, flags = s._unpack("IIfIIfI", entry)
         _check(not balance and flags & 1 and child and s._uint(child+0x34) == self.cls)
-        match = _CHILD.fullmatch(objects.path(s, child))
-        _check(match and (child,base,att,init,match[1].casefold()) == self.children[row])
+        tier = _tier(s,self.ptr,self.name,child)
+        _check((child,base,att,init,tier) == self.children[row])
         if row in self.targets:
             _check(_factor(s, init) == self.targets[row][0])
         return entry+_SCALE, scale
@@ -171,10 +194,7 @@ def _inspect(s, ptr, cls, rebalance=False, lockers=None):
         child, balance, base, att, init, scale, flags = s._unpack("IIfIIfI", address+i*_STRIDE)
         _check(child and not balance and s._uint(child+0x34) == cls
                and math.isfinite(base) and 0 <= scale <= 100 and flags & 1)
-        match = _CHILD.fullmatch(objects.path(s, child))
-        _check(match and (not match[0].lower().startswith("gd_gladiolus_")
-                          or match[1].casefold() == "07_legendarypluspearl"))
-        tier = match[1].casefold()
+        tier = _tier(s,ptr,name,child)
         children.append((child, base, att, init, tier))
         scales.append(scale)
         if tier in _LOW:
@@ -183,6 +203,8 @@ def _inspect(s, ptr, cls, rebalance=False, lockers=None):
         elif tier in ("03_rare","04_rare","04_veryrare","05_veryrare") and scale > 0 and (base > 0 or att or init):
             high = True
     _check(high)
+    if name.casefold().startswith(_IRIS):
+        _check(count == len(_IRIS_TIERS) and {row[-1] for row in children} == _IRIS_TIERS)
     targets = {}
     if rebalance:
         try:
@@ -235,7 +257,10 @@ def plan(s, quantity, blue, lockers=None, guard=None):
             pool = _inspect(s, ptr, cls, blue, lockers if blue else None)
             if pool is None:
                 continue
-            if quantity > 1:
+            iris = pool.name.casefold().startswith(_IRIS)
+            if iris and (not blue or not pool.low):
+                continue
+            if quantity > 1 and not iris:
                 try:
                     if pool.slot(s,-1)[1] == 1.:
                         changes.append(_Change(pool,-1,1.,float(quantity)))
@@ -298,6 +323,8 @@ class GearPools:
         self._owner = self._folder = self._player = None
         self._guard = None
         self._changed = []
+        self._links = []
+        self._original_pools = {}
         self._lockers = {}
         self._base = self._quantity = self._blue = None
         self._status = _STOP
@@ -308,8 +335,13 @@ class GearPools:
         if self._blue:
             balanced = len({c.pool.index for c in self._changed if c.row in c.pool.targets})
             verified = _containers_verified(s, self._changed, self._lockers, current)
-            parts.extend((f"Blu+ {filters}", f"Mix {balanced}",
+            regular = {link.table.ref.ptr for link in self._links if link.regular}
+            bonus = {link.table.ref.ptr for link in self._links if not link.regular}
+            parts.extend((f"Blu+ {filters}", f"Mix {balanced}", f"Armi {len(regular)}/7",
+                          f"Extra {len(bonus)}/3",
                           "Casse e armadietti ✓" if verified else "Casse e armadietti parziali"))
+            if current and any(p.low for p in current.values()):
+                parts.insert(0,"Filtro parziale")
         else:
             parts.append("Blu+ spento")
         self._status = " · ".join(parts)
@@ -318,6 +350,31 @@ class GearPools:
     @property
     def active(self):
         return bool(self._owner)
+
+    def _apply_links(self,s,links,player):
+        # All original scale changes have already been applied. Validate the
+        # zero-weight rows again before replacing their fallback destinations.
+        updated = {}
+        self._original_pools = {c.pool.ptr:c.pool for c in self._changed}
+        for link in links:
+            link.switch(s,owned=self._links,player=player)
+            if link.regular:
+                ptr = link.table.ref.ptr
+                pool = self._original_pools[ptr]
+                children = updated.setdefault(ptr,list(pool.children))
+                _,base,att,init,_ = children[link.row]
+                children[link.row] = (link.target.ptr,base,att,init,"04_rare")
+        # Later verification sees the blue child even on a formerly white
+        # row. Keep the original table snapshot separately for rollback.
+        pools = {p:replace(self._original_pools[p],children=tuple(rows)) for p,rows in updated.items()}
+        for pool in pools.values():
+            _check(not pool.validate_children(s,applied=True).low)
+        self._changed = [replace(c,pool=pools[c.pool.ptr]) if c.pool.ptr in pools else c
+                         for c in self._changed]
+
+    def _verify_links(self,s):
+        for link in self._links:
+            _check(link.table.ref.ptr not in self._guard.blocked and link.current(s)==link.target.ptr)
 
     def start(self, steam, quantity, blue):
         with self._lock:
@@ -333,6 +390,8 @@ class GearPools:
                     lockers = {}
                     guard = mission_loot.Guard.scan(s,player[2])
                     changes = plan(s, quantity, blue, lockers,guard)
+                    filtered = {c.pool.ptr:c.pool for c in changes if c.row in c.pool.low}
+                    links = enemy_loot.plan(s,_layout(s),guard,filtered) if blue and changes else ()
                     _check(live.authority(s) == player)
                     count = live.party_size(s,player)
                     target = live.group_multiplier(quantity,count)
@@ -355,6 +414,10 @@ class GearPools:
                             change.pool.validate_children(s)
                             checked.add(change.pool.ptr)
                         change.switch(s, owned=self._changed, player=player)
+                    if links:
+                        enemy_loot._layout(s,_layout(s))
+                        self._apply_links(s,links,player)
+                        self._verify_links(s)
                     _check(live.authority(s) == player and live.party_size(s,player) == count)
                     return self._report(s)
             except (KeyError, *live._ERRORS) as exc:
@@ -369,6 +432,7 @@ class GearPools:
                    and live.party_size(s,self._player) == count)
             _layout(s)
             _check(self._guard.verify(s,self._player[2]) is self._guard)
+            self._verify_links(s)
             for index,old in enumerate(self._changed):
                 if old.row != -1:
                     continue
@@ -400,6 +464,7 @@ class GearPools:
                     pools = {c.pool.ptr:c.pool for c in self._changed}
                     self._guard = self._guard.verify(s,self._player[2])
                     _check(self._guard.blocked.isdisjoint(pools))
+                    self._verify_links(s)
                     current = {ptr:pool.validate_children(s, applied=True) for ptr,pool in pools.items()}
                     _check(all(c.pool.slot(s,c.row)[1] == c.wanted for c in self._changed))
                     _check(self._player == live.authority(s))
@@ -423,8 +488,15 @@ class GearPools:
                         return _STOP
                     _layout(s)
                     status = _STOP
+                    for link in reversed(self._links):
+                        try:
+                            link.switch(s,undo=True)
+                        except (KeyError,*live._ERRORS):
+                            status = _RESTART
                     for change in reversed(self._changed):
                         try:
+                            if change.pool.ptr in self._original_pools:
+                                change = replace(change,pool=self._original_pools[change.pool.ptr])
                             change.switch(s, True)
                         except live._ERRORS:
                             status = _RESTART
