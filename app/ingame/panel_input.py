@@ -2,7 +2,9 @@
 from math import isfinite
 
 
-_PRESS, _RELEASE, _REPEAT = 0, 1, 2
+# BL2 input events are IntFlags. The SDK may load before Unreal has registered
+# EInputEvent, so both the menu and the game callbacks use the wire values.
+PRESS, RELEASE, REPEAT = 0, 1, 2
 _ALT = {"leftalt", "rightalt", "alt"}
 _WHEEL = {"mousescrollup", "mousescrolldown"}
 _PREVIOUS = {"up", "left", "mousescrollup", "xboxtypes_dpad_up", "xboxtypes_dpad_left",
@@ -72,32 +74,32 @@ class PanelInput:
     def key(self, key: str, event: int) -> tuple[bool, str]:
         name = key.casefold()
         if name in _ALT:
-            if event == _PRESS:
+            if event == PRESS:
                 self._alt.add(name)
-            elif event == _RELEASE:
+            elif event == RELEASE:
                 self._alt.discard(name)
             return False, ""
         held = name in self._claimed
-        if event == _RELEASE:
+        if event == RELEASE:
             # A button held before F8 must still release in the game.
             self._claimed.discard(name)
             return held, ""
         if not self.opened or (self._alt and name in ("tab", "f4")):
-            if event == _PRESS:
+            if event == PRESS:
                 self._claimed.discard(name)
-            return event == _REPEAT and held, ""
-        if event == _PRESS:
+            return event == REPEAT and held, ""
+        if event == PRESS:
             self._claimed.add(name)
             if held and name not in _WHEEL:
                 return True, ""
-        elif event != _REPEAT or not held:
+        elif event != REPEAT or not held:
             return True, ""
 
         if name in _PREVIOUS:
             self._move(-1)
         elif name in _NEXT:
             self._move(1)
-        elif event == _PRESS:
+        elif event == PRESS:
             if name == "f8":
                 return True, "close"
             if name in _BACK:

@@ -54,7 +54,7 @@ class BridgeTests(unittest.TestCase):
         self.menu.back.side_effect = self.menu.close
         self.log = Mock()
         self.sdk = Mock()
-        self.sdk.find_enum.return_value = Record(IE_Pressed=0, IE_Released=1, IE_Repeat=2)
+        self.sdk.find_enum.side_effect = ValueError("Couldn't find enum 'EInputEvent'")
         self.manager = Mock()
         self.pc = Record(GFxUIManager=self.manager, bIsTyping=False, _get_address=lambda:123,
                          PlayerReplicationInfo=Record(bGFxMenuOpen=0))
@@ -105,6 +105,7 @@ class BridgeTests(unittest.TestCase):
         self.fire("PlayerTick")
 
     def test_f8_opens_once_across_input_layers_and_closes_without_native_dialog(self):
+        self.sdk.find_enum.assert_not_called()
         self.fire(INTERACTION + "InputKey", Key="F8", Event=1)
         self.menu.home.assert_not_called()
         blocked = self.fire(INTERACTION + "InputKey", Key="F8", Event=0)

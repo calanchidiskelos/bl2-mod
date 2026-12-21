@@ -13,12 +13,16 @@ def start():
 
     probe()
     runtime = Runtime()
-    bridge = Bridge(runtime,Menu(runtime),unrealsdk,hooks,commands,unreal,logging)
+    bridge = None
     try:
+        bridge = Bridge(runtime,Menu(runtime),unrealsdk,hooks,commands,unreal,logging)
         bridge.start()
+        atexit.register(bridge.shutdown)
     except Exception:
-        bridge.shutdown()
+        if bridge is None:
+            runtime.close(timeout=1.)
+        else:
+            bridge.shutdown()
         raise
-    atexit.register(bridge.shutdown)
     logging.info(f"BL2 Mod {VERSION} | F8 pronto | nessuna mod attivata")
     return bridge

@@ -6,7 +6,7 @@ from . import map_target, system_pointer
 from .menu import Page
 from .version import VERSION
 from .panel import Panel
-from .panel_input import PanelInput
+from .panel_input import PRESS, RELEASE, PanelInput
 
 
 _VIEW = "WillowGame.WillowGameViewportClient:"
@@ -32,7 +32,6 @@ class Bridge:
         self.last_key = None
         self.use_press = None
         self.last_poll = 0.
-        self.event = sdk.find_enum("EInputEvent")
         self.seq = 0
         self.errors = set()
 
@@ -184,11 +183,11 @@ class Bridge:
             self._render(self.menu.home())
 
     def _key(self,key,event):
-        pressed = event==self.event.IE_Pressed
+        pressed = event==PRESS
         if key=="F8":
             if pressed:
                 self._toggle()
-            elif event==self.event.IE_Released:
+            elif event==RELEASE:
                 self.last_key = None
             return self.hooks.Block,True
         if not self.controls.opened:
@@ -236,15 +235,15 @@ class Bridge:
         # The viewport and UI interaction may see the same physical key.
         if key=="E" and self.use_press is not None:
             when,claimed = self.use_press
-            if event==self.event.IE_Released:
+            if event==RELEASE:
                 self.use_press = None
-            if event!=self.event.IE_Pressed or monotonic()-when<.05:
+            if event!=PRESS or monotonic()-when<.05:
                 return (self.hooks.Block,True) if claimed else None
             self.use_press = None
         result = self._key(key,event)
         if result is not None:
             return result
-        if (key=="E" and event==self.event.IE_Pressed and not self.controls.opened
+        if (key=="E" and event==PRESS and not self.controls.opened
                 and not self.pending and not self.target and not self.menu.visible
                 and self.menu.state and self.menu.state.exit_key and self.menu.state.role=="host"):
             pc = self._pc()
@@ -313,7 +312,7 @@ class Bridge:
         self._render(Page("Teletrasporto",msg,("Chiudi",)))
 
     def _map_key(self,movie,args):
-        if (args.ukey!="T" or args.uevent!=self.event.IE_Pressed or self.controls.opened
+        if (args.ukey!="T" or args.uevent!=PRESS or self.controls.opened
                 or self.pending or self.target or self.menu.visible
                 or getattr(self._pc(),"bIsTyping",True)):
             return

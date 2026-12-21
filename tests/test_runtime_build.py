@@ -57,6 +57,62 @@ finally:
                                  capture_output=True,text=True,timeout=30)
             self.assertEqual(run.returncode,0,run.stderr)
 
+    def test_early_boot_and_f8_without_engine_enums(self):
+        # Exercise the installed entry point, including its exception handler.
+        with tempfile.TemporaryDirectory() as folder:
+            boot = Path(folder)/"__main__.py"
+            boot.write_bytes(self.own[service._START])
+            (boot.parent/"bl2_mod.zip").write_bytes(self.payload)
+            script = """
+import runpy, sys, threading
+from enum import IntFlag
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+sdk = sys.modules["unrealsdk"] = Mock()
+sdk.find_enum.side_effect = ValueError("Couldn't find enum 'EInputEvent'")
+sdk.commands.has_command.return_value = False
+sys.path.insert(0,sys.argv[1])
+from bl2_mod import local_session
+sys.path.pop(0)
+local_session.probe = Mock()
+
+def workers():
+    return [t for t in threading.enumerate() if t.name=="BL2 Mod"]
+
+with patch("bl2_mod.bridge.Panel",side_effect=RuntimeError("test")):
+    assert "_bl2_mod" not in runpy.run_path(sys.argv[2])
+    assert not workers()
+    sdk.logging.error.assert_called_once()
+    sdk.logging.error.reset_mock()
+
+result = runpy.run_path(sys.argv[2])
+sdk.logging.error.assert_not_called()
+ui = result["_bl2_mod"]
+try:
+    assert len(workers())==1
+    sdk.find_enum.assert_not_called()
+    sdk.find_object.assert_not_called()
+    callbacks = {args[0]: args[3] for args, _ in sdk.hooks.add_hook.call_args_list}
+    key = callbacks["WillowGame.FrontendGFxMovie:SharedHandleInputKey"]
+    class Input(IntFlag):
+        Pressed, Released, Repeat = 0, 1, 2
+    with patch.object(ui.runtime,"request",return_value=True) as request:
+        for event in (Input.Pressed,Input.Repeat,Input.Released):
+            key(None,SimpleNamespace(ukey="F8",uevent=event),None,None)
+        assert ui.controls.opened
+        request.assert_called_once_with("status",None)
+        key(None,SimpleNamespace(ukey="F8",uevent=Input.Pressed),None,None)
+        assert not ui.controls.opened
+    sdk.logging.error.assert_not_called()
+finally:
+    ui.shutdown()
+assert not workers()
+"""
+            run = subprocess.run([sys.executable,"-B","-I","-c",script,
+                                  str(boot.parent/"bl2_mod.zip"),str(boot)],
+                                 capture_output=True,text=True,timeout=30)
+            self.assertEqual(run.returncode,0,run.stderr)
+
     def test_installer_inventory(self):
         sys.path.insert(0,str(ROOT))
         try:
