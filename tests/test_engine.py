@@ -91,6 +91,12 @@ class EngineTests(unittest.TestCase):
         loot._money = [SimpleNamespace(table=i,name=str(i)) for i in (10,11,12)]
         loot._guard = SimpleNamespace(level=12,blocked=frozenset({10}),sources=((11,),))
         self.assertEqual(c.enemy_drop_rules,((1,2,3,12),4,{"12"},{10,11}))
+        self.mods["collect"].active = False
+        self.assertIsNone(c.collection_identity)
+        self.assertEqual(c.enemy_drop_rules,((1,2,3,12),4,{"12"},{10,11}))
+        c._load_until = 1.
+        self.assertIsNone(c.enemy_drop_rules)
+        c._load_until = None
         loot._guard.level = 13
         self.assertIsNone(c.enemy_drop_rules)
         loot._guard.level = 12

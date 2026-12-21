@@ -1,14 +1,14 @@
-# BL2 Mod 0.8.3
+# BL2 Mod 0.8.4
 
 Menu interno sperimentale per **Borderlands 2 su Steam, Windows, build 9218157**. Il desktop serve per installare, verificare, aggiornare e rimuovere i file. Durante la partita basta avviare il gioco da Steam.
 
 ## Installazione
 
-La 0.8.3 corregge il teletrasporto nelle mappe in cui BL2 divide il terreno in più parti, come nella missione «Trova Mordecai». F7, l’elenco di F8 e il tasto T sulla mappa verificano tutte le superfici statiche dello stesso livello prima di scegliere dove atterrare.
+La 0.8.4 moltiplica le risorse che i nemici rilasciano a terra. Include la correzione per «Trova Mordecai» e per le altre zone dove BL2 divide il terreno in più parti. Quando servono punti di arrivo alternativi, F7, F8 e il tasto T sulla mappa cercano su tutte le superfici statiche compatibili del livello.
 
-Per passare le mod a un amico basta il file **BL2-Mod-Setup-0.8.3.exe**. È pensato per Windows 10 o 11 a 64 bit con .NET Framework 4.8. Include Python e Tk per la finestra di installazione, Python a 32 bit per BL2 e i componenti necessari del runtime Willow2 3.8. Non occorre installare Python nel sistema né cercare uno ZIP. Il pulsante **Licenze** mostra le condizioni e i collegamenti ai sorgenti.
+Per passare le mod a un amico basta il file **BL2-Mod-Setup-0.8.4.exe**. È pensato per Windows 10 o 11 a 64 bit con .NET Framework 4.8. Include Python e Tk per la finestra di installazione, Python a 32 bit per BL2 e i componenti necessari del runtime Willow2 3.8. Non occorre installare Python nel sistema né cercare uno ZIP. Il pulsante **Licenze** mostra le condizioni e i collegamenti ai sorgenti.
 
-1. Chiudi Borderlands 2 e i vecchi pannelli. Apri **BL2-Mod-Setup-0.8.3.exe**. Controlla il percorso Steam e apri **Dettagli** per vedere quali file cambieranno.
+1. Chiudi Borderlands 2 e i vecchi pannelli. Apri **BL2-Mod-Setup-0.8.4.exe**. Controlla il percorso Steam e apri **Dettagli** per vedere quali file cambieranno.
 2. Se richiesto, premi **Prepara Visual C++**. Il programma cerca prima il pacchetto x86 verificato nella cartella condivisa di Steam. Se serve Internet chiede conferma prima di scaricarlo da [Microsoft](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist). La firma viene verificata prima dell’avvio. Segui le istruzioni nella finestra di Microsoft.
 3. Premi **Installa** e conferma. Al termine chiudi l’installatore, avvia BL2 da Steam e premi **F8**. Il gioco continua mentre il pannello è aperto. Fermati in un punto sicuro.
 
@@ -18,7 +18,7 @@ Riapri l’EXE a gioco chiuso. **Verifica** legge di nuovo i file locali. **Aggi
 
 I file riconosciuti dei vecchi pannelli 0.5.0–0.6.1 e dei vecchi pacchetti di BL2 Mod vengono elencati prima della conferma. L’installatore ne verifica una copia ZIP in `%LOCALAPPDATA%\BL2 Mod\Backup\Installazione` prima di rimuoverli. Se occorre solo la pulizia compare **Pulisci**. I file modificati e gli altri programmi vengono conservati. Un conflitto con un file necessario può bloccare l’installazione. I salvataggi non fanno parte della pulizia.
 
-Per una verifica senza modifiche usa `BL2-Mod-Setup-0.8.3.exe --check`. Il formato ZIP per lo sviluppo resta disponibile separatamente. Per quel formato servono Python 3.12–3.14 a 64 bit con Tk, **Avvia BL2 Mod.cmd** e, alla prima installazione, l’archivio originale di Willow2 3.8.
+Per una verifica senza modifiche usa `BL2-Mod-Setup-0.8.4.exe --check`. Il formato ZIP per lo sviluppo resta disponibile separatamente. Per quel formato servono Python 3.12–3.14 a 64 bit con Tk, **Avvia BL2 Mod.cmd** e, alla prima installazione, l’archivio originale di Willow2 3.8.
 
 Il caricatore locale, UnrealSDK e Python vengono caricati nel processo del gioco. BL2 Mod fornisce il codice di avvio e il menu. Il gestore Willow2 e le altre mod dell’archivio rimangono esclusi. L’installazione usa i percorsi `Binaries\Win32`, `Binaries\Win32\Plugins` e `sdk_mods`. L’eseguibile e i pacchetti originali di BL2 restano invariati. Durante la partita le mod attive possono cambiare dati in memoria e influire sui progressi salvati dal gioco.
 
@@ -45,9 +45,11 @@ La mod applica il moltiplicatore agli incontri comuni riconosciuti, anche misti 
 
 Durante un cambio mappa, **IN ATTESA** indica che BL2 Mod aspetta la nuova zona per un massimo di un minuto. Il pannello mostra **PARZIALE** quando una funzione è inattiva e indica quale. In quel caso controlla il resoconto prima di spegnere e riaccendere la mod. Se il ripristino risulta incompleto, riavvia BL2.
 
-**Risorse dei nemici.** Alla morte di un nemico riconosciuto, il gioco esegue il numero di estrazioni indicato nella tabella per ciascuna risorsa standard compatibile, contando anche l’estrazione originale. In singolo, per esempio, il nemico ha tre tentativi per la salute e tre per ogni gruppo di eridio presente. BL2 verifica ancora probabilità, scorte e livello richiesto. Tre tentativi possono quindi produrre meno di tre oggetti. La mod lascia invariati i rilasci di missione riconosciuti, le personalizzazioni e i gruppi sconosciuti.
+**Risorse dei nemici.** La mod conta le mazzette, i pacchi di munizioni, le cure e l’eridio appena rilasciati da un nemico compatibile. Genera gli esemplari mancanti dello stesso tipo prima della raccolta automatica. In singolo, una mazzetta e un pacco per fucile d’assalto diventano tre mazzette e tre pacchi per fucile d’assalto. Il moltiplicatore sale a ×4, ×5 e ×6 con i compagni. Gli oggetti già a terra, gli equipaggiamenti, le personalizzazioni e i rilasci di missione riconosciuti sono esclusi da questo conteggio.
 
-**Bottino extra.** Se la mappa ha caricato il gruppo di munizioni casuali, si aggiunge un’estrazione indipendente dalle scorte, anche per granate e razzi. Il denaro resta al 100% sulle tre liste compatibili. Se disponibile, viene usata la mazzetta grande. Le munizioni aggiuntive, la salute e l’eridio seguono le regole della raccolta automatica.
+**Minimo e bonus.** Se non escono risorse normali, la mod chiede a BL2 di creare almeno tre pacchi in singolo, fino a sei in gruppo. Aggiunge poi un pacco di munizioni casuali, anche per granate o razzi. Se il gruppo di munizioni manca o non genera oggetti, prova con la mazzetta grande. La raccolta automatica può far sparire subito le risorse vicine.
+
+Il controllo richiede l’evento di rilascio del gioco e una lista standard riconosciuta. Con una lista vuota può intervenire anche sui nemici comuni identificati come ostili e senza incarichi di missione. Il minimo dipende dalla disponibilità delle risorse nella mappa e dal consenso del motore alla creazione. Durante il caricamento, per fonti sconosciute o come ospite, la mod non genera oggetti. Il registro indica il numero di risorse normali e quante aggiunte sono state confermate da BL2.
 
 **Equipaggiamento.** L’estrazione standard resta al 15%. Le tabelle di equipaggiamento compatibili usano già il moltiplicatore del gruppo. Per evitare un secondo ×3, la mod lascia una sola estrazione standard e aggiunge un tentativo bonus separato sulle liste che prevedono equipaggiamento. La probabilità del bonus è 15% diviso per il moltiplicatore, dal 5% in singolo al 2,5% in quattro. Il tipo e la rarità dipendono dalle tabelle caricate da BL2.
 

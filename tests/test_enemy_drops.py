@@ -20,6 +20,8 @@ _GEAR = "GD_Itempools.GeneralItemPools.Pool_GunsAndGear"
 _SKINS = "GD_Itempools.VehicleSkins.Pool_VehicleSkins_All"
 _ALWAYS = stock._RES+"Ammo_All_DropAlways"
 _MISSION = "GD_QuestItems.Mission.Pool_MissionReward"
+_CASH = ("GD_Currency.A_Item.Currency_Big", "GD_ItemGrades.Currency.ItemGrade_Currency_Money_Big")
+_SMG = ("GD_Ammodrops.Pickups.AmmoDrop_Patrol_SMG_Clip", "GD_ItemGrades.Ammo.ItemGrade_Ammo_SMG")
 _RESOURCES = (stock._MONEY, stock._HEALTH, *stock._AMMO,
               stock._RES+"Eridium_Bar", stock._RES+"Eridium_Stick")
 
@@ -68,10 +70,39 @@ class EnemyDropTests(unittest.TestCase):
                          PlayerReplicationInfo=self.pri)
         self.player.Controller = self.pc
         self.identity = tuple(o.addr for o in (self.pc, self.player, self.world, self.level))
+        self.position = Record(X=10., Y=200., Z=150.)
+        self.pickups = []
+        self.pc.GetWillowGlobals = lambda: Record(PickupList=self.pickups)
+        self.balances = {path:Object("InventoryBalanceDefinition", path) for _,path in (_CASH,_SMG)}
         self.pools = {}
         self.sdk = Mock()
-        self.sdk.find_object.return_value = self.pool(_ALWAYS)
+        self.sdk.find_object.side_effect = lambda cls,path: self.pool(path)
+        api = self.sdk.find_class.return_value.ClassDefaultObject
+        self.spawn = api.SpawnBalancedInventoryFromInventoryBalanceDefinition
+        self.spawn.side_effect = lambda balance,n,*args: (True, [self.item(balance) for _ in range(n)])
+        self.roll = api.SpawnBalancedInventoryFromPool
+        self.roll.side_effect = self.bonus
         self.rules = self.party(1)
+
+    def item(self, balance):
+        path = next(name for name,grade in (_CASH,_SMG) if self.balances[grade] is balance)
+        data = Record(BalanceDefinition=balance, ItemDefinition=Object("UsableItemDefinition", path))
+        item = Object("WillowUsableItem", WorldInfo=self.world, DefinitionData=data,
+                      Owner=None, MissionDenyPickup=lambda: False)
+        item.DropFrom = lambda position,velocity: self.pickup(item,position)
+        return item
+
+    def pickup(self,item,position=None):
+        pickup = Object("WillowPickup", WorldInfo=self.world, Inventory=item, bHidden=False,
+                        bIsMissionItem=False, bIsMissionDirector=False, bCostsToPickUp=False,
+                        Base=None, Location=position or self.position, bIsPickupAttachedToSomething=False)
+        self.pickups.append(pickup)
+        return pickup
+
+    def bonus(self,pool,*args):
+        self.assertIn(pool.path, (_ALWAYS,stock._BIG))
+        _,grade = _SMG if pool.path == _ALWAYS else _CASH
+        return True, [self.item(self.balances[grade])]
 
     def party(self, size):
         self.world.NetMode = 0 if size == 1 else 2
@@ -99,53 +130,114 @@ class EnemyDropTests(unittest.TestCase):
 
     def enemy(self, name=_ARMED):
         return Object("WillowAIPawn", WorldInfo=self.world,
+                      Location=self.position, GetGameStageForSpawnedInventory=lambda: 14,
                       ItemPoolList=[self.row(path) for path in stock._LISTS[name][1]])
 
-    def test_solo_and_host_add_resources_before_loot_then_restore_exactly(self):
+    def test_solo_and_host_multiply_actual_resources_once_and_add_separate_bonus(self):
         for size in (1, 2, 3, 4):
             with self.subTest(players=size):
                 rules = self.party(size)
+                self.pickups.clear()
+                self.sdk.reset_mock()
                 pawn = self.enemy()
                 original = snapshot(pawn)
                 self.drops.before(pawn, self.pc, self.sdk, rules)
-                counts = draws(pawn)
-                for path in _RESOURCES:
-                    self.assertEqual(counts[path], size+2, path)
-                self.assertEqual(counts[_ALWAYS], 1)
-                self.assertEqual(counts[_SKINS], 1)
-                self.assertEqual(counts[_GEAR], 2)
-                applied = snapshot(pawn)
-                self.assertEqual(applied[:len(original)], original)
-                for resource in original:
-                    if resource[0].path in _RESOURCES:
-                        self.assertEqual(applied.count(resource), size+2)
-                bonus = next(row for row in pawn.ItemPoolList if row.ItemPool.path == _ALWAYS)
-                self.assertIs(bonus.ItemPool, self.pool(_ALWAYS))
-                self.assertEqual(vars(bonus.PoolProbability), dict(
-                    BaseValueConstant=1., BaseValueAttribute=None,
-                    InitializationDefinition=None, BaseValueScaleConstant=1.))
-                gear = next(row for row in pawn.ItemPoolList[len(original):] if row.ItemPool.path == _GEAR)
+                self.assertEqual(snapshot(pawn)[:-1], original)
+                gear = pawn.ItemPoolList[-1]
+                self.assertIs(gear.ItemPool, self.pool(_GEAR))
                 self.assertEqual(gear.PoolProbability, Record(
                     BaseValueConstant=.15/(size+2), BaseValueAttribute=None,
                     InitializationDefinition=None, BaseValueScaleConstant=1.))
-                self.drops.after(pawn)
+                self.spawn.assert_not_called()
+                self.roll.assert_not_called()
+                cash = self.balances[_CASH[1]]
+                self.pickup(self.item(cash))
+                self.drops.after(pawn, self.pc, self.sdk, rules)
                 self.assertEqual(snapshot(pawn), original)
-        self.sdk.find_object.assert_called_with("WillowGame.ItemPoolDefinition", _ALWAYS)
+                self.sdk.find_class.assert_called_with("WillowGame.ItemPool")
+                self.spawn.assert_called_once_with(cash, size+1, 14, 0, self.pc, [])
+                self.roll.assert_called_once_with(self.pool(_ALWAYS), 14, 0, self.pc, [], None, 1., False)
+                grades = [p.Inventory.DefinitionData.BalanceDefinition for p in self.pickups]
+                self.assertEqual(grades.count(cash), size+2)
+                self.assertEqual(grades.count(self.balances[_SMG[1]]), 1)
 
-    def test_unarmed_and_supply_lists_do_not_gain_gear_or_new_currencies(self):
+    def test_zero_original_drops_still_yields_minimum_plus_bonus_without_gear(self):
         for name in (_UNARMED, _SUPPLIES):
             with self.subTest(name=name):
+                self.pickups.clear()
                 pawn = self.enemy(name)
                 original = snapshot(pawn)
                 self.drops.before(pawn, self.pc, self.sdk, self.rules)
-                counts = draws(pawn)
-                self.assertEqual(counts[_GEAR], 0)
-                self.assertEqual(counts[_SKINS], int(name == _UNARMED))
-                for path in _RESOURCES:
-                    self.assertEqual(counts[path], 3 if path in stock._LISTS[name][1] else 0)
-                self.assertEqual(counts[_ALWAYS], 4 if name == _SUPPLIES else 1)
-                self.drops.after(pawn)
                 self.assertEqual(snapshot(pawn), original)
+                self.drops.after(pawn, self.pc, self.sdk, self.rules)
+                self.assertEqual(len(self.pickups), 4)
+                self.assertEqual(snapshot(pawn), original)
+
+    def test_empty_list_only_for_recognized_common_hostiles_without_mission(self):
+        pawn = self.enemy()
+        pawn.ItemPoolList = []
+        balance = Object("AIPawnBalanceDefinition","GD_Population_Loader.Balance.PawnBalance_LoaderGUN",
+                         Champion=False)
+        pawn.BalanceDefinitionState = Record(BalanceDefinition=balance)
+        pawn.IsEnemy = lambda player: player is self.player
+        pawn.MissionObjectiveToUpdateOnDeath = pawn.MissionDirectives = None
+        for obj,attr,other in ((balance,"Champion",True),(balance,"path","GD_Quest.Unknown"),
+                               (pawn,"IsEnemy",lambda player:False),(pawn,"MissionDirectives",object()),
+                               (pawn,"MissionObjectiveToUpdateOnDeath",object())):
+            original = getattr(obj,attr)
+            setattr(obj,attr,other)
+            self.drops.before(pawn,self.pc,self.sdk,self.rules)
+            self.drops.after(pawn,self.pc,self.sdk,self.rules)
+            self.assertFalse(self.pickups)
+            setattr(obj,attr,original)
+        self.drops.before(pawn,self.pc,self.sdk,self.rules)
+        self.assertEqual(self.drops.after(pawn,self.pc,self.sdk,self.rules),(0,4,4))
+        self.assertEqual(len(self.pickups),4)
+        self.assertFalse(pawn.ItemPoolList)
+
+    def test_failed_bonus_is_bounded_and_reported_only_after_a_real_drop(self):
+        pawn = self.enemy()
+        self.roll.side_effect = lambda *args: (False, [])
+        self.drops.before(pawn,self.pc,self.sdk,self.rules)
+        self.assertEqual(self.drops.after(pawn,self.pc,self.sdk,self.rules),(0,0,4))
+        self.assertEqual(self.roll.call_count,2)
+        self.assertFalse(self.pickups)
+
+    def test_only_new_nonmission_resources_are_multiplied(self):
+        pawn = self.enemy()
+        cash,ammo = (self.balances[path] for _,path in (_CASH,_SMG))
+        self.pickup(self.item(cash))
+        self.drops.before(pawn, self.pc, self.sdk, self.rules)
+        self.pickup(self.item(cash)).bIsMissionItem = True
+        self.pickup(self.item(cash)).bIsMissionDirector = True
+        self.pickup(self.item(cash)).bCostsToPickUp = True
+        self.pickup(self.item(cash)).bIsPickupAttachedToSomething = True
+        self.pickup(self.item(ammo))
+        self.drops.after(pawn, self.pc, self.sdk, self.rules)
+        self.spawn.assert_called_once_with(ammo, 2, 14, 0, self.pc, [])
+        self.assertEqual(len(self.pickups), 9)
+
+    def test_two_successful_resource_drops_are_both_multiplied_gear_remains_single(self):
+        pawn = self.enemy()
+        self.drops.before(pawn, self.pc, self.sdk, self.rules)
+        for balance in self.balances.values():
+            self.pickup(self.item(balance))
+        self.pickup(Object("WillowWeapon", WorldInfo=self.world))
+        self.drops.after(pawn, self.pc, self.sdk, self.rules)
+        self.assertCountEqual([c.args[:2] for c in self.spawn.call_args_list],
+                              [(balance,2) for balance in self.balances.values()])
+        self.roll.assert_called_once()
+        self.assertEqual(len(self.pickups), 8)
+
+    def test_changing_maps_between_hooks_restores_the_list_without_spawning(self):
+        pawn = self.enemy()
+        original = snapshot(pawn)
+        self.drops.before(pawn, self.pc, self.sdk, self.rules)
+        self.world.CommittedPersistentLevel = Object("Level")
+        self.drops.after(pawn, self.pc, self.sdk, self.rules)
+        self.assertEqual(snapshot(pawn), original)
+        self.spawn.assert_not_called()
+        self.roll.assert_not_called()
 
     def test_custom_lists_and_lists_not_in_the_verified_set_stay_unchanged(self):
         custom = self.enemy()
@@ -157,8 +249,9 @@ class EnemyDropTests(unittest.TestCase):
             original = snapshot(pawn)
             self.drops.before(pawn, self.pc, self.sdk, rules)
             self.assertEqual(snapshot(pawn), original)
-            self.drops.after(pawn)
+            self.drops.after(pawn, self.pc, self.sdk, rules)
             self.assertEqual(snapshot(pawn), original)
+        self.assertFalse(self.pickups)
 
     def test_inactive_rules_invalid_multipliers_and_missing_resources_are_noops(self):
         pawn = self.enemy()
@@ -177,13 +270,15 @@ class EnemyDropTests(unittest.TestCase):
         pawn.ItemPoolList.extend([self.row(_MISSION), self.row(stock._MONEY)])
         original = snapshot(pawn)
         blocked = frozenset(self.pool(p).addr for p in (stock._HEALTH, _ALWAYS, _GEAR, _MISSION))
-        self.drops.before(pawn, self.pc, self.sdk, (*self.rules[:3], blocked))
+        rules = (*self.rules[:3], blocked)
+        self.drops.before(pawn, self.pc, self.sdk, rules)
         counts = draws(pawn)
         for path in (stock._HEALTH, _GEAR, _MISSION, _SKINS):
             self.assertEqual(counts[path], 1)
-        self.assertEqual(counts[stock._MONEY], 4)
+        self.assertEqual(counts[stock._MONEY], 2)
         self.assertEqual(counts[_ALWAYS], 0)
-        self.drops.after(pawn)
+        self.drops.after(pawn, self.pc, self.sdk, rules)
+        self.assertNotIn(self.pool(_ALWAYS), [c.args[0] for c in self.roll.call_args_list])
         self.assertEqual(snapshot(pawn), original)
 
     def test_reentrant_request_does_not_multiply_twice(self):
@@ -194,27 +289,34 @@ class EnemyDropTests(unittest.TestCase):
         self.assertGreater(len(once), len(original))
         self.drops.before(pawn, self.pc, self.sdk, self.rules)
         self.assertEqual(snapshot(pawn), once)
-        self.drops.after(pawn)
+        self.drops.after(pawn, self.pc, self.sdk, self.rules)
         self.assertEqual(snapshot(pawn), original)
-        self.drops.after(pawn)
+        total = len(self.pickups)
+        self.assertEqual(total, 4)
+        self.drops.after(pawn, self.pc, self.sdk, self.rules)
+        self.assertEqual(len(self.pickups), total)
         self.assertEqual(snapshot(pawn), original)
 
-    def test_big_cash_and_missing_bonus_pool_keep_stock_rolls(self):
+    def test_missing_ammo_pool_falls_back_to_big_cash(self):
         pawn = self.enemy(_UNARMED)
         pawn.ItemPoolList[1] = self.row(stock._BIG)
         original = snapshot(pawn)
-        self.sdk.find_object.side_effect = ValueError("unloaded")
+
+        def find(cls,path):
+            if path == _ALWAYS:
+                raise ValueError("unloaded")
+            return self.pool(path)
+
+        self.sdk.find_object.side_effect = find
         self.drops.before(pawn, self.pc, self.sdk, self.rules)
-        counts = draws(pawn)
-        self.assertEqual(counts[stock._BIG], 3)
-        self.assertEqual(counts[stock._MONEY], 0)
-        self.assertEqual(counts[stock._AMMO[0]], 3)
-        self.assertEqual(counts[_ALWAYS], 0)
-        self.drops.after(pawn)
+        self.assertEqual(snapshot(pawn), original)
+        self.drops.after(pawn, self.pc, self.sdk, self.rules)
+        self.assertEqual(len(self.pickups), 4)
+        self.assertEqual({c.args[0].path for c in self.roll.call_args_list}, {stock._BIG})
         self.assertEqual(snapshot(pawn), original)
 
     def test_preserve_foreign_changes_to_tail_and_restore_other_enemy_independently(self):
-        pawn, other = self.enemy(), self.enemy(_UNARMED)
+        pawn, other = self.enemy(), self.enemy()
         original = snapshot(other)
         self.drops.before(pawn, self.pc, self.sdk, self.rules)
         self.drops.before(other, self.pc, self.sdk, self.rules)
@@ -226,10 +328,35 @@ class EnemyDropTests(unittest.TestCase):
         self.drops.after(other)
         self.assertEqual(snapshot(other), original)
 
+    def test_wrapped_array_fills_empty_gear_row_in_place_and_cleans_up(self):
+        class WrappedArray(list):
+            def emplace_struct(self):
+                probability = Record(BaseValueConstant=0., BaseValueAttribute=None,
+                                     InitializationDefinition=None, BaseValueScaleConstant=0.)
+                super().append(Row(ItemPool=None, PoolProbability=probability))
+
+            def append(self, value):
+                raise AssertionError("A copied row may be zeroed in a native array")
+
+            extend = append
+
+        pawn = self.enemy()
+        pawn.ItemPoolList = WrappedArray(pawn.ItemPoolList)
+        original = snapshot(pawn)
+        self.drops.before(pawn, self.pc, self.sdk, self.rules)
+        self.assertEqual(snapshot(pawn)[:-1], original)
+        bonus = pawn.ItemPoolList[-1]
+        self.assertIs(bonus.ItemPool, self.pool(_GEAR))
+        self.assertEqual(bonus.PoolProbability, Record(
+            BaseValueConstant=.15/3, BaseValueAttribute=None,
+            InitializationDefinition=None, BaseValueScaleConstant=1.))
+        self.drops.after(pawn)
+        self.assertEqual(snapshot(pawn), original)
+
     def test_partial_append_failure_restores_owned_rows_and_permits_retry(self):
         class ShortWrite(list):
-            def extend(self, rows):
-                super().extend(rows[:2])
+            def append(self, row):
+                super().append(row)
                 raise RuntimeError("interrupted")
 
         pawn = self.enemy()
@@ -240,7 +367,7 @@ class EnemyDropTests(unittest.TestCase):
         self.assertEqual(snapshot(pawn), original)
         pawn.ItemPoolList = list(pawn.ItemPoolList)
         self.drops.before(pawn, self.pc, self.sdk, self.rules)
-        self.assertEqual(draws(pawn)[stock._MONEY], 3)
+        self.assertEqual(draws(pawn)[_GEAR], 2)
         self.drops.after(pawn)
         self.assertEqual(snapshot(pawn), original)
 

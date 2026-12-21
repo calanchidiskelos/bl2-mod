@@ -119,15 +119,16 @@ class Engine:
     @property
     def enemy_drop_rules(self):
         """Publish only a checked host, level, multiplier and standard list names."""
-        identity = self.collection_identity
+        session,zone,choice = self._farm_session,self._zone,self._choice
         loot = self._mods["loot"]
-        if (identity and self._choice.randomize and loot.active
-                and loot._player==identity[:3] and loot._guard.level==identity[3] and loot._money):
+        if (session and zone and self._load_until is None and choice and choice.randomize
+                and loot.active and loot._player==session[2] and loot._guard
+                and loot._guard.level==zone[0] and loot._money):
             guard = loot._guard
             blocked = guard.blocked.union(row[0] for row in guard.sources)
             names = frozenset(source.name for source in loot._money if source.table not in blocked)
             if names:
-                return identity,loot._quantity,names,blocked
+                return (*session[2],zone[0]),loot._quantity,names,blocked
         return None
 
     @property

@@ -149,6 +149,27 @@ class RuntimeTest(unittest.TestCase):
         self.app.service_loot(pc)
         self.app._containers.update.assert_called_with(pc,None)
 
+    def test_drops_work_without_collection_but_stop_on_host_loss(self):
+        pc,sdk,pawn = Mock(),object(),object()
+        self.app._enemy_drops = drops = Mock()
+        self.core.enemy_drop_rules = rules = ((100,110,120,130),3,{"stock"},set())
+        self.send("status")
+        self.assertIsNone(self.core.collection_identity)
+        self.app.prepare_drops(pawn,pc,sdk)
+        drops.before.assert_called_once_with(pawn,pc.return_value,sdk,rules)
+        self.app.finish_drops(pawn,pc,sdk)
+        drops.after.assert_called_once_with(pawn,pc.return_value,sdk,rules)
+        pc.side_effect = ValueError("loading")
+        with self.assertRaises(ValueError):
+            self.app.finish_drops(pawn,pc,sdk)
+        drops.after.assert_called_with(pawn)
+        self.info.return_value = ("guest","Maya")
+        self.send("status")
+        self.app.prepare_drops(pawn,pc,sdk)
+        drops.before.assert_called_once()
+        self.app.finish_drops(pawn,pc,sdk)
+        drops.after.assert_called_with(pawn,None,sdk,None)
+
     def test_only_local_build_and_typed_requests(self):
         for action,value in (("inject",None),("farm",True),("missions",1),("gate",None),
                              ("jump",None),("robot",{}),("back","x"),("choose","quest"),

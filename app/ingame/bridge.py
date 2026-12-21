@@ -37,7 +37,7 @@ class Bridge:
         self.seq = 0
         self.errors = set()
         self.drop_depth = 0
-        self.logged_drop = False
+        self.logged_drops = set()
 
     def _bind(self,name,call,*,post=False,required=True):
         phase = self.hooks.Type.POST if post else self.hooks.Type.PRE
@@ -101,15 +101,19 @@ class Bridge:
     def _before_drop(self,pawn,args):
         self.drop_depth += 1
         if self.drop_depth==1:
-            count = self.runtime.prepare_drops(pawn,self._pc,self.sdk)
-            if count and not self.logged_drop:
-                self.logged_drop = True
-                self.log.info(f"BL2 Mod | Bottino nemici | {count} estrazioni aggiuntive")
+            self.runtime.prepare_drops(pawn,self._pc,self.sdk)
 
     def _after_drop(self,pawn,args):
         self.drop_depth = max(0,self.drop_depth-1)
         if not self.drop_depth:
-            self.runtime.finish_drops(pawn)
+            result = self.runtime.finish_drops(pawn,self._pc,self.sdk)
+            if result:
+                base,placed,target = result
+                category = (base==0,placed<target)
+                if category not in self.logged_drops:
+                    self.logged_drops.add(category)
+                    self.log.info(f"BL2 Mod | Bottino nemici | Risorse normali {base} | "
+                                  f"Aggiunte confermate {placed}/{target}")
 
     def _dismiss(self):
         self.pending = self.target = self.destination = None

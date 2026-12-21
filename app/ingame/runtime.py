@@ -252,14 +252,24 @@ class Runtime:
         if not (self._busy or self._closing or self._stopping or self._interrupt.is_set()):
             return self._containers.update(get_pc,self._collect_for)
 
-    def prepare_drops(self,pawn,get_pc,sdk):
-        rules = self._drop_rules
-        if (rules and not self._closing and not self._stopping and not self._interrupt.is_set()
+    def _active_drops(self):
+        if (not self._closing and not self._stopping and not self._interrupt.is_set()
                 and self._role in ("solo","host") and self._busy!="farm"):
+            return self._drop_rules
+
+    def prepare_drops(self,pawn,get_pc,sdk):
+        rules = self._active_drops()
+        if rules:
             return self._enemy_drops.before(pawn,get_pc(),sdk,rules)
 
-    def finish_drops(self,pawn):
-        self._enemy_drops.after(pawn)
+    def finish_drops(self,pawn,get_pc,sdk):
+        rules = self._active_drops()
+        try:
+            pc = get_pc() if rules else None
+        except Exception:
+            self._enemy_drops.after(pawn)
+            raise
+        return self._enemy_drops.after(pawn,pc,sdk,rules)
 
     def drain(self):
         with self._lock:
@@ -323,7 +333,7 @@ class Runtime:
     def _emit(self,action,message,*,ok=True,report=None,travel=None,quests=None,ticket=""):
         c = self._core
         self._collect_for = c.collection_identity if self._role in ("solo","host") else None
-        self._drop_rules = getattr(c,"enemy_drop_rules",None) if self._collect_for else None
+        self._drop_rules = getattr(c,"enemy_drop_rules",None) if self._role in ("solo","host") else None
         report = report or c.report()
         m = c.mission_status
         notes = tuple(filter(None,(*report.farm.values(),report.gate,report.info,m.last,m.note)))
