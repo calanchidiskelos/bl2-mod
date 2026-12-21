@@ -230,6 +230,10 @@ def _watch_travel(s,ticket,stop,on_countdown=None):
             return "Caricamento rilevato. Verifica l’arrivo in gioco."
         _check(s._uint(world+0x398)==ticket.game)
         _check(live.in_foreground(s.pid),"Mantieni BL2 in primo piano fino al termine del conto alla rovescia.")
+        if ticket.movie:
+            # Closing the station can create a new passive ECHO movie outside
+            # the array bounds captured when the station was still open.
+            s._refresh_tables()
         members,menus = _team(s,ticket.identity,movie=ticket.movie)
         _check(members==ticket.members)
         if menus:
@@ -242,7 +246,15 @@ def _watch_travel(s,ticket,stop,on_countdown=None):
         if ticket.movie:
             # Never accelerate into the host's own closing screen. Require
             # two consecutive observations during this exact countdown.
-            closed = _station_closed(s,pc,ticket.movie) and bool(countdown) and not post
+            try:
+                closed = _station_closed(s,pc,ticket.movie)
+            except PatchError:
+                # The UI can change between the table and screen reads. Only
+                # repeat the read. A second failure still aborts the watch.
+                s._refresh_tables()
+                station_ready = False
+                closed = _station_closed(s,pc,ticket.movie)
+            closed = closed and bool(countdown) and not post
             can_boost = closed and station_ready
             station_ready = closed
         if station and station not in ticket.station[4:6]:

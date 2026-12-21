@@ -241,6 +241,7 @@ class ExitTests(unittest.TestCase):
         # Native UI on the host. A rejected trip has left a different station
         # and the host in GameInfo, but only the ordinary Timer is running.
         s = self.s
+        s._refresh_tables = Mock()
         self.manager = s.add("WillowGFxUIManager")
         self.movie = s.add("FastTravelStationGFxMovie")
         self.terminal = s.add("FastTravelStation")
@@ -333,6 +334,75 @@ class ExitTests(unittest.TestCase):
         ex.restore_station(self.steam,ticket)
         arm.assert_not_called()
         self.assertEqual(self.s.writes,[0,1])
+
+    def test_new_echo_object_beyond_initial_table_is_verified_after_station_closes(self):
+        self.fast_station()
+        s = self.s
+        ticket = ex.prepare_station(*self.confirm)
+        arm = Mock()
+        limit = s.count
+        original = s._object
+        def bounded(i):
+            if i>=limit:
+                raise PatchError("Dati di gioco non riconosciuti.")
+            return original(i)
+        def refresh():
+            nonlocal limit
+            limit = s.count
+        s._object = bounded
+        s._refresh_tables.side_effect = refresh
+        def wait(_):
+            i = self.stop.wait.call_count
+            if i==1:
+                s.memory.update({self.game+0x48C:5,self.game+0x4A0:self.arrival})
+            if i==3:
+                s.memory.update({s.pri+ex._MENU:0,s.pc+0x1598:0,0x14000:s.add("EchoVersionGFxMovie")})
+                with self.assertRaisesRegex(PatchError,"Dati di gioco"):
+                    ex._station_closed(s,s.pc,self.movie)
+            if i==4:
+                arm.assert_not_called()
+            return i==5
+        self.stop.wait.side_effect = wait
+        ex.watch_station(self.steam,ticket,self.stop,arm)
+        arm.assert_called_once_with(ticket)
+        ex.restore_station(self.steam,ticket)
+        self.assertEqual(s.writes,[0,1])
+        self.keys.press.assert_not_called()
+
+    def test_ui_changed_mid_read_needs_two_good_reads_without_a_second_travel(self):
+        self.fast_station()
+        s = self.s
+        ticket = ex.prepare_station(*self.confirm)
+        arm = Mock()
+        s.memory.update({self.game+0x48C:4,self.game+0x4A0:self.arrival,
+                         s.pri+ex._MENU:0,s.pc+0x1598:0,self.manager+0x5C:0})
+        def wait(_):
+            step = self.stop.wait.call_count
+            if step<=3:
+                arm.assert_not_called()
+            return step==4
+        self.stop.wait.side_effect = wait
+        with patch.object(ex,"_station_closed",side_effect=[True,PatchError("ECHO"),True,True]):
+            ex.watch_station(self.steam,ticket,self.stop,arm)
+        arm.assert_called_once_with(ticket)
+        ex.restore_station(self.steam,ticket)
+        self.assertEqual(s.writes,[0,1])
+        self.keys.press.assert_not_called()
+
+    def test_refresh_reads_both_array_headers_and_rejects_bad_limits(self):
+        session = object.__new__(ex.live._Session)
+        session.base = 0x400000
+        session._name = lambda obj:{1:"Core",2:"Object"}[obj]
+        session._uint = lambda p:{0x201000:1,0x201008:2}[p]
+        session._unpack = Mock(side_effect=[(0x101000,2000,3000),(0x201000,7000,7500)])
+        session._refresh_tables()
+        self.assertEqual((session.name_count,session.count),(2000,7000))
+        self.assertEqual(session._object(2),2)
+        for names,objects in (((1,2000,1999),(2,7000,8000)),((1,2000,3000),(2,7000,6999))):
+            session._unpack.side_effect = [names,objects]
+            with self.assertRaises(PatchError):
+                session._refresh_tables()
+            self.assertEqual((session.names,session.objects),(0x101000,0x201000))
 
     def test_station_waits_for_third_person_view_to_finish_after_ui_disappears(self):
         self.fast_station()

@@ -99,14 +99,19 @@ class _Session:
         signature = [w.HANDLE,_PTR,_PTR,ct.c_size_t,ct.POINTER(ct.c_size_t)]
         self._get = _api(kernel.ReadProcessMemory,signature,w.BOOL)
         self._put = _api(kernel.WriteProcessMemory,signature,w.BOOL) if change else None
+        self._refresh_tables()
+        self.engine = self._definition(4542,"WillowGameEngine",_ENGINE)
+
+    def _refresh_tables(self):
+        """Reacquire the live UE3 limits before validating newly created objects."""
         # FName and UObject table locations for the single verified 32-bit build.
-        self.names, self.name_count, cap = self._unpack("III",base+0x16407F4)
-        _require(1000 < self.name_count <= cap <= 1200000)
-        self.objects, self.count, cap = self._unpack("III",base+0x1682BD0)
-        _require(6000 < self.count <= cap <= 1200000)
+        names, name_count, name_cap = self._unpack("III",self.base+0x16407F4)
+        objects, count, cap = self._unpack("III",self.base+0x1682BD0)
+        _require(1000 < name_count <= name_cap <= 1200000 and 6000 < count <= cap <= 1200000)
+        self.names, self.name_count = names, name_count
+        self.objects, self.count = objects, count
         _require(self._name(self._object(0)) == "Core" and
                  self._name(self._object(2)) == "Object")
-        self.engine = self._definition(4542,"WillowGameEngine",_ENGINE)
 
     def _read(self,address,size):
         _require(0x10000 <= address < 2**32-size and 0 < size <= 4800000)

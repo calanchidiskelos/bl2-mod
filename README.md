@@ -1,4 +1,4 @@
-# BL2 Mod 0.7.8
+# BL2 Mod 0.7.9
 
 Menu interno sperimentale per **Borderlands 2 su Steam, Windows, build 9218157**. Il desktop serve per installare, verificare, aggiornare e rimuovere i file. Durante la partita basta avviare il gioco da Steam.
 
