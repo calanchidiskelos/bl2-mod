@@ -15,6 +15,8 @@ _VERTEX = struct.Struct("<3f")
 _FACE = struct.Struct("<7H")
 _SIZE = struct.Struct("<ff8xI")
 _NONE = 0xffff
+_MAX_EDGE = 1600
+_MAX_RANGE = 1600
 _IDENTITY = tuple(float(i % 5 == 0) for i in range(16))
 
 
@@ -30,28 +32,30 @@ def _array(s, addr, minimum, limit):
 
 
 def _static(s, world, level):
+    """BL2 can split one level into multiple meshes with local 16-bit indices."""
     mesh = s._uint(world+0x3C4)
     seen = set()
-    while mesh and len(seen) < 64:
-        _require(mesh not in seen and s._object(s._uint(mesh+0x20)) == mesh
+    result = []
+    while mesh:
+        _require(mesh not in seen and len(seen) < 64)
+        slot = s._uint(mesh+0x20)
+        _require(s._object(slot) == mesh
                  and s._class(mesh) == "GBXNavMesh" and s._uint(mesh+0xE0) == world
                  and not s._uint(mesh+0xB8) & 0x10)
         seen.add(mesh)
         if (s._uint(mesh+0x28) == level and not s._uint(mesh+0x1F4)
                 and s._uint(mesh+0x188) == 4 and s._unpack("16f",mesh+0x230) == _IDENTITY):
-            return mesh
+            result.append((mesh,slot))
         mesh = s._uint(mesh+0x2C8)
-    return 0
+    return tuple(result)
 
 
-def _snapshot(s, world, level):
-    m = _static(s,world,level)
-    if not m:
-        return ()
-    def layout():
-        return (_array(s,m+0x1AC,3,_NONE), _array(s,m+0x1B8,2,_NONE),
-                _array(s,m+0x1D0,1,16), s._read(m+0x18C,16))
-    header = layout()
+def _layout(s, m):
+    return (_array(s,m+0x1AC,3,_NONE), _array(s,m+0x1B8,2,_NONE),
+            _array(s,m+0x1D0,1,16), s._read(m+0x18C,16))
+
+
+def _snapshot(s, m, header):
     (pv,nv),(pf,nf),(ps,ns),guid = header
     _require(any(guid))
     sizes = tuple(_SIZE.iter_unpack(s._read(ps,ns*_SIZE.size)))
@@ -59,7 +63,7 @@ def _snapshot(s, world, level):
              and all(a[2] <= b[2] for a,b in zip(sizes,sizes[1:])))
     vertices = s._read(pv,nv*_VERTEX.size)
     faces = s._read(pf,nf*_FACE.size)
-    _require(_static(s,world,level) == m and layout() == header)
+    _require(_layout(s,m) == header)
     return vertices,faces,sizes
 
 
@@ -72,7 +76,7 @@ def _ground(a,b,c,radius):
         return ()
     sides = hypot(ux-vx,uy-vy),hypot(vx,vy),hypot(ux,uy)
     perimeter = sum(sides)
-    if not perimeter or max(sides) > 1600 or nz < radius*perimeter:
+    if not perimeter or max(sides) > _MAX_EDGE or nz < radius*perimeter:
         return ()
     return tuple((x*sides[0]+y*sides[1]+z*sides[2])/perimeter for x,y,z in zip(a,b,c))
 
@@ -88,10 +92,18 @@ def _connected(faces, i, face, count):
     return False
 
 
-def _candidates(data, height, radius, inset=False):
+def _candidates(data, height, radius, inset=False, targets=()):
     vertices, faces, sizes = data
     count = len(vertices)//_VERTEX.size
     last = len(faces)//_FACE.size
+    # A usable triangle's first vertex is at most one edge beyond the search
+    # radius. Skip distant cells before doing geometry on a 65,535-face mesh.
+    near = None
+    if targets and last > 1024:
+        cell = _MAX_EDGE + _MAX_RANGE + 1
+        cells = {(x//cell+dx,y//cell+dy) for (x,y,_),_limit in targets
+                 for dx in (-1,0,1) for dy in (-1,0,1)}
+        near = bytes((x//cell,y//cell) in cells for x,y,_ in _VERTEX.iter_unpack(vertices))
     for j,(r,h,first) in enumerate(sizes):
         # A smaller agent layer is usable only inside a broad face, with
         # additional clearance on all three sides and enough headroom.
@@ -103,6 +115,8 @@ def _candidates(data, height, radius, inset=False):
             face = _FACE.unpack_from(faces,i*_FACE.size)
             # Special movement, obstacles and cross-level links have metadata.
             if face[6] != _NONE or max(face[:3]) >= count:
+                continue
+            if near is not None and not near[face[0]]:
                 continue
             vs = tuple(_VERTEX.unpack_from(vertices,k*_VERTEX.size) for k in face[:3])
             if not all(isfinite(x) and abs(x) < 1_000_000 for p in vs for x in p):
@@ -116,19 +130,23 @@ def arrivals(s, world, level, height, radius, targets, *, inset=False):
     """Return one nearby candidate per (marker, max distance), or an empty tuple."""
     result = [()] * len(targets)
     _require(35 <= height <= 140 and 20 <= radius <= 70)
-    data = _snapshot(s,world,level)
-    if not data:
-        return result
+    meshes = _static(s,world,level)
+    headers = [_layout(s,m) for m,_ in meshes]
     best = [float("inf")] * len(targets)
-    for landing in _candidates(data,height,radius,inset):
-        for i,(goal,limit) in enumerate(targets):
-            dz = abs(landing[2]-goal[2])
-            if dz > 300 or abs(landing[0]-goal[0]) > limit:
-                continue
-            # Keep away from the NPC or interactive device at the marker.
-            gap = hypot(landing[0]-goal[0],landing[1]-goal[1])
-            length = dist(goal,landing)
-            cost = length + dz
-            if gap >= 3*radius and length <= min(limit,1600) and cost < best[i]:
-                result[i],best[i] = landing,cost
+    for (m,_),header in zip(meshes,headers):
+        data = _snapshot(s,m,header)
+        for landing in _candidates(data,height,radius,inset,targets):
+            for i,(goal,limit) in enumerate(targets):
+                dz = abs(landing[2]-goal[2])
+                if dz > 300 or abs(landing[0]-goal[0]) > limit:
+                    continue
+                # Keep away from the NPC or interactive device at the marker.
+                gap = hypot(landing[0]-goal[0],landing[1]-goal[1])
+                length = dist(goal,landing)
+                cost = length + dz
+                if (gap >= 3*radius and length <= min(limit,_MAX_RANGE)
+                        and (cost,landing) < (best[i],result[i])):
+                    result[i],best[i] = landing,cost
+    # Streaming can replace an earlier mesh while a later part is scanned.
+    _require(_static(s,world,level) == meshes and [_layout(s,m) for m,_ in meshes] == headers)
     return result

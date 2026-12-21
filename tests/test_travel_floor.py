@@ -12,6 +12,7 @@ import travel_floor as floor
 
 WORLD, LEVEL, MESH = 0x10000, 0x11000, 0x12000
 VERTICES, FACES, SIZES = 0x15000, 0x16000, 0x17000
+EXTRA, EXTRA_DATA = 0x13000, 0x100
 NONE = 65535
 FIRST = (0, 1, 2, 1, NONE, NONE, NONE)
 SECOND = (1, 3, 2, NONE, NONE, 0, NONE)
@@ -27,14 +28,23 @@ class Mesh:
         self.objects, self.classes, self.reads = {}, {}, []
         self.set(WORLD + 0x3C4, "I", MESH)
         self.mesh(MESH, 21)
-        self.set(MESH+0x1AC, "III", VERTICES, 4, 4)
-        self.set(MESH+0x1B8, "III", FACES, 2, 2)
-        self.set(MESH+0x1D0, "III", SIZES, 1, 1)
-        self.set(SIZES, "ff8xI", 40., 175., 0)
-        for i, vertex in enumerate(POINTS):
-            self.set(VERTICES+12*i, "fff", *vertex)
-        self.set(FACES, "7H", *FIRST)
-        self.set(FACES+14, "7H", *SECOND)
+        self.surface(MESH, 0, 0.)
+
+    def surface(self, mesh, offset, dx):
+        self.set(mesh+0x1AC, "III", VERTICES+offset, 4, 4)
+        self.set(mesh+0x1B8, "III", FACES+offset, 2, 2)
+        self.set(mesh+0x1D0, "III", SIZES+offset, 1, 1)
+        self.set(SIZES+offset, "ff8xI", 40., 175., 0)
+        for i, (x, y, z) in enumerate(POINTS):
+            self.set(VERTICES+offset+12*i, "fff", x+dx, y, z)
+        self.set(FACES+offset, "7H", *FIRST)
+        self.set(FACES+offset+14, "7H", *SECOND)
+
+    def add_second_surface(self):
+        self.mesh(EXTRA, 22)
+        self.set(EXTRA+0x18C, "4I", 18, 30, 11, 14)
+        self.surface(EXTRA, EXTRA_DATA, 600.)
+        self.set(MESH+0x2C8, "I", EXTRA)
 
     def mesh(self, address, index):
         self.objects[index] = address
@@ -98,6 +108,78 @@ class SnapshotTests(unittest.TestCase):
         m.set(first+0x1F4,"I",1)
         m.set(first+0x2C8,"I",MESH)
         self.assertEqual(arrivals(m), [START, END])
+
+    def test_best_landing_per_marker_across_static_meshes_in_either_order(self):
+        # A small search radius requires the other surface. With a larger
+        # radius both meshes qualify and the closest one must still win.
+        for reverse in (False, True):
+            m = Mesh()
+            m.add_second_surface()
+            if reverse:
+                m.set(WORLD+0x3C4, "I", EXTRA)
+                m.set(EXTRA+0x2C8, "I", MESH)
+                m.set(MESH+0x2C8, "I", 0)
+            before = bytes(m.memory)
+            for limit in (150., 1000.):
+                goals = ((LEFT, limit), ((900., 300., 140.), limit))
+                with self.subTest(reverse=reverse, limit=limit):
+                    self.assertEqual(arrivals(m, goals), [START, (800., 300., 140.)])
+            self.assertEqual(bytes(m.memory), before)
+
+    def test_second_mesh_must_be_static_world_space_and_in_the_requested_level(self):
+        for field, fmt, value in ((0x28, "I", LEVEL+4), (0x1F4, "I", 1),
+                                  (0x188, "I", 3), (0x260, "f", 100.)):
+            m = Mesh()
+            m.add_second_surface()
+            m.set(EXTRA+field, fmt, value)
+            with self.subTest(field=field):
+                self.assertEqual(arrivals(m, ((LEFT, 150.), ((900., 300., 140.), 150.))),
+                                 [START, ()])
+                self.assertNotIn((FACES+EXTRA_DATA, 28), m.reads)
+
+    def test_full_second_mesh_finds_adjacent_cell_at_negative_coordinates(self):
+        # A full 16-bit mesh like PandoraPark_P. The nearest point is across
+        # a grid boundary. The last face is required to validate its neighbor.
+        m = Mesh()
+        m.add_second_surface()
+        offset = len(m.memory)
+        m.memory.extend(b"\xff" * (14 * NONE))
+        m.set(EXTRA+0x1B8, "III", offset, NONE, NONE)
+        m.set(offset, "7H", 0, 1, 2, NONE-1, NONE, NONE, NONE)
+        m.set(offset+14*(NONE-1), "7H", *SECOND)
+        base = -(floor._MAX_EDGE + floor._MAX_RANGE + 1)
+        for i, (x, y, z) in enumerate(POINTS):
+            m.set(VERTICES+EXTRA_DATA+12*i, "fff", x+base-1., y, z)
+        self.assertEqual(arrivals(m, (((base+199.,100.,140.), 110.), (LEFT,150.))),
+                         [(base+99.,100.,140.), START])
+
+    def test_earlier_mesh_replaced_while_reading_second_rejects_all_results(self):
+        m = Mesh()
+        m.add_second_surface()
+        read = m._read
+
+        def mutate(addr, size):
+            data = read(addr, size)
+            if addr == FACES+EXTRA_DATA:
+                m.set(MESH+0x18C, "I", 77)
+            return data
+
+        with patch.object(m, "_read", side_effect=mutate), self.assertRaises(PatchError):
+            arrivals(m)
+
+    def test_unlinking_second_mesh_during_read_rejects_the_snapshot(self):
+        m = Mesh()
+        m.add_second_surface()
+        read = m._read
+
+        def detach(addr, size):
+            data = read(addr, size)
+            if addr == FACES+EXTRA_DATA:
+                m.set(MESH+0x2C8, "I", 0)
+            return data
+
+        with patch.object(m, "_read", side_effect=detach), self.assertRaises(PatchError):
+            arrivals(m, ((LEFT, 150.), ((900., 300., 140.), 150.)))
 
     def test_cycle_stale_indices_deleted_or_wrong_actor(self):
         for case in ("cycle", "identity", "deleted", "world", "class", "guid"):
