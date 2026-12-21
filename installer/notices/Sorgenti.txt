@@ -1,0 +1,31 @@
+BL2 Mod
+Componenti di terzi e codice sorgente
+
+I moduli elencati di seguito provengono dal runtime Willow2 3.8.
+I collegamenti identificano le revisioni riportate nei file DLL.
+Ogni progetto mantiene la propria licenza.
+
+pluginloader 1.0.6 (ddraw.dll) — GNU GPL, versione 3
+https://github.com/bl-sdk/pluginloader/tree/c53d3cd7e0215e17e18707e8f371196d60dc99d1
+
+unrealsdk 3.2.0 — GNU LGPL, versione 3
+https://github.com/bl-sdk/unrealsdk/tree/b1852aa440277afcce8a13566b5487aeae5a7ae9
+
+pyunrealsdk 1.10.0 — GNU LGPL, versione 3
+https://github.com/bl-sdk/pyunrealsdk/tree/c72c5558473bfa1f1cbc9c9113efb2a02251e656
+
+Per ottenere il codice usa il pulsante Code di ciascun progetto. Se usi
+Git, seleziona la revisione indicata e inizializza anche i sottomoduli.
+Le licenze GNU integrali sono in GPL-3.0.txt e LGPL-3.0.txt.
+
+CPython 3.14.6 per il gioco
+https://github.com/python/cpython/tree/v3.14.6
+
+CPython 3.14.7 per l’installatore
+https://github.com/python/cpython/tree/v3.14.7
+
+libffi — licenza in libffi.txt
+https://github.com/libffi/libffi
+
+LibTomMath — licenza in libtommath.txt
+https://github.com/libtom/libtommath

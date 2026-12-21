@@ -105,6 +105,38 @@ class GameInstallTests(unittest.TestCase):
         self.payload.assert_called_once_with(local)
         self.assertEqual(service.inspect()["state"], "current")
 
+    def test_self_contained_first_install_and_repair_need_no_external_archive(self):
+        for key,data in self.runtime.items():
+            path = self.here/"runtime"/key
+            path.parent.mkdir(parents=True,exist_ok=True)
+            path.write_bytes(data)
+        self.source.unlink()
+        info = service.inspect()
+        self.assertEqual(info["dependency"],"")
+        self.assertCountEqual(info["add"],[*self.runtime,service._START,service._BUNDLE,service._MARKER])
+        service.install(expected=info["token"])
+        self.assertEqual(service.inspect()["state"],"current")
+        missing = "Binaries/Win32/Plugins/python314.dll"
+        (self.game/missing).unlink()
+        info = service.inspect()
+        self.assertEqual(info["add"],(missing,))
+        self.assertEqual(info["state"],"damaged")
+        service.install(expected=info["token"])
+        self.assertEqual((self.game/missing).read_bytes(),self.runtime[missing])
+        self.payload.assert_not_called()
+
+    def test_damaged_embedded_runtime_is_rejected_before_first_write(self):
+        for key,data in self.runtime.items():
+            path = self.here/"runtime"/key
+            path.parent.mkdir(parents=True,exist_ok=True)
+            path.write_bytes(data)
+        (self.here/"runtime"/service._LOADER).write_bytes(b"modified")
+        self.assertTrue(service.inspect()["dependency"])
+        with self.assertRaises(PatchError):
+            service.install()
+        self.assertEqual(self.snapshot(),self.untouched)
+        self.payload.assert_not_called()
+
     def test_unavailable_console_does_not_prevent_f8(self):
         self.migrate.return_value = False
         service.install(self.source)

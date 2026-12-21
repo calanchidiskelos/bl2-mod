@@ -147,6 +147,25 @@ class InstallerTests(unittest.TestCase):
         self.finish()
         self.root.destroy.assert_called_once()
 
+    def test_vc_setup_only_requested_by_user_and_blocks_install(self):
+        self.p.need_vc = True
+        self.p.info = report()
+        self.p.change("install")
+        self.confirm.assert_not_called()
+        self.assertFalse(self.p.request_vc)
+        self.p.prerequisite()
+        self.assertTrue(self.p.request_vc)
+        self.root.destroy.assert_called_once()
+
+    def test_cleanup_preview_preserves_custom_files_and_confirms_removal(self):
+        self.p.info = report("cleanup",token="token",obsolete=("old.sdkmod",),protected=("custom",))
+        self.p.change("install")
+        self.assertIn("1 da rimuovere",self.confirm.call_args.args[1])
+        self.assertIn("backup",self.confirm.call_args.args[1])
+        self.assertIn("old.sdkmod",ui._report(self.p.info))
+        self.assertIn("custom",ui._report(self.p.info))
+        self.assertFalse(self.p.pending)
+
     def test_drawing_only_offers_installer_controls(self):
         for attr in ("delete","box","tag","txt","line","focus_ring","button"):
             setattr(self.p,attr,Mock())

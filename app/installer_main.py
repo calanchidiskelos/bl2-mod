@@ -36,15 +36,24 @@ def make_window():
 
 
 def main():
-    if sys.argv[1:] == ["--check"]:
+    args = sys.argv[1:]
+    need_vc = "--vc-needed" in args
+    if need_vc:
+        args.remove("--vc-needed")
+    if args == ["--check"]:
         status = game_install.inspect()
+        if game_install._HERE.joinpath("runtime").is_dir():
+            game_install.loader_files.embedded(game_install._HERE/"runtime")
+            status.update(python=sys.version.split()[0],runtime_incluso=True,vc_x86=not need_vc)
         print(json.dumps(dict(programma="BL2 Mod", versione=VERSION, **status),ensure_ascii=False))
         return
-    if sys.argv[1:]:
+    if args:
         raise SystemExit("Avvia senza opzioni o usa --check per la verifica.")
     root,scale = make_window()
-    installer = Installer(root,scale,game_install)
+    installer = Installer(root,scale,game_install,need_vc=need_vc)
     root.mainloop()
+    if installer.request_vc:
+        raise SystemExit(73)
 
 
 if __name__=="__main__":

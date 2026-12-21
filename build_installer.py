@@ -11,7 +11,7 @@ from controls import VERSION
 
 _MODULES = """art surface console_config console_hints steam_bl2 game_install
               installer_ui save_backup map_bl2 level_files loader_files panel_install
-              deathtrap lzo1x""".split()
+              deathtrap lzo1x legacy_files""".split()
 
 
 def files():

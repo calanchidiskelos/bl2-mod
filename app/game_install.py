@@ -7,10 +7,12 @@ from pathlib import Path
 import re
 import tempfile
 from threading import RLock
+from zipfile import ZipFile, ZIP_DEFLATED
 
 import console_config
 from controls import VERSION
 from deathtrap import PatchError
+import legacy_files
 import loader_files
 import panel_install
 import save_backup
@@ -24,11 +26,13 @@ _LOADER = loader_files.LOADER
 _LOCK = RLock()
 _CONFLICT = "File diversi da quelli di BL2 Mod. Nessun file personale sarà sostituito."
 _BUSY = "Chiudi BL2 e i vecchi pannelli prima di modificare i file."
+_CHANGED = "I file sono cambiati. Premi Verifica prima di continuare."
 _DETAILS = {
     "missing":"Installa il menu interno e i soli componenti necessari del runtime locale Willow2 3.8.",
     "current":"Avvia il gioco da Steam e premi F8 per aprire il menu. Le mod partono disattivate.",
     "damaged":"Alcuni file mancano. Puoi ripristinarli con il gioco chiuso.",
     "outdated":"È disponibile una nuova versione del menu interno.",
+    "cleanup":"La versione installata è aggiornata. Puoi rimuovere i file delle vecchie mod riconosciute.",
 }
 
 
@@ -93,31 +97,34 @@ def _read_all(game):
         for path in plugins.iterdir():
             if path.name.casefold() not in allowed and path.suffix.casefold() in {
                     ".dll",".asi",".pyd",".toml","._pth"}:
-                raise PatchError("Altri plugin o configurazioni sono presenti in Win32/Plugins.")
+                raise PatchError(f"File estraneo in Win32/Plugins, conservato senza modifiche. {path.name}")
     return {name:_read(game/name) for name in (*loader_files.FILES,_BUNDLE,_START,_MARKER)}
 
 
 def _state(current,own):
     marker = current[_MARKER]
     if not marker:
-        if any(data is not None for data in current.values()):
-            raise PatchError(_CONFLICT)
+        occupied = next((name for name,data in current.items() if data is not None),None)
+        if occupied:
+            raise PatchError(f"Installazione senza manifesto. File conservato in {occupied}.")
         return "missing"
     try:
         doc = json.loads(marker)
         version,hashes = doc["version"],doc["files"]
         if (not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+",version) or
-                set(hashes)!={_START,_BUNDLE} or
+                not isinstance(hashes,dict) or set(hashes)!={_START,_BUNDLE} or
                 not all(re.fullmatch("[0-9a-f]{64}",v) for v in hashes.values()) or
                 _manifest(version,hashes)!=marker):
             raise ValueError
         if tuple(map(int,version.split(".")))>tuple(map(int,VERSION.split("."))):
             raise PatchError("Versione installata più recente. Usa il relativo installatore.")
+    except PatchError:
+        raise
     except (ValueError,TypeError,KeyError,AttributeError):
         raise PatchError(_CONFLICT) from None
     for key,digest in {**loader_files.HASHES,**hashes}.items():
         if current[key] is not None and _digest(current[key])!=digest:
-            raise PatchError(_CONFLICT)
+            raise PatchError(f"File modificato, conservato senza sostituzione. {key}")
     if None in current.values():
         return "damaged"
     return "current" if own[_MARKER]==marker else "outdated"
@@ -127,10 +134,24 @@ def _runtime(current,source):
     if all(current[k] is not None for k in loader_files.FILES):
         return {k:current[k] for k in loader_files.FILES}
     if not source:
+        embedded = _HERE/"runtime"
+        if embedded.is_dir():
+            return loader_files.embedded(embedded)
         source = _HERE.parent/"componenti/willow2-sdk.zip"
         if not source.is_file():
             raise PatchError("Scegli lo ZIP originale di Willow2 3.8 già presente sul PC.")
     return loader_files.payload(source)
+
+
+def _plan(current,own,obsolete,protected):
+    """Summarize only known game files and bind confirmations to this snapshot."""
+    desired = {**loader_files.HASHES,**{name:_digest(data) for name,data in own.items()}}
+    present = {name:_digest(data) if data is not None else None
+               for name,data in {**current,**obsolete}.items()}
+    token = _digest(json.dumps([present,desired,protected],sort_keys=True).encode("utf-8"))
+    return dict(add=tuple(sorted(k for k in desired if present[k] is None)),
+                update=tuple(sorted(k for k in desired if present[k] and present[k]!=desired[k])),
+                obsolete=tuple(sorted(obsolete)),protected=protected,token=token)
 
 
 def inspect(source=None):
@@ -143,6 +164,10 @@ def inspect(source=None):
             info["state"] = "conflict"
             current = _read_all(game)
             state = _state(current,own)
+            obsolete,protected = legacy_files.scan(game)
+            info.update(_plan(current,own,obsolete,protected))
+            if state=="current" and obsolete:
+                state = "cleanup"
             info.update(state=state,detail=_DETAILS[state])
             try:
                 _runtime(current,source)
@@ -187,25 +212,49 @@ def _write(path,before,after):
         temp.unlink(missing_ok=True)
 
 
-def _commit(game,current,target):
+def _backup_obsolete(obsolete):
+    folder = save_backup._directory(Path(os.environ.get("LOCALAPPDATA","")))
+    for part in ("BL2 Mod","Backup","Installazione"):
+        folder = folder/part
+        folder.mkdir(exist_ok=True)
+        save_backup._directory(folder)
+    with tempfile.NamedTemporaryFile(dir=folder,prefix="BL2-Mod-",suffix=".zip",delete=False) as f:
+        path = Path(f.name)
+        with ZipFile(f,"w",compression=ZIP_DEFLATED) as z:
+            for name,data in obsolete.items():
+                z.writestr(name,data)
+        f.flush()
+        os.fsync(f.fileno())
+    with ZipFile(path) as z:
+        if {key:z.read(key) for key in z.namelist()}!=obsolete:
+            raise PatchError("Copia dei vecchi file non riuscita. Nessuna rimozione.")
+    return path
+
+
+def _commit(game,current,target,obsolete=None):
     # Disable the loader first and only publish it when every other file is in place.
+    obsolete = obsolete or {}
     changes = []
-    if current[_LOADER] is not None:
+    change_package = current!=target
+    if change_package and current[_LOADER] is not None:
         changes.append((_LOADER,current[_LOADER],None))
     changes.extend((k,v,target[k]) for k,v in current.items() if k!=_LOADER and v!=target[k])
-    if target[_LOADER] is not None:
+    changes.extend((key,data,None) for key,data in obsolete.items())
+    if change_package and target[_LOADER] is not None:
         changes.append((_LOADER,None,target[_LOADER]))
     done = []
     try:
         if _game()!=game or _busy() or _read_all(game)!=current:
             raise PatchError(_BUSY)
+        if obsolete and legacy_files.scan(game)[0]!=obsolete:
+            raise PatchError(_CHANGED)
         for key,before,after in changes:
             if key==_LOADER and after is not None:
                 if _busy() or _read_all(game)!={**target,_LOADER:None}:
                     raise PatchError(_BUSY)
             _write(game/key,before,after)
             done.append((key,before,after))
-        if _read_all(game)!=target:
+        if _read_all(game)!=target or any(_read(game/key) is not None for key in obsolete):
             raise PatchError(_CONFLICT)
     except Exception as exc:
         try:
@@ -218,7 +267,7 @@ def _commit(game,current,target):
         raise PatchError("Operazione annullata. Verifica spazio e permessi della cartella.") from None
 
 
-def _change(source,remove):
+def _change(source,remove,expected=None):
     with _LOCK:
         game = _game()
         if _busy():
@@ -226,24 +275,33 @@ def _change(source,remove):
         own = _own()
         current = _read_all(game)
         state = _state(current,own)
+        obsolete,protected = legacy_files.scan(game)
+        if expected is not None and _plan(current,own,obsolete,protected)["token"]!=expected:
+            raise PatchError(_CHANGED)
         if remove:
             if state not in {"current","outdated"}:
                 raise PatchError(_CONFLICT)
             target = dict.fromkeys(current)
+            obsolete = {}
         else:
-            if state=="current":
+            if state=="current" and not obsolete:
                 return _DETAILS[state]
             target = {**own,**_runtime(current,source)}
             if _state(target,own)!="current":
                 raise PatchError(_CONFLICT)
-        _commit(game,current,target)
+        if obsolete:
+            _backup_obsolete(obsolete)
+        _commit(game,current,target,obsolete)
         console_config.migrate_native(remove=remove)
+        if obsolete:
+            return (f"Menu F8 verificato. Rimossi {len(obsolete)} file obsoleti. "
+                    r"Copia in %LOCALAPPDATA%\BL2 Mod\Backup\Installazione.")
         return "BL2 Mod e il suo runtime sono stati rimossi." if remove else "Menu F8 installato e verificato."
 
 
-def install(source=None):
-    return _change(source,False)
+def install(source=None,*,expected=None):
+    return _change(source,False,expected)
 
 
-def remove():
-    return _change(None,True)
+def remove(*,expected=None):
+    return _change(None,True,expected)

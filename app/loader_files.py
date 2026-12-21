@@ -43,6 +43,20 @@ FILES = tuple(HASHES)
 _INVALID = "Archivio non riconosciuto. Seleziona lo ZIP originale di Willow2 3.8."
 
 
+def embedded(folder):
+    """Only our ten pinned game files, never a user-provided list of paths."""
+    try:
+        result = {}
+        for key in FILES:
+            data = save_backup._read(folder/key, 6*1024*1024)[1]
+            if sha256(data).hexdigest()!=HASHES[key]:
+                raise ValueError
+            result[key] = data
+        return result
+    except (OSError,ValueError):
+        raise PatchError("Componenti interni incompleti. Usa una copia integra dell’installatore.") from None
+
+
 def payload(path):
     """Read only verified entries. Never extract, import or execute the archive."""
     try:

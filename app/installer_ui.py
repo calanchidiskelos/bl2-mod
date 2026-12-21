@@ -2,7 +2,9 @@
 from pathlib import Path
 from queue import Empty, Queue
 from threading import Thread
+import tkinter as tk
 from tkinter import filedialog, messagebox
+from tkinter.scrolledtext import ScrolledText
 
 from art import TILE, TEXT, DIM, GOLD, GREEN, LINE, QUIET, icon, mark, panorama
 from controls import VERSION
@@ -14,8 +16,10 @@ _LABELS = {
     "missing": "Da installare", "current": "Installazione verificata",
     "outdated": "Aggiornamento disponibile", "damaged": "Riparazione necessaria",
     "conflict": "Conflitto tra i file", "unavailable": "Installazione non disponibile",
+    "cleanup": "File obsoleti rilevati",
 }
-_ACTIONS = {"missing":"Installa", "outdated":"Aggiorna", "damaged":"Ripara"}
+_ACTIONS = {"missing":"Installa", "outdated":"Aggiorna", "damaged":"Ripara", "cleanup":"Pulisci"}
+_NOTICES = Path(__file__).absolute().parent/"licenses.txt"
 _EMPTY = dict(state="unavailable",busy=False,detail="",dependency="",path="")
 _BUSY = "Chiudi Borderlands 2 e gli eventuali pannelli di BL2 Mod, poi premi Verifica."
 
@@ -24,7 +28,7 @@ def _allowed(info,action):
     if info["busy"] or not info["path"]:
         return False
     if action=="remove":
-        return info["state"] in ("current","outdated")
+        return info["state"] in ("current","outdated","cleanup")
     return action=="install" and info["state"] in _ACTIONS and not info["dependency"]
 
 
@@ -43,9 +47,10 @@ def _work(service,source,previous,action):
         info = _inspect(service,source)
         if action:
             if (not _allowed(info,action) or info["path"]!=previous["path"]
-                    or info["state"]!=previous["state"]):
+                    or info["state"]!=previous["state"] or info.get("token")!=previous.get("token")):
                 return info,source,_BUSY if info["busy"] else "Installazione cambiata. Verifica e riprova.",True
-            note = service.remove() if action=="remove" else service.install(source)
+            kw = dict(expected=info["token"]) if "token" in info else {}
+            note = service.remove(**kw) if action=="remove" else service.install(source,**kw)
             source = None
             info = _inspect(service,None)
         return info,source,note,False
@@ -54,8 +59,24 @@ def _work(service,source,previous,action):
         return _EMPTY,source,(note+"  "+error).strip(),True
 
 
+def _summary(info):
+    return (f"{len(info.get('add',()))} da installare     ·     "
+            f"{len(info.get('update',()))} da aggiornare     ·     "
+            f"{len(info.get('obsolete',()))} da rimuovere")
+
+
+def _report(info):
+    sections = [info["path"],info["detail"]]
+    for key,label in (("add","Da installare"),("update","Da aggiornare"),
+                      ("obsolete","Da archiviare e rimuovere"),("protected","Da conservare")):
+        rows = info.get(key)
+        if rows:
+            sections.append(label+"\n"+"\n".join(rows))
+    return "\n\n".join(sections)
+
+
 class Installer(Surface):
-    def __init__(self,root,scale,service,autostart=True):
+    def __init__(self,root,scale,service,autostart=True,*,need_vc=False):
         super().__init__(root,scale)
         root.title(f"Installazione BL2 Mod {VERSION}")
         root.protocol("WM_DELETE_WINDOW",self.back)
@@ -64,6 +85,8 @@ class Installer(Surface):
         self.responses = Queue()
         self.pending = self.closing = self.error = False
         self.note = ""
+        self.need_vc = need_vc
+        self.request_vc = False
         if autostart:
             self.after(30,self.refresh_now)
 
@@ -120,13 +143,38 @@ class Installer(Surface):
         self.source = path
         self.refresh_now()
 
+    def details(self,licenses=False):
+        body = _NOTICES.read_text(encoding="utf-8") if licenses else _report(self.info)
+        window = tk.Toplevel(self.root)
+        window.title("Licenze e sorgenti" if licenses else "Verifica file di BL2 Mod")
+        window.transient(self.root)
+        window.geometry(f"{min(790,self.root.winfo_width())}x{min(540,self.root.winfo_height())}")
+        view = ScrolledText(window,wrap="word",bg=TILE,fg=TEXT,selectbackground="#30517a",
+                            padx=20,pady=16,borderwidth=0,font=("Segoe UI",11))
+        view.pack(fill="both",expand=True)
+        view.insert("1.0",body)
+        view.configure(state="disabled")
+        window.bind("<Escape>",lambda event:window.destroy())
+        view.focus_set()
+
+    def prerequisite(self):
+        if self.need_vc and not self.pending:
+            self.request_vc = True
+            self.root.destroy()
+
     def change(self,action):
-        if self.pending or self.closing or not _allowed(self.info,action):
+        if self.pending or self.closing or not _allowed(self.info,action) or (self.need_vc and action=="install"):
             return
         verb = "Rimuovi" if action=="remove" else _ACTIONS[self.info["state"]]
         question = {"Installa":"Installare", "Aggiorna":"Aggiornare",
-                    "Ripara":"Riparare", "Rimuovi":"Rimuovere"}[verb]
+                    "Ripara":"Riparare", "Rimuovi":"Rimuovere", "Pulisci":"Pulire"}[verb]
         prompt = f"{question} BL2 Mod in questa cartella?\n\n{self.info['path']}"
+        if action=="install" and "token" in self.info:
+            prompt += "\n\n"+_summary(self.info)
+            if self.info["obsolete"]:
+                prompt += "\nI vecchi file di BL2 Mod verranno copiati in un backup prima della rimozione."
+            if self.info["protected"]:
+                prompt += "\nI file personalizzati saranno conservati."
         if self.source and action=="install":
             prompt += f"\n\nArchivio selezionato\n{self.source}"
         if messagebox.askokcancel(f"BL2 Mod · {verb}",prompt,parent=self.root,default="cancel"):
@@ -163,7 +211,13 @@ class Installer(Surface):
         detail = info["detail"] or "Premi Verifica per controllare i file di BL2 Mod."
         self.txt(92,y+53,detail,15,DIM,anchor="nw",wrap=width-82,limit=(width-82)*1.7)
         y += height+14
-        if info["dependency"] or self.source:
+        if self.need_vc:
+            self.box(36,y,width,height,TILE,12,LINE)
+            self.txt(58,y+30,"Manca Microsoft Visual C++ x86",17,GOLD,"b")
+            self.txt(58,y+58,"Serve al menu F8. Python è già incluso.",14,DIM)
+            self.button(end-222,y+height/2-21,202,"Prepara Visual C++",
+                        self.prerequisite if idle and not info["busy"] else None,h=42)
+        elif info["dependency"] or self.source:
             self.box(36,y,width,height,TILE,12,LINE)
             icon(self,"chest",56,y+20,GOLD)
             self.txt(92,y+30,self.source.name if self.source else "Archivio richiesto",17,TEXT,"b",limit=width-286)
@@ -171,6 +225,15 @@ class Installer(Surface):
                      14,DIM,anchor="nw",wrap=width-286,limit=(width-286)*1.7)
             self.button(end-195,y+height/2-21,174,"Cambia ZIP" if self.source else "Scegli ZIP",
                         self.choose_zip if idle else None,h=42)
+        elif "token" in info:
+            self.box(36,y,width,height,TILE,12,LINE)
+            self.txt(58,y+27,"File di BL2 Mod",17,TEXT,"b")
+            self.txt(58,y+54,_summary(info),15,TEXT,limit=width-232)
+            hint = ("File personalizzati da conservare. Controlla l’elenco." if info["protected"] else
+                    "Python incluso per il gioco e per l’installazione." if _NOTICES.is_file() else
+                    "Al termine puoi chiudere l’installatore.")
+            self.txt(58,y+81,hint,14,GOLD if info["protected"] else DIM,limit=width-232)
+            self.button(end-180,y+height/2-21,158,"Dettagli",self.details if idle else None,"soft",h=42)
         else:
             self.txt(36,y+25,"Installazione locale",16,TEXT,"b")
             self.txt(36,y+55,"Puoi chiudere l’installatore al termine dell’operazione.",
@@ -180,10 +243,12 @@ class Installer(Surface):
                  anchor="nw",wrap=width,limit=1.7*width)
         self.line([(36,self.h-84),(end,self.h-84)],LINE)
         y = self.h-64
-        if state in ("current","outdated"):
+        if state in ("current","outdated","cleanup"):
             remove = lambda:self.change("remove")
             self.button(36,y,145,"Rimuovi",remove if idle and _allowed(info,"remove") else None,"plain",h=44)
-        if state in _ACTIONS:
+        if _NOTICES.is_file():
+            self.button(190,y,137,"Licenze",(lambda:self.details(True)) if idle else None,"plain",h=44)
+        if state in _ACTIONS and not self.need_vc:
             install = lambda:self.change("install")
             self.button(end-180,y,180,_ACTIONS[state],install if idle and _allowed(info,"install") else None,
                         "primary","arrow",44)

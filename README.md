@@ -1,13 +1,22 @@
-# BL2 Mod 0.7.10
+# BL2 Mod 0.8.0
 
 Menu interno sperimentale per **Borderlands 2 su Steam, Windows, build 9218157**. Il desktop serve per installare, verificare, aggiornare e rimuovere i file. Durante la partita basta avviare il gioco da Steam.
 
 ## Installazione
 
-1. Chiudi BL2 e le eventuali finestre delle versioni precedenti. Estrai la cartella e apri **Avvia BL2 Mod.cmd**. L’installatore usa Python 3.12–3.14 a 64 bit con Tk. In alternativa esegui `python -I -B -X utf8 app`.
-2. Al primo avvio, se richiesto, seleziona l’archivio originale di Willow2 3.8 presente sul PC. Il programma ne verifica l’impronta ed estrae solo i componenti del runtime indicati in `loader_files.py`. L’archivio di terzi va conservato per eventuali reinstallazioni. Non è distribuito con BL2 Mod.
-3. Premi **Installa** o **Aggiorna**. Una volta verificata l’installazione chiudi l’installatore. Avvia il gioco da Steam e premi **F8** per aprire il pannello interno di BL2 Mod. Il gioco continua mentre il pannello è aperto. Fermati in un punto sicuro.
-4. Per aggiornare o rimuovere BL2 Mod, chiudi BL2 e riapri l’installatore. Il comando `"Avvia BL2 Mod.cmd" --check` esegue soltanto la verifica. In caso di conflitto il programma conserva i file non riconosciuti.
+Per passare le mod a un amico basta il file **BL2-Mod-Setup-0.8.0.exe**. È pensato per Windows 10 o 11 a 64 bit con .NET Framework 4.8. Include Python e Tk per la finestra di installazione, Python a 32 bit per BL2 e i componenti necessari del runtime Willow2 3.8. Non occorre installare Python nel sistema né cercare uno ZIP. Il pulsante **Licenze** mostra le condizioni e i collegamenti ai sorgenti.
+
+1. Chiudi Borderlands 2 e i vecchi pannelli. Apri **BL2-Mod-Setup-0.8.0.exe**. Controlla il percorso Steam e apri **Dettagli** per vedere quali file cambieranno.
+2. Se richiesto, premi **Prepara Visual C++**. Il programma cerca prima il pacchetto x86 verificato nella cartella condivisa di Steam. Se serve Internet chiede conferma prima di scaricarlo da [Microsoft](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist). La firma viene verificata prima dell’avvio. Segui le istruzioni nella finestra di Microsoft.
+3. Premi **Installa** e conferma. Al termine chiudi l’installatore, avvia BL2 da Steam e premi **F8**. Il gioco continua mentre il pannello è aperto. Fermati in un punto sicuro.
+
+### Manutenzione
+
+Riapri l’EXE a gioco chiuso. **Verifica** legge di nuovo i file locali. **Aggiorna** confronta la versione installata con quella inclusa nell’EXE. Per passare a una versione successiva apri il nuovo EXE. **Ripara** ripristina i file mancanti di un’installazione riconosciuta. **Rimuovi** disinstalla il menu e il runtime di BL2 Mod.
+
+I file riconosciuti dei vecchi pannelli 0.5.0–0.6.1 e dei vecchi pacchetti di BL2 Mod vengono elencati prima della conferma. L’installatore ne verifica una copia ZIP in `%LOCALAPPDATA%\BL2 Mod\Backup\Installazione` prima di rimuoverli. Se occorre solo la pulizia compare **Pulisci**. I file modificati e gli altri programmi vengono conservati. Un conflitto con un file necessario può bloccare l’installazione. I salvataggi non fanno parte della pulizia.
+
+Per una verifica senza modifiche usa `BL2-Mod-Setup-0.8.0.exe --check`. Il formato ZIP per lo sviluppo resta disponibile separatamente. Per quel formato servono Python 3.12–3.14 a 64 bit con Tk, **Avvia BL2 Mod.cmd** e, alla prima installazione, l’archivio originale di Willow2 3.8.
 
 Il caricatore locale, UnrealSDK e Python vengono caricati nel processo del gioco. BL2 Mod fornisce il codice di avvio e il menu. Il gestore Willow2 e le altre mod dell’archivio rimangono esclusi. L’installazione usa i percorsi `Binaries\Win32`, `Binaries\Win32\Plugins` e `sdk_mods`. L’eseguibile e i pacchetti originali di BL2 restano invariati. Durante la partita le mod attive possono cambiare dati in memoria e influire sui progressi salvati dal gioco.
 
@@ -65,5 +74,7 @@ Le tabelle condivise modificate dall’host si applicano anche se il colpo final
 Se usavi la configurazione F6 originale di BL2 Mod, l’installatore salva una copia di `WillowInput.ini` in `%LOCALAPPDATA%\BL2 Mod\Backup\Console` e aggiorna i suggerimenti della console. Le configurazioni personalizzate restano invariate. F8 funziona indipendentemente da F6. In console usa `bl2 aiuto` per l’elenco dei comandi, `bl2 raduno on` o `bl2 raduno off` per il raduno e `bl2 loot` per il rapporto sul filtro. Premi **Invio**. Evita la chat per questi comandi.
 
 ## Sviluppo
+
+Per creare l’EXE su Windows usa CPython 3.14 x64 con Tk 9, il compilatore C# di .NET Framework e l’archivio locale originale. Esegui `python -B -I -X utf8 build_setup.py percorso/willow2-sdk.zip cartella-di-uscita`. Il pacchetto include soltanto i file verificati elencati in `app/loader_files.py` per il runtime del gioco. La configurazione è ridotta alle sezioni necessarie. Le librerie esterne restano separate dal codice delle mod. Le informazioni sulle licenze e le revisioni sono in `installer/notices`.
 
 Esegui `python -B -I -X utf8 -m unittest discover -s tests` per i test e `python -B -I -X utf8 build_installer.py` per creare lo ZIP dell’installatore. I test simulano gli eventi di gioco, il cambio di ruolo e le operazioni sui file. Restano necessarie prove reali nel menu principale, in singolo e in cooperativa. I componenti dell’interfaccia desktop precedente sono conservati nei sorgenti per i test di regressione e restano fuori dal pacchetto.
