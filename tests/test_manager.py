@@ -15,7 +15,8 @@ class WindowTests(unittest.TestCase):
         with patch.object(manager,"os",SimpleNamespace(name="nt")), \
                 patch.object(manager.ctypes,"WinDLL",create=True) as dll:
             find = dll.return_value.FindWindowW
-            titles = [manager.PANEL_TITLE,"BL2 Mod 0.5.6   •   F8   •   Borderlands 2",
+            titles = [manager.PANEL_TITLE,"BL2 Mod 0.5.7   •   F8   •   Borderlands 2",
+                      "BL2 Mod 0.5.6   •   F8   •   Borderlands 2",
                       "BL2 Mod 0.5.5   •   F8   •   Borderlands 2",
                       "BL2 Mod 0.5.4   •   F8   •   Borderlands 2",
                       "BL2 Mod 0.5.3   •   F8   •   Borderlands 2",
@@ -39,6 +40,8 @@ class ManagerTests(unittest.TestCase):
         self.installer = self.enterContext(patch.object(manager,"panel_install",autospec=True))
         self.installer.location.return_value = Path("fixture","BL2 Mod")
         self.installer.inspect.return_value = "current"
+        self.console = self.enterContext(patch.object(manager,"console_config",autospec=True))
+        self.console.status.return_value = "missing"
         self.confirm = self.enterContext(patch.object(manager.messagebox,"askokcancel",return_value=False))
         self.thread = self.enterContext(patch.object(manager,"Thread"))
         self.popen = self.enterContext(patch.object(manager.subprocess,"Popen"))
@@ -70,6 +73,92 @@ class ManagerTests(unittest.TestCase):
         self.running.return_value = ""
         self.refresh()
         self.p.draw.assert_called_once()
+
+    def test_console_status_refresh_is_read_only_even_when_panel_is_running(self):
+        self.running.return_value = "current"
+        self.refresh()
+        self.p.draw.reset_mock()
+        self.console.status.return_value = "ready"
+        self.refresh()
+        self.p.draw.assert_called_once()
+        self.assertEqual(self.p.console,"ready")
+        self.console.install.assert_not_called()
+        self.console.restore.assert_not_called()
+
+    def test_console_requires_explicit_confirmation_for_each_change(self):
+        self.steam.update(pid=None,status="installed")
+        self.refresh()
+        for state,new,action in (("missing","ready",self.console.install),
+                                 ("ready","missing",self.console.restore)):
+            self.assertEqual(self.p.console,state)
+            self.confirm.return_value = False
+            self.p.update_console()
+            self.assertEqual(self.confirm.call_args.kwargs["default"],"cancel")
+            self.assertIn("WillowInput.ini",self.confirm.call_args.args[1])
+            self.assertFalse(self.p.pending)
+            self.p.after_cancel.assert_called_with(4)
+            self.p.after.assert_called_with(4000,self.p.refresh_now)
+            action.assert_not_called()
+            self.confirm.return_value = True
+            self.console.status.side_effect = [state,new]
+            action.return_value = "Operazione F6 eseguita"
+            self.p.update_console()
+            self.p.update_console()
+            self.finish()
+            action.assert_called_once_with()
+            self.assertEqual(self.p.console,new)
+            self.assertEqual(self.p.note,action.return_value)
+        self.installer.install.assert_not_called()
+        self.popen.assert_not_called()
+
+    def test_console_cannot_change_with_running_game_panel_or_unknown_config(self):
+        self.p.automatic = False
+        self.refresh()
+        self.p.update_console()
+        self.steam.update(pid=None,status="installed")
+        for window,config in (("current","ready"),("old","missing"),("","unavailable"),("","conflict")):
+            self.running.return_value = window
+            self.console.status.return_value = config
+            self.refresh()
+            self.p.update_console()
+        self.confirm.assert_not_called()
+        self.console.install.assert_not_called()
+        self.console.restore.assert_not_called()
+
+    def test_console_rechecks_game_panel_and_file_after_confirmation(self):
+        self.steam.update(pid=None,status="installed")
+        self.confirm.return_value = True
+        self.refresh()
+        self.p.update_console()
+        self.steam.update(pid=42,status="running")
+        self.finish()
+        self.assertIn("Chiudi",self.p.note)
+        self.steam.update(pid=None,status="installed")
+        self.refresh()
+        self.p.update_console()
+        self.running.return_value = "current"
+        self.finish()
+        self.assertIn("Chiudi",self.p.note)
+        self.running.return_value = ""
+        self.refresh()
+        self.p.update_console()
+        self.console.status.return_value = "ready"
+        self.finish()
+        self.assertIn("cambiata",self.p.note)
+        self.console.install.assert_not_called()
+        self.console.restore.assert_not_called()
+        self.popen.assert_not_called()
+
+    def test_console_error_does_not_disable_the_panel(self):
+        self.steam.update(pid=None,status="installed")
+        self.confirm.return_value = True
+        self.refresh()
+        self.console.install.side_effect = PatchError("Backup non verificato")
+        self.p.update_console()
+        self.finish()
+        self.assertIn("Backup",self.p.note)
+        self.p.open_panel()
+        self.popen.assert_called_once()
 
     def test_old_or_running_window_blocks_update_and_both_launch_routes(self):
         for kind in ("old","current"):

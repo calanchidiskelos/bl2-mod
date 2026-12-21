@@ -43,6 +43,15 @@ class SideQuestTests(unittest.TestCase):
         self.clock.return_value += elapsed
         self.mod.tick(self.steam)
 
+    def test_native_console_pauses_automatic_enter(self):
+        self.steam["console_f6"] = True
+        self.start()
+        with patch.object(auto.willow_console,"closed",return_value=False):
+            self.tick()
+            self.tick()
+            self.keys.assert_not_called()
+            self.assertIn("F6",self.mod.note)
+
     def test_start_requires_explicit_activation_and_one_successful_backup(self):
         self.tick()
         self.open.assert_not_called()

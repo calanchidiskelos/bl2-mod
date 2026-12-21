@@ -1,6 +1,6 @@
-# BL2 Mod 0.5.7
+# BL2 Mod 0.6.0
 
-Gestore e pannello F8 per **Borderlands 2 su Steam, Windows, build 9218157**. Richiedono Python a 64 bit con Tk. Il modulo locale `bl2_sdk` usa la libreria standard. L’installazione non scarica PythonSDK, non sostituisce file del gioco e non carica codice nel processo di Borderlands 2.
+Gestore, console F6 e pannello F8 per **Borderlands 2 su Steam, Windows, build 9218157**. Richiedono Python a 64 bit con Tk. Il modulo locale `bl2_sdk` usa la libreria standard. La console usa WillowConsole, già inclusa in BL2. Il pannello esegue i comandi locali da un processo separato. Non servono PythonSDK, DLL aggiuntive o modifiche all’eseguibile.
 
 ## Avvio
 
@@ -8,6 +8,23 @@ Gestore e pannello F8 per **Borderlands 2 su Steam, Windows, build 9218157**. Ri
 2. In **Gestore** premi **Installa** per copiare il pannello in `Borderlands 2\BL2 Mod`. Per gli aggiornamenti chiudi il pannello con la X, avvia il gestore della nuova versione e premi **Aggiorna**. Usa i file locali e conserva le copie personalizzate in caso di conflitto.
 3. Avvia BL2 da Steam in finestra o senza bordi. Se lasci il gestore aperto con l’avvio automatico attivo, apre il pannello quando rileva il gioco. Puoi anche premere **Apri pannello**.
 4. Con il gioco o il pannello in primo piano, premi **F8** per mostrare o nascondere i comandi. La X chiude il pannello. In **Libreria mod** controlla i valori, premi **Applica** e conferma. Nessuna mod si attiva all’avvio.
+
+## Console di amministrazione
+
+1. A gioco e pannello chiusi, apri **Gestore → Console di gioco → Configura**. Il gestore conserva una copia di `WillowInput.ini` in `%LOCALAPPDATA%\BL2 Mod\Backup\Console`, imposta F6 e aggiunge i suggerimenti per i comandi. Se rileva una configurazione personalizzata incompatibile, conserva il file originale. **Ripristina** rimuove le voci di BL2 Mod e ripristina il tasto, conservando le altre impostazioni.
+2. Avvia il gioco in finestra o senza bordi. Tieni il pannello F8 in esecuzione, anche ridotto a icona. In BL2 premi **F6**, digita `bl2 stato` e premi **F7**. Evita **Invio**. Il gioco gestisce Invio autonomamente e potrebbe inviare il testo in chat. La risposta di BL2 Mod appare sopra la finestra e nel registro F8.
+3. Per attivare o disattivare una mod, leggi il riepilogo, rilascia F7 e premilo ancora entro sei secondi con lo stesso comando. Se cambi finestra o la sessione cambia, ripeti la richiesta. Per annullare, lascia scadere la conferma o cancella il comando. Chiudi la console prima di usare i controlli di viaggio o delle missioni.
+
+| Comando da digitare in F6 | Effetto di F7 |
+| --- | --- |
+| `bl2 stato`, `bl2 aiuto` | Stato della sessione e delle mod, oppure elenco dei comandi |
+| `bl2 loot` | Ultimo rapporto del filtro bottino |
+| `bl2 farm on`, `bl2 farm off` | Attiva Nemici e bottino con i valori del pannello o disattiva la mod |
+| `bl2 basta on`, `bl2 basta off` | Attiva o disattiva Basta Uno per il gruppo dell’host |
+| `bl2 farm`, `bl2 deathtrap` | Apre le impostazioni della mod in F8 |
+| `bl2 teleport`, `bl2 missioni`, `bl2 sblocco`, `bl2 sessione`, `bl2 registro` | Apre la pagina corrispondente in F8 |
+
+BL2 Mod legge la riga della console aperta solo su richiesta con F7, a gioco in primo piano. Accetta solo i comandi elencati e non invia il testo al gioco. Per le modifiche verifica di nuovo il processo, il giocatore, il ruolo e la mappa. Le regole di cooperativa del pannello valgono anche per la console.
 
 ## Personaggi e cooperativa
 

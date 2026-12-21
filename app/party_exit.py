@@ -11,6 +11,7 @@ import party_gate
 import solo_bl2 as live
 import teleport as tp
 import travel_stations as stations
+import willow_console
 from deathtrap import PatchError
 
 
@@ -98,6 +99,8 @@ def _travel_state(s,game):
 def _snapshot(s,steam):
     _check(steam.get("role")=="host" and steam.get("status")=="running"
            and steam.get("build")=="9218157" and s.pid==steam.get("pid"),_HOST)
+    if steam.get("console_f6"):
+        _check(willow_console.closed(s),"Chiudi la console F6 prima di cambiare mappa.")
     identity,pos = tp._world(s,shared=True)
     (_,level,_,_),pc,_,world,_ = identity
     game = tp._identity(s,s._uint(world+0x398),"WillowCoopGameInfo")

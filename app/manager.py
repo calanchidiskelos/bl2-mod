@@ -11,6 +11,7 @@ from tkinter import messagebox
 from art import TILE, TEXT, DIM, GOLD, GREEN, LINE, QUIET, icon, mark, panorama
 from controls import VERSION, PACKS
 from deathtrap import PatchError
+import console_config
 import panel_install
 import steam_bl2
 from surface import Surface
@@ -18,6 +19,7 @@ from surface import Surface
 
 PANEL_TITLE = f"BL2 Mod {VERSION}   •   F8   •   Borderlands 2"
 _OLD_TITLES = (
+    "BL2 Mod 0.5.7   •   F8   •   Borderlands 2",
     "BL2 Mod 0.5.6   •   F8   •   Borderlands 2",
     "BL2 Mod 0.5.5   •   F8   •   Borderlands 2",
     "BL2 Mod 0.5.4   •   F8   •   Borderlands 2",
@@ -33,6 +35,18 @@ _LABELS = {
     "outdated": "Aggiornamento locale disponibile",
     "conflict": "File diversi dalla versione gestita",
     "unavailable": "Percorso Steam non disponibile",
+}
+_CONSOLE_LABELS = {
+    "ready": "Configurata",
+    "missing": "Da configurare",
+    "conflict": "Impostazioni personalizzate",
+    "unavailable": "WillowInput.ini non disponibile",
+}
+_CONSOLE_HINTS = {
+    "ready": "Con il pannello in esecuzione, digita «bl2 stato» e premi F7. Evita Invio.",
+    "missing": "Abilita F6 con una copia di sicurezza di WillowInput.ini.",
+    "conflict": "Controlla il tasto F6 e le voci della console in WillowInput.ini.",
+    "unavailable": "Avvia il gioco almeno una volta e controlla i permessi del file.",
 }
 
 
@@ -77,6 +91,7 @@ class Manager(Surface):
         super().__init__(root,scale)
         root.title(f"Gestore BL2 Mod {VERSION}")
         self.steam,self.state,self.panel = {},"unavailable",""
+        self.console = "unavailable"
         self.note = "Cerco Borderlands 2 su Steam…"
         self.pending,self.timer,self.child = False,None,None
         self.responses = Queue()
@@ -104,7 +119,7 @@ class Manager(Surface):
         self.refresh_now()
         self.draw()
 
-    def refresh_now(self,install=False):
+    def refresh_now(self,install=False,console=None):
         if self.pending or self.closing:
             return
         if self.timer:
@@ -114,27 +129,43 @@ class Manager(Surface):
         if install:
             self.note = "Verifica e copia dei file di BL2 Mod in corso…"
             self.draw()
+        elif console:
+            self.note = "Aggiornamento della console F6 in corso…"
+            self.draw()
 
         def run():
             info,state,window,error = {},"unavailable","",""
+            config,result = "unavailable",""
             try:
                 info = steam_bl2.probe()
                 window = running()
                 if install:
                     prepare(info,install=True)
                 state = panel_install.inspect(info)
+                config = console_config.status()
+                if console:
+                    if info.get("pid") or window:
+                        raise PatchError("Chiudi Borderlands 2 e il pannello F8 prima di modificare la console.")
+                    if config!=console:
+                        raise PatchError("La configurazione di F6 è cambiata. Verifica lo stato e riprova.")
+                    if console=="missing":
+                        result = console_config.install()
+                    elif console=="ready":
+                        result = console_config.restore()
+                    config = console_config.status()
             except PatchError as exc:
                 error = str(exc)
             except Exception:
-                error = "Controllo non riuscito. Verifica Steam e i permessi della cartella."
-            self.responses.put((info,state,window,error))
+                error = ("Controlla i permessi di WillowInput.ini." if console else
+                         "Controllo non riuscito. Verifica Steam e i permessi della cartella.")
+            self.responses.put((info,state,window,config,result,error))
         Thread(target=run,daemon=False).start()
         self.after(80,self.receive)
 
     def receive(self):
-        previous = (self.steam.get("pid"),self.state,self.panel,self.note)
+        previous = (self.steam.get("pid"),self.state,self.panel,self.console,self.note)
         try:
-            self.steam,self.state,self.panel,error = self.responses.get_nowait()
+            self.steam,self.state,self.panel,self.console,result,error = self.responses.get_nowait()
         except Empty:
             self.after(80,self.receive)
             return
@@ -154,8 +185,8 @@ class Manager(Surface):
         pid = self.steam.get("pid")
         if not pid and not error:
             self.attempted = None
-        if error:
-            self.note = error
+        if error or result:
+            self.note = error or result
         elif self.panel == "old":
             self.note = "Chiudi il vecchio pannello BL2 Mod. Puoi lasciare il gioco aperto."
         elif self.panel:
@@ -165,7 +196,7 @@ class Manager(Surface):
         elif self.manual or (self.automatic and pid and self.attempted != pid and self.state=="current"):
             self.open_panel()
         self.manual = False
-        if previous != (pid,self.state,self.panel,self.note):
+        if previous != (pid,self.state,self.panel,self.console,self.note):
             self.draw()
         self.timer = self.after(4000,self.refresh_now)
 
@@ -180,7 +211,7 @@ class Manager(Surface):
             self.refresh_now(install=True)
 
     def open_panel(self):
-        if self.state!="current" or self.panel:
+        if self.pending or self.state!="current" or self.panel:
             return
         self.attempted = self.steam.get("pid")
         try:
@@ -190,6 +221,27 @@ class Manager(Surface):
         except (PatchError,OSError) as exc:
             self.note = str(exc) if isinstance(exc,PatchError) else "Avvio non riuscito. Controlla Python e Tk."
         self.draw()
+
+    def update_console(self):
+        config = self.console
+        if self.pending or self.panel or self.steam.get("pid") or config not in ("missing","ready"):
+            return
+        question = ("Configurare F6 per la console di Borderlands 2?\n\n"
+                    "BL2 Mod crea una copia di sicurezza di WillowInput.ini e aggiunge i suggerimenti "
+                    "per i comandi locali. Per eseguirli usa F7 con il pannello F8 avviato."
+                    if config=="missing" else
+                    "Disattivare la console F6?\n\n"
+                    "BL2 Mod ripristina il tasto originale in WillowInput.ini e rimuove i propri "
+                    "suggerimenti. Le altre impostazioni e il pannello F8 rimangono invariati.")
+        # Tk processes scheduled refreshes even while the dialog is modal.
+        # Keep a background poll from swallowing the confirmed action.
+        if self.timer:
+            self.after_cancel(self.timer)
+            self.timer = None
+        if messagebox.askokcancel("BL2 Mod · Console F6",question,parent=self.root,default="cancel"):
+            self.refresh_now(console=config)
+        else:
+            self.timer = self.after(4000,self.refresh_now)
 
     def draw(self):
         if self.w < 800 or self.h < 500:
@@ -208,26 +260,46 @@ class Manager(Surface):
         self.tag(end,y,"Gioco avviato" if self.steam.get("pid") else "Gioco non avviato",
                  "green" if self.steam.get("pid") else "grey",end=True)
         self.txt(36,y+29,self.note,14,DIM,limit=width)
-        y += 56
-        self.box(36,y,width,114,TILE,12,LINE)
-        self.box(54,y+21,66,66,"#393022",10)
-        self.txt(87,y+54,"F8",27,GOLD,"h","center")
-        self.txt(139,y+28,"Pannello di gioco",18,TEXT,"b")
-        self.txt(139,y+53,_LABELS[self.state],14,GREEN if self.state=="current" else GOLD,"b")
-        self.txt(139,y+81,"In finestra o senza bordi. Avvia BL2 da Steam.",14,DIM,limit=width-345)
+        y += 49
+        extra = min(30,max(0,(self.h-650)//4))
+        height,gap = 82+extra,8+extra//5
+
+        def card(key,title,status,ready,hint):
+            mid = y+height/2
+            spacing = 21+extra//6
+            self.box(36,y,width,height,TILE,12,LINE)
+            self.box(54,mid-30,66,60,"#393022",10)
+            self.txt(87,mid,key,27,GOLD,"h","center")
+            self.txt(139,mid-spacing,title,18,TEXT,"b")
+            self.txt(139,mid,status,14,GREEN if ready else GOLD,"b",limit=width-325)
+            self.txt(139,mid+spacing,hint,14,DIM,limit=width-325)
+
+        card("F8","Pannello di gioco",_LABELS[self.state],self.state=="current",
+             "In finestra o senza bordi. Avvia BL2 da Steam.")
         if self.state in ("missing","outdated"):
             text,cmd = ("Installa" if self.state=="missing" else "Aggiorna"),self.update_panel
         else:
             text,cmd = ("Pannello aperto" if self.panel=="current" else "Apri pannello"),self.open_panel
         if self.panel or self.state in ("unavailable","conflict"):
             cmd = None
-        self.button(end-199,y+34,180,text,cmd,"primary",None if not cmd else "arrow",h=44)
-        y += 128
-        self.box(36,y,width,75,TILE,12,LINE)
-        self.txt(54,y+23,"Apri il pannello quando rilevi il gioco",16,TEXT,"b")
-        self.txt(54,y+50,"Vale finché il gestore resta aperto. Le mod partono spente.",14,DIM,limit=width-120)
-        self.switch(end-69,y+37,self.automatic,self.toggle)
-        y += 105
+        self.button(end-199,y+height/2-22,180,text,cmd,"primary",None if not cmd else "arrow",h=44)
+        y += height+gap
+        ready = self.console=="ready"
+        editable = self.console in ("missing","ready")
+        status = _CONSOLE_LABELS[self.console]
+        if editable and (self.steam.get("pid") or self.panel):
+            status += "   ·   Per modificare chiudi il gioco e il pannello F8"
+            editable = False
+        card("F6","Console di gioco",status,ready,_CONSOLE_HINTS[self.console])
+        self.button(end-199,y+height/2-22,180,"Ripristina" if ready else "Configura",
+                    self.update_console if editable else None,h=44)
+        y += height+gap
+        height = 56+extra//2
+        self.box(36,y,width,height,TILE,12,LINE)
+        self.txt(54,y+height/2-11,"Apri il pannello quando rilevi il gioco",16,TEXT,"b")
+        self.txt(54,y+height/2+11,"Vale finché il gestore resta aperto. Le mod partono spente.",14,DIM,limit=width-120)
+        self.switch(end-69,y+height/2,self.automatic,self.toggle)
+        y += height+21+extra//4
         self.txt(36,y,"Mod incluse",17,TEXT,"b")
         self.txt(end,y,"Aggiornamenti dai file locali",13,QUIET,"","e")
         gap = 12

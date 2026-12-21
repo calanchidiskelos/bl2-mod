@@ -67,6 +67,14 @@ class ExitTests(unittest.TestCase):
         self.keys.press.assert_not_called()
         return ticket
 
+    def test_e_in_native_console_never_requests_travel(self):
+        self.steam["console_f6"] = True
+        with patch.object(ex.willow_console,"closed",return_value=False):
+            with self.assertRaisesRegex(PatchError,"F6"):
+                ex._snapshot(self.s,self.steam)
+            self.assertEqual(ex.attempt_key(self.steam,self.stop,ex.time.monotonic()),"")
+            self.keys.press.assert_not_called()
+
     def test_key_only_retries_after_release_for_an_exit_blocked_by_guest_menu(self):
         before = self.s.memory.copy()
         def held():

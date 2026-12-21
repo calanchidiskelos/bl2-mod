@@ -13,6 +13,8 @@ from tkinter import filedialog, messagebox
 import map_bl2
 import bl2_sdk
 import manager
+import console_config
+import admin_console
 import panel_install
 from overlay import Overlay
 import steam_bl2
@@ -144,6 +146,8 @@ class Dashboard(EnginePanel, TeleportPanel, MissionPanel, SessionPanel, GatePane
             report=None
             try:
                 s=steam_bl2.probe(folder)
+                if getattr(self,"console_f6",False):
+                    s["console_f6"]=True
                 s["role"],s["character"]=bl2_sdk.session_info(s)
                 report=self.engine.poll(s, observe=(kind=="farm" and page==0), travel=travel_mode,
                                         quests=page==9)
@@ -568,7 +572,7 @@ def main():
                           "python":sys.version.split()[0], "tk":tk.TkVersion,
                           "motore":"esterno indipendente", "controllo":"sola lettura",
                           "ruolo":"pannello F8" if panel_install.is_installed_copy() else "gestore",
-                          "installazione":panel_install.inspect(system),
+                          "installazione":panel_install.inspect(system), "console_f6":console_config.status(),
                           "mod":[p.key for p in PACKS], "manifest_non_validi":INVALID,
                           "steam":system["status"], "fonte_mappa":area["source"],
                           "mappa":area["map"], "deathtrap":dt.detail,
@@ -597,6 +601,10 @@ def main():
     root.title(manager.PANEL_TITLE)
     dashboard=Dashboard(root,scale)
     overlay=Overlay(root,dashboard)
+    if console_config.status()=="ready":
+        dashboard.console_f6=True
+        overlay.admin=admin_console.Admin(overlay)
+        dashboard.add("Console F6 pronta. Digita bl2 stato e premi F7. Evita Invio.")
     dashboard.return_to_game=overlay.return_to_game
     try:
         overlay.start()

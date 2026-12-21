@@ -5,6 +5,7 @@ from time import monotonic
 import bl2_sdk as sdk
 import mission_offer
 from mission_keys import MissionKeys
+import willow_console
 from deathtrap import PatchError
 import solo_bl2 as live
 
@@ -167,6 +168,10 @@ class SingleQuest:
                 identity,_ = sdk.context(s,steam)
                 if self.identity!=identity:
                     raise PatchError("Mappa o partita cambiata. Operazione interrotta.")
+                if steam.get("console_f6") and not willow_console.closed(s):
+                    self.candidate = None
+                    self.note = "Chiudi la console F6 per continuare."
+                    return
                 if token is self.token:
                     self._observe(s,token,monotonic())
         except _ERRORS as exc:

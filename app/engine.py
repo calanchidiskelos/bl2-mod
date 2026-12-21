@@ -372,9 +372,9 @@ class EnginePanel:
             return
         super().exit_app()
 
-    def _action(self, title, prompt, func, argument):
+    def _action(self, title, prompt, func, argument, *, complete=None):
         watching = (self.page == 8 and getattr(self,"travel_checking",False)) or self.page == 9
-        if self.action_pending or (self.busy and not watching) or self.escaping or self.confirming or self.closing:
+        if self.action_pending or (self.busy and not watching and complete is None) or self.escaping or self.confirming or self.closing:
             return
         self.confirming = True
         try:
@@ -386,6 +386,7 @@ class EnginePanel:
                 self.draw()
             return
         self.action_pending = True
+        self._completed_action = complete
         self._return_pid = (self.steam.get("pid") if self.page==9 and
                             func in (self.engine.choose_one,self.engine.set_missions) else None)
         self.keyboard = None
@@ -413,6 +414,7 @@ class EnginePanel:
             self.after(90, self._receive_action)
             return
         self.action_pending = False
+        complete,self._completed_action = getattr(self,"_completed_action",None),None
         pid,self._return_pid = getattr(self,"_return_pid",None),None
         self.engine_report(report)
         self.travel = report.travel
@@ -421,7 +423,9 @@ class EnginePanel:
         if self.closing:
             getattr(self,"_close_after_workers",self.root.destroy)()
             return
-        if error:
+        if complete:
+            complete(report,error)
+        elif error:
             self.add(error)
             messagebox.showwarning("BL2 Mod", error, parent=self.root)
         elif report.message.startswith("Ripristino"):

@@ -197,6 +197,142 @@ class OverlayTests(unittest.TestCase):
         self.e = 0
         self.api.GetAsyncKeyState.side_effect = lambda vk:{0x77:self.pressed,0x45:self.e}[vk]
 
+    def enable_admin(self):
+        self.focus = self.game
+        self.admin = self.overlay.admin = Mock(spec=["execute","exit_key","cancel"])
+        self.f7 = self.e = 0
+        self.api.GetAsyncKeyState.side_effect = lambda vk:{
+            0x77:self.pressed,0x76:self.f7,0x45:self.e}[vk]
+
+    def test_native_console_starts_minimized_only_with_game_focus_and_f8_still_works(self):
+        self.enable_admin()
+        self.tick()
+        self.tick()
+        self.api.ShowWindow.assert_called_once_with(self.panel,7)
+        self.api.SetForegroundWindow.assert_not_called()
+        self.tick(True)
+        self.assertNotIn(self.panel,self.minimized)
+        self.assertEqual(self.focus,self.panel)
+        self.api.GetAsyncKeyState.reset_mock()
+        self.f7 = -32768
+        self.tick()
+        self.api.GetAsyncKeyState.assert_called_once_with(0x77)
+        self.admin.execute.assert_not_called()
+
+    def test_native_console_preserves_visible_foreground_panel(self):
+        self.enable_admin()
+        self.focus = self.panel
+        self.tick()
+        self.api.ShowWindow.assert_not_called()
+        self.api.SetForegroundWindow.assert_not_called()
+        self.dashboard.tell.assert_called_once()
+
+    def test_f7_single_edge_per_release_from_game_even_at_main_menu(self):
+        self.enable_admin()
+        self.f7 = -32768
+        self.tick()
+        self.admin.execute.assert_not_called()
+        for count in (1,2):
+            self.f7 = 1
+            self.tick()
+            self.f7 = -32767
+            self.tick()
+            self.tick()
+            self.assertEqual(self.admin.execute.call_args_list,[call(12)]*count)
+        self.admin.exit_key.assert_not_called()
+        self.admin.cancel.assert_not_called()
+
+    def test_f7_disarms_on_blocked_dialogs_or_focus_changes(self):
+        self.enable_admin()
+        for condition in (patch.object(self.dashboard,"confirming",True),
+                          patch.object(self.dashboard,"escaping",True),
+                          patch.object(self.dashboard,"action_pending",True),
+                          patch.object(self.root,"grab_current",Mock(return_value=Mock())),
+                          patch.object(self,"title","Launcher"),patch.object(self,"disabled",{self.game}),
+                          patch.object(self,"minimized",{self.game}),patch.object(self,"focus",self.foreign),
+                          patch.object(self,"focus",self.panel),patch.object(self,"focus",self.modal)):
+            self.f7 = 0
+            self.tick()
+            self.api.GetAsyncKeyState.reset_mock()
+            self.f7 = -32768
+            with condition:
+                self.tick()
+                self.assertNotIn(call(0x76),self.api.GetAsyncKeyState.call_args_list)
+            self.tick()
+            self.admin.execute.assert_not_called()
+
+    def test_f7_losing_pid_or_foreground_during_sampling_cannot_execute(self):
+        self.enable_admin()
+        for change in ("before","after","pid"):
+            self.f7 = 0
+            self.tick()
+            def sample(vk):
+                if (vk == 0x77 and change == "before") or (vk == 0x76 and change == "after"):
+                    self.focus = self.foreign
+                if vk == 0x76 and change == "pid":
+                    self.dashboard.steam["pid"] = 99
+                return -32768 if vk == 0x76 else 0
+            with patch.object(self.overlay._api,"_key",sample):
+                self.tick()
+            self.focus = self.game
+            self.dashboard.steam["pid"] = 12
+            self.f7 = -32768
+            self.tick()
+            self.admin.execute.assert_not_called()
+
+    def test_f7_cancel_once_per_loss_and_disarm_until_released(self):
+        self.enable_admin()
+        for condition in (patch.object(self,"focus",self.foreign),
+                          patch.object(self.overlay._api,"panel",Mock(return_value=None)),
+                          patch.dict(self.dashboard.steam,status="installed")):
+            self.f7 = 0
+            self.tick()
+            self.f7 = -32768
+            self.tick()
+            with condition:
+                self.tick()
+                self.tick()
+            self.tick()
+            self.admin.execute.assert_called_once_with(12)
+            self.admin.cancel.assert_called_once_with()
+            self.admin.reset_mock()
+        self.f7 = 0
+        self.tick()
+        self.f7 = -32768
+        self.tick()
+        self.overlay.stop()
+        self.overlay.stop()
+        self.admin.cancel.assert_called_once_with()
+
+    def test_f8_precedes_f7_then_e_uses_console_guard_only_for_host(self):
+        self.enable_exit()
+        self.enable_admin()
+        self.tick()
+        self.e = self.f7 = -32768
+        self.tick()
+        self.admin.execute.assert_called_once_with(12)
+        self.f7 = 0
+        self.tick()
+        self.admin.exit_key.assert_not_called()
+        self.e = 0
+        self.tick()
+        self.e = -32768
+        self.tick()
+        self.tick()
+        self.admin.exit_key.assert_called_once_with(12)
+        self.dashboard.steam["role"] = "guest"
+        self.e = 0
+        self.tick()
+        self.e = -32768
+        self.tick()
+        self.admin.exit_key.assert_called_once_with(12)
+        self.dashboard.request_exit_key.assert_not_called()
+        self.f7 = -32768
+        self.tick(True)
+        self.admin.cancel.assert_called_once_with()
+        self.admin.execute.assert_called_once_with(12)
+        self.assertEqual(self.focus,self.panel)
+
     def test_exit_key_needs_release_then_one_press_and_ignores_low_bit(self):
         self.enable_exit()
         self.e = -32768

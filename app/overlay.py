@@ -1,10 +1,11 @@
-"""F8 for the Tk panel and optional host exit requests from the BL2 window."""
+"""F8 for the panel, F7 for native commands and optional host exits in BL2."""
 import ctypes as ct
 from ctypes import wintypes as w
 import os
 import tkinter as tk
 
 
+_F7 = 0x76
 _F8 = 0x77
 _E = 0x45
 _TIP = "F8 · Mostra o nascondi il pannello in Borderlands 2."
@@ -130,6 +131,8 @@ class Overlay:
         self._pid = self._game = self._home = None
         self._armed = self._hidden = self._pinned = self._initial = False
         self._exit_armed = False
+        self.admin = self._active_admin = None
+        self._admin_armed = False
 
     def start(self):
         if self._api is not None or os.name != "nt":
@@ -149,6 +152,7 @@ class Overlay:
                 pass
             self._job = None
         try:
+            self._cancel_admin()
             if self._api and self._api.owned(self._panel,os.getpid()):
                 self._restore()
         except (OSError,tk.TclError):
@@ -173,6 +177,7 @@ class Overlay:
         self._api.place(self._panel,x,y,width,height)
 
     def _restore(self):
+        self._cancel_admin()
         self._pin(False)
         if self._hidden:
             self._api.show(self._panel,4)  # SW_SHOWNOACTIVATE
@@ -251,6 +256,45 @@ class Overlay:
                 and d.steam.get("status") == "running" and d.steam.get("pid") == pid
                 and not d.engine.missions_active)
 
+    def _cancel_admin(self):
+        self._admin_armed = False
+        active, self._active_admin = self._active_admin, None
+        if active is not None:
+            active.cancel()
+
+    def _game_keys(self, pid, exit_armed):
+        api, admin = self._api, self.admin
+        if admin is not None:
+            pressed = api.down(_F7)
+            steam = self.dashboard.steam
+            if (api.foreground() != self._game or steam.get("status") != "running"
+                    or steam.get("pid") != pid):
+                self._cancel_admin()
+                return 80
+            armed, self._admin_armed = self._admin_armed, not pressed
+            if pressed:
+                # F7 consumes this poll. Holding either key cannot trigger E later.
+                if armed and not self._blocked() and self._ready(self._game):
+                    self._active_admin = admin
+                    admin.execute(pid)
+                return 15
+        if self._exit_enabled(pid) and api.foreground() == self._game:
+            pressed = api.down(_E)
+            if api.foreground() != self._game:
+                self._cancel_admin()
+                return 80
+            self._exit_armed = not pressed
+            if (pressed and exit_armed and not self._blocked()
+                    and self._exit_enabled(pid) and self._ready(self._game)):
+                if admin is None:
+                    self.dashboard.request_exit_key()
+                else:
+                    # The letter E may be part of a command in the native console.
+                    self._active_admin = admin
+                    admin.exit_key(pid)
+            return 15
+        return 15 if admin is not None else 32
+
     def _poll(self):
         api, dashboard = self._api, self.dashboard
         steam = dashboard.steam
@@ -270,34 +314,40 @@ class Overlay:
             self._pid, self._initial = pid, True
         focus = api.foreground()
         blocked = self._blocked()
-        if blocked or not self._ready(focus):
-            self._armed = False
+        ready = self._ready(focus)
+        if (not ready or focus != self._game or self.admin is None
+                or (self._active_admin is not None and self._active_admin is not self.admin)):
+            self._cancel_admin()
+        if blocked or not ready:
+            self._armed = self._admin_armed = False
             if not blocked or dashboard.escaping:
                 self._pin(False)
             return 80
         if self._initial:
             self._initial = False
             if not api.iconic(self._panel):
-                self._open(focus,False)
+                if self.admin is not None and focus == self._game:
+                    self._hide(focus)
+                else:
+                    self._open(focus,False)
         minimized = api.iconic(self._panel)
         if not minimized:
             self._hidden = False
         current = api.foreground() == focus
         self._pin(bool(self._home) and not minimized and current)
-        # F8 takes precedence. Never sample E in the panel or forward it to BL2.
+        # F8 takes precedence. Never sample F7 or E in the panel.
         if not current:
             self._armed = False
+            self._cancel_admin()
         elif not api.down():
             self._armed = True
-            if focus == self._game and self._exit_enabled(pid) and api.foreground() == focus:
-                pressed = api.down(_E)
-                if api.foreground() == focus:
-                    self._exit_armed = not pressed
-                    if (pressed and exit_armed and not self._blocked()
-                            and self._exit_enabled(pid) and self._ready(focus)):
-                        dashboard.request_exit_key()
-                    return 15
-        elif self._armed:
+            if focus == self._game and api.foreground() == focus:
+                return self._game_keys(pid,exit_armed)
+            self._cancel_admin()
+        else:
+            self._cancel_admin()
+            if not self._armed:
+                return 32
             self._armed = False
             if minimized:
                 self._open(focus,True)
@@ -309,11 +359,13 @@ class Overlay:
         self._job = None
         if not self._api or self.dashboard.closing:
             self._exit_armed = False
+            self._cancel_admin()
             return
         try:
             panel = self._api.panel(self.root)
             if panel != self._panel:
                 self._exit_armed = False
+                self._cancel_admin()
             self._panel = panel
             delay = self._poll() if self._panel else 320
             self._job = self.root.after(delay,self._tick)

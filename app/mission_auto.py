@@ -4,6 +4,7 @@ from time import monotonic
 
 import mission_offer
 from mission_keys import MissionKeys
+import willow_console
 from auto_collect import _process
 from deathtrap import PatchError
 import solo_bl2 as live
@@ -195,6 +196,10 @@ class SideQuests:
                     return
                 if self._context(s,steam) != owner:
                     self.stop(_CHANGED)
+                    return
+                if steam.get("console_f6") and not willow_console.closed(s):
+                    self._candidate = None
+                    self.note = "Chiudi la console F6 per continuare."
                     return
                 if self._owner is owner:
                     self._observe(s,owner,monotonic())

@@ -45,6 +45,15 @@ class SingleQuestTests(unittest.TestCase):
     def show(self):
         self.s.put(self.s.manager+0x58,"III",self.s.stack,1,1)
 
+    def test_no_automatic_enter_in_console(self):
+        self.steam["console_f6"] = True
+        self.start()
+        with patch.object(sq.willow_console,"closed",return_value=False):
+            self.tick()
+            self.tick()
+            self.keys.assert_not_called()
+            self.assertIn("F6",self.mod.note)
+
     def test_idle_start_backup_and_exclusive_choice(self):
         self.tick()
         self.open.assert_not_called()

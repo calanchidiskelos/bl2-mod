@@ -19,12 +19,12 @@ _GAME = Path("Binaries", "Win32", "Borderlands2.exe")
 _PACKS = ("basta-uno", "deathtrap", "nemici-bottino")
 # Explicit release inventory. Never install extra Python files from the manager.
 _MODULES = frozenset("""
-    __main__ art auto_collect bl2_objects bl2_offline bl2_sdk controls deathtrap
+    __main__ admin_console art auto_collect bl2_objects bl2_offline bl2_sdk console_config controls deathtrap
     den_scale drop_chance enemy_loot engine farm_ui gate_ui gear_pools level_files loot_catalog
     loot_rules lzo1x manager map_bl2 mission_auto mission_keys mission_loot mission_map mission_offer
     mission_ui mission_unknown mission_use mob_observer mod_config overlay panel_install party_exit party_gate
     robot_ui save_backup session_ui single_quest solo_bl2 steam_bl2 steam_events
-    surface teleport teleport_ui travel_echo travel_floor travel_stations
+    surface teleport teleport_ui travel_echo travel_floor travel_stations willow_console
 """.split())
 _LOCK = RLock()
 _ERRORS = (OSError, ValueError, TypeError, RuntimeError, AttributeError)
