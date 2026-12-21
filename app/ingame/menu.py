@@ -179,8 +179,8 @@ class Menu:
             ("Raduno con un giocatore  ·  "+_flag(s.gate),partial(self._toggle,"gate",not s.gate)),
             ("Deathtrap ×100  ·  "+_flag(robot),partial(self._toggle,"robot",None if robot else _ROBOT)),
             ("Spostamenti",self._movement),("Missioni e gestione mod",self._more)],tips=(
-                s.farm_warning or "Triplica nemici comuni ed estrazioni di bottino. Ogni compagno aggiunge 1 al moltiplicatore. "
-                "Equipaggiamento dal blu in su dove possibile. Raccoglie risorse anche nei contenitori aperti vicini.",
+                s.farm_warning or "Nemici comuni ed estrazioni da ×3 a ×6. Più soldi e munizioni. "
+                "Equipaggiamento standard al 15%, dal blu in su dove possibile. Raccoglie le risorse vicine senza mirare.",
                 (s.gate_note if s.gate else "") or "Attiva prima di entrare nella zona di raduno. Basta un giocatore. Se sei già dentro, "
                 "può servire uscire e rientrare. Chi resta fuori può trovare la porta chiusa.",
                 "Moltiplica per 100 salute e danni di Deathtrap dalla prossima evocazione. Serve Gaige in squadra.",
@@ -314,7 +314,7 @@ class Menu:
              partial(self._instant,"exit_key",enable,self._session))
         ],self._movement,tips=(
             "Verifica la destinazione prima di spostare l’intera squadra.",
-            "Premi e rilascia E all’uscita. Accelera il conto alla rovescia anche con compagni nei menu. Avvisali prima."))
+            "Avvisa i compagni e premi E all’uscita. Prova a saltare i numeri intermedi anche con un compagno nei menu."))
 
     def _exit(self):
         reason = self._denied("exit",None)

@@ -567,7 +567,7 @@ class EnginePanel:
             flag = lambda x: "sì" if x else "no"
             prompt = (f"Nemici comuni ×{choice.enemies}  ·  Varianti con Badass {flag(choice.variants and choice.enemies > 1)}\n"
                       f"Equipaggiamento ×{choice.loot}  ·  Dal blu in su {flag(choice.randomize)}\n"
-                      f"Rilascio standard al 100% {flag(choice.loot > 1)}\n"
+                      f"Equipaggiamento standard al 15% {flag(choice.loot > 1)}\n"
                       f"Raccolta al contatto {flag(choice.collect)}\n\n"
                         "A ×2 e ×3 ogni compagno aggiunge 1 al valore di base, fino a ×6. "
                         "Le opzioni a ×1 restano invariate. Sono escluse le tabelle di missione riconosciute. "

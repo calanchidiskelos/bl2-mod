@@ -13,7 +13,10 @@ import steam_bl2
 _PATH = "GD_Itempools.DropWeights.DropODDS_GunsAndGear"
 _EXPECTED = unpack("<4f", pack("<4f", .085, .07, .06, .05))
 _STRIDE = 28
-_ON = "Rilascio standard al 100%"
+# A successful equipment draw already rolls 3 to 6 items. The largest
+# standard group thus averages 0.9 equipment rolls per eligible trigger.
+_GEAR_CHANCE = unpack("<f",pack("<f",.15))[0]
+_ON = "Equipaggiamento standard al 15%"
 _OFF = "Rilascio standard disattivato."
 _LAYOUT = "Probabilità di rilascio non riconosciute."
 _SESSION = "Carica una partita Steam in singolo o come host."
@@ -105,7 +108,7 @@ class _Change:
 
     @property
     def wanted(self):
-        return 1.
+        return _GEAR_CHANCE
 
     @property
     def address(self):

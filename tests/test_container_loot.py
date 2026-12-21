@@ -61,8 +61,10 @@ class ContainerLootTests(unittest.TestCase):
         inv = Actor("WillowUsableItem", WorldInfo=self.world, MissionDenyPickup=Mock(return_value=False),
                     DefinitionData=Record(ItemDefinition=definition))
         box = Actor("WillowInteractiveObject", WorldInfo=self.world, LastUsedComponent=object(),
+                    FastTrace=Mock(return_value=False),
                     bCanBeUsed=[0, 0], Location=pos(280, 100))
         pickup = Actor("WillowPickup", WorldInfo=self.world, Base=box, bIsPickupAttachedToSomething=True,
+                       bPickupAtRest=True,
                        bPickupable=True, bIsMissionItem=False, bIsMissionDirector=False, bCostsToPickUp=False,
                        Location=pos(100+distance, 100), PickedUpByActor=None, Inventory=inv,
                        Pickupable_IsEnabled=Mock(return_value=True), DenyPickupAttempt=Mock(return_value=False))
@@ -188,15 +190,52 @@ class ContainerLootTests(unittest.TestCase):
         self.step()
         self.take.assert_not_called()
 
-    def test_occluded_items_need_the_exact_current_pickup(self):
+    def test_open_lip_can_pass_its_own_trace_without_aim_but_walls_still_block(self):
         money = self.item()
         self.item(ERIDIUM)
         self.pawn.FastTrace.return_value = False
         self.step()
         self.take.assert_not_called()
-        self.pc.GetCurrentPickupable.return_value = money
+        money.Base.FastTrace.return_value = True
         self.step()
         self.take.assert_called_once_with(money, False)
+        self.pc.GetCurrentPickupable.assert_not_called()
+
+    def ground(self,name=MONEY):
+        drop = self.item(name)
+        drop.Base = None
+        drop.bIsPickupAttachedToSomething = False
+        return drop
+
+    def test_loose_resources_behind_beside_and_in_front_use_player_radius_without_aim(self):
+        self.settings.PlayerInteractionDistance = 350.
+        behind = self.ground(AMMO)
+        behind.Location = pos(-250,100)
+        side = self.ground(ERIDIUM)
+        side.Location = pos(100,300)
+        front = self.ground()
+        self.step()
+        self.assertCountEqual(self.take.call_args_list,[call(p,False) for p in (behind,side,front)])
+        self.pc.GetCurrentPickupable.assert_not_called()
+
+    def test_loose_drop_must_be_at_rest_free_reachable_and_eligible(self):
+        self.ground().bPickupAtRest = False
+        self.ground().bIsMissionItem = True
+        self.ground().bCostsToPickUp = True
+        self.ground().Location = pos(-201,100)
+        self.ground("GD_Weap_Pistol.A_Weapons.Pistol_Vladof")
+        self.ground(AMMO).DenyPickupAttempt.return_value = True
+        self.step()
+        self.take.assert_not_called()
+        self.pickups.clear()
+        drop = self.ground()
+        self.pawn.FastTrace.return_value = False
+        self.step()
+        self.take.assert_not_called()
+        self.pawn.FastTrace.side_effect = [False,True]
+        self.step()
+        self.take.assert_called_once_with(drop,False)
+        self.pc.GetCurrentPickupable.assert_not_called()
 
     def test_per_pass_cap_throttle_and_cooldown_leave_room_for_other_pickups(self):
         items = [self.item(AMMO) for _ in range(5)]

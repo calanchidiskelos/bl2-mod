@@ -1,4 +1,4 @@
-"""Game-thread pickup requests for exposed resources in opened BL2 containers."""
+"""Proximity pickup of loose resources and exposed contents of opened containers."""
 from math import isfinite
 from time import monotonic
 
@@ -12,8 +12,8 @@ _MAX_ATTEMPTS = 3
 _RADIUS = 512.
 _HEALING = frozenset(path for path in auto_collect._ALLOWED
                      if path.startswith("gd_buffdrinks."))
-_ATTEMPT = "Contenitori aperti · richiesta di raccolta inviata a BL2."
-_ERROR = "Contenitori aperti · raccolta non verificabile in questo momento."
+_ATTEMPT = "Risorse vicine · richiesta di raccolta inviata a BL2."
+_ERROR = "Risorse vicine · raccolta non verificabile in questo momento."
 
 
 def _distance2(a,b):
@@ -35,20 +35,23 @@ def _current(pc,identity):
 
 def _eligible(pc,pickup,radius):
     if (pickup is None or pickup.bDeleteMe or pickup.Class.Name!="WillowPickup"
-            or pickup.WorldInfo!=pc.WorldInfo or not pickup.bIsPickupAttachedToSomething
+            or pickup.WorldInfo!=pc.WorldInfo
             or pickup.bHidden or not pickup.bPickupable or pickup.PickedUpByActor is not None
             or pickup.bIsMissionItem or pickup.bIsMissionDirector or pickup.bCostsToPickUp):
         return False
-    # Some closed containers already contain spawned pickups. Require evidence
-    # that the interactive object has been used and the item is now exposed.
-    base = pickup.Base
-    if (base is None or base.Class.Name!="WillowInteractiveObject" or base.bDeleteMe
-            or base.WorldInfo!=pc.WorldInfo or base.LastUsedComponent is None
-            or base.bCanBeUsed[0]!=0):
-        return False
     pawn,eye,pos = pc.Pawn,pc.CalcViewActorLocation,pickup.Location
-    if not (_distance2(pawn.Location,eye)<=200**2 and _distance2(pawn.Location,pos)<=_RADIUS**2
-            and _distance2(eye,pos)<=radius**2):
+    if not (_distance2(pawn.Location,eye)<=200**2
+            and _distance2(pawn.Location,pos)<=radius**2):
+        return False
+    # A missing attachment alone does not prove that a box has been opened.
+    # Accept only free drops at rest, or the original verified open container.
+    base = pickup.Base
+    if pickup.bIsPickupAttachedToSomething:
+        if (base is None or base.Class.Name!="WillowInteractiveObject" or base.bDeleteMe
+                or base.WorldInfo!=pc.WorldInfo or base.LastUsedComponent is None
+                or not len(base.bCanBeUsed) or base.bCanBeUsed[0]!=0):
+            return False
+    elif base is not None or not pickup.bPickupAtRest:
         return False
     item = pickup.Inventory
     if (item is None or item.Class.Name!="WillowUsableItem"
@@ -60,9 +63,14 @@ def _eligible(pc,pickup,radius):
     path = definition._path_name().casefold()
     if path not in auto_collect._ALLOWED or (path in _HEALING and pawn.GetHealth()>=pawn.GetMaxHealth()):
         return False
-    # The lip of a chest can block a trace to a pickup BL2 already highlights.
-    if not pawn.FastTrace(pos,eye) and pc.GetCurrentPickupable()!=pickup:
-        return False
+    # Trace to the item in any direction. The owner of a verified open
+    # container can trace past its own lip without ignoring other obstacles.
+    if not pawn.FastTrace(pos,eye):
+        if base is None:
+            if not pawn.FastTrace(pos,pawn.Location):
+                return False
+        elif not base.FastTrace(pos,eye):
+            return False
     return (item.MissionDenyPickup() is False and pickup.Pickupable_IsEnabled() is True
             and pickup.DenyPickupAttempt(pc) is False and pc.HasRoomInInventoryFor(pickup) is True)
 

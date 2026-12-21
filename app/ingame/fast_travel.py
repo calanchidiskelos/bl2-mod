@@ -4,6 +4,7 @@ from time import monotonic
 
 FACTOR = 32.
 _NAME = "TravelCountdown"
+_BOOSTED = "Conto alla rovescia accelerato."
 
 
 def _address(obj):
@@ -31,10 +32,19 @@ def _timer(game):
     return None
 
 
-def _matches(game,ticket):
-    return (1<=game.TravelCountdownTime<=5 and not game.TravelPostCountdownTime
-            and _address(game.TravelStationDef) in ticket.station[4:6]
-            and _address(game.TravelInstigator) in (0,ticket.identity[1]))
+def _running(timer,speed):
+    return (timer is not None and not timer.bPaused and timer.TimerTimeDilation==speed
+            and 0.<timer.Rate<=1.1)
+
+
+def _route(game,ticket):
+    remaining = game.TravelCountdownTime
+    if type(remaining) is not int or not 1<=remaining<=5 or game.TravelPostCountdownTime:
+        return None
+    station = _address(game.TravelStationDef)
+    instigator = _address(game.TravelInstigator)
+    if station and station in ticket.station[4:6] and instigator in (0,ticket.identity[1]):
+        return station,instigator
 
 
 class FastTravel:
@@ -56,7 +66,7 @@ class FastTravel:
             if self._changed is not None:
                 ticket,started = self._changed
                 game = _game(get_pc(),ticket)
-                if (game is not None and request is self._changed and _matches(game,ticket)
+                if (game is not None and request is self._changed and _route(game,ticket)
                         and monotonic()-started<1.):
                     return
                 self._changed = None
@@ -70,18 +80,33 @@ class FastTravel:
             if monotonic()-started>.4:
                 return
             game = _game(get_pc(),ticket)
-            if game is None or not _matches(game,ticket):
+            route = _route(game,ticket) if game is not None else None
+            if not route:
                 return
             timer = _timer(game)
-            if (timer is None or timer.bPaused or timer.TimerTimeDilation!=1.
-                    or not 0.<timer.Rate<=1.1 or self._request is not request):
+            if not _running(timer,1.) or self._request is not request:
                 return "Timer di viaggio non riconosciuto. Durata normale."
-            # Leave all checks, timer callbacks and post-travel logic to BL2.
+            rate = timer.Rate
             self._changed = request
             game.ModifyTimerTimeDilation(_NAME,FACTOR,game)
+            # Reacquire the live host and timer after the native call. Never start a
+            # countdown, call its callback or write the post-travel countdown.
+            game = _game(get_pc(),ticket)
+            if game is None or self._request is not request:
+                return
             current = _timer(game)
-            if current is not None and current.TimerTimeDilation==FACTOR:
-                return "Conto alla rovescia accelerato."
-            return "Accelerazione del timer non confermata."
+            if not _running(current,FACTOR) or current.Rate!=rate:
+                return "Accelerazione del timer non confermata."
+            if (_route(game,ticket)!=route or game.TravelCountdownTime<=1
+                    or monotonic()-started>.4 or self._request is not request):
+                return _BOOSTED
+            try:
+                game.TravelCountdownTime = 1
+                if game.TravelCountdownTime==1:
+                    return "Conto alla rovescia ridotto a 1. Ultimo scatto gestito da BL2."
+            except Exception:
+                # Read-only SDK properties still benefit from timer dilation.
+                pass
+            return _BOOSTED
         except Exception as exc:
             return "Timer di viaggio non verificato · "+type(exc).__name__

@@ -17,7 +17,7 @@ _GUIDE = (
      "A ×3 i limiti passano a ×4 in due, ×5 in tre e ×6 in quattro. Le varianti includono anche Badass. "
      "Restano esclusi boss, unici e gruppi di missione riconosciuti."),
     ("chest", "Equipaggiamento",
-     "A ×2 e ×3 aggiungi un’estrazione per compagno e porti il rilascio standard al 100%. "
+     "A ×2 e ×3 aggiungi un’estrazione per compagno. L’equipaggiamento standard esce al 15%. "
      "A ×1 la quantità resta invariata. Le tabelle delle missioni riconosciute sono escluse."),
     ("shuffle", "Bottino casuale dal blu in su",
      "Armi 7/7 ed Extra 3/3 indicano le tabelle protette per i nuovi rilasci. "
@@ -87,8 +87,8 @@ class FarmPanel:
         text = self.farm_notes.get(key) or fallback
         if key == "loot" and self.farm_notes.get("chance"):
             chance = self.farm_notes["chance"]
-            if chance == "Rilascio standard al 100%":
-                chance = "Rilascio 100%"
+            if chance == "Equipaggiamento standard al 15%":
+                chance = "Equipaggiamento 15%"
             text = chance+"  ·  "+text
         self.txt(x, y, " ".join(text.split()), 13, DIM, limit=width)
 

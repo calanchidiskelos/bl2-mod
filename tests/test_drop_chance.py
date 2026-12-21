@@ -132,9 +132,9 @@ class DropChanceTests(unittest.TestCase):
     def test_only_bases_change_and_restore_in_reverse(self):
         expected = bytearray(self.original)
         for address in self.s.bases:
-            struct.pack_into("<f", expected, address, 1.)
+            struct.pack_into("<f", expected, address, .15)
         for action in (self.mod.start, self.mod.start, self.mod.tick):
-            self.assertEqual(action(self.steam), "Rilascio standard al 100%")
+            self.assertEqual(action(self.steam), "Equipaggiamento standard al 15%")
             self.assertTrue(self.mod.active)
             self.assertEqual(self.s.memory, expected)
         self.mod.stop()

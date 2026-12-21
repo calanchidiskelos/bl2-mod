@@ -12,6 +12,7 @@ import loot_filter
 import mission_loot
 from deathtrap import PatchError
 import solo_bl2 as live
+import standard_ammo
 import standard_money
 import steam_bl2
 
@@ -434,6 +435,8 @@ class GearPools:
         self._changed = []
         self._mix = []
         self._money = []
+        self._big_cash = []
+        self._ammo = []
         self._links = []
         self._original_pools = {}
         self._lockers = {}
@@ -444,7 +447,8 @@ class GearPools:
         amounts, filters = coverage(self._changed)
         parts = [f"×{self._quantity} · {amounts} tabelle"] if self._quantity > 1 else []
         if self._money:
-            parts.append(f"Denaro al 100% in {len(self._money)}/3 liste standard")
+            parts.append(f"Denaro 100% {len(self._money)}/3, mazzetta grande {len(self._big_cash)}/3")
+            parts.append(f"Munizioni in base alle scorte {len(self._ammo)//2}/3 liste")
         if self._blue:
             balanced = len({c.pool.index for c in self._changed if c.row in c.pool.targets})
             verified = _containers_verified(s, self._changed, self._lockers, current)
@@ -498,7 +502,15 @@ class GearPools:
                          for c in self._changed]
 
     def _verify_links(self,s):
+        cash = {link.change.table:link for link in self._big_cash}
         for change in self._money:
+            link = cash.get(change.table)
+            if link:
+                _check(link.change==change and link.allowed(self._guard))
+                link.verify(s)
+            else:
+                _check(change.allowed(self._guard) and change.current(s)==change.wanted)
+        for change in self._ammo:
             _check(change.allowed(self._guard) and change.current(s)==change.wanted)
         for link in self._links:
             _check(link.table.ref.ptr not in self._guard.blocked and link.current(s)==link.target.ptr)
@@ -507,22 +519,35 @@ class GearPools:
             if change.row==3:
                 _check(change.pool.slot(s,3)[1]==change.wanted)
 
-    def _apply_money(self,s,changes,player):
-        # Scale the existing probability on standard lists only. The quantity,
-        # shared currency attribute and mission rewards are never written.
+    def _apply_scales(self,s,changes,player,owned):
         for change in changes:
             _check(change.allowed(self._guard) and change.current(s)==change.original)
             _check(live.authority(s)==player and s._uint(player[2]+0x420)==self._guard.level)
             try:
                 s._float_change(change.address,change.original,change.wanted)
             except live._FloatUnconfirmed:
-                self._money.append(change)
+                owned.append(change)
                 raise
-            self._money.append(change)
+            owned.append(change)
+
+    def _apply_money(self,s,changes,player,*,ammo=(),big=()):
+        # Switch money only after updating the list's original probability.
+        # No shared resource pool or currency attribute is modified.
+        self._apply_scales(s,changes,player,self._money)
+        self._apply_scales(s,ammo,player,self._ammo)
+        for link in big:
+            _check(link.change in self._money and link.allowed(self._guard)
+                   and s._uint(player[2]+0x420)==self._guard.level)
+            link.switch(s,player=player,owned=self._big_cash)
 
     def _restore_money(self,s):
         status = _STOP
-        for change in reversed(self._money):
+        for link in reversed(self._big_cash):
+            try:
+                link.switch(s,undo=True)
+            except standard_money._ERRORS:
+                status = _RESTART
+        for change in reversed(self._money+self._ammo):
             try:
                 value = change.current(s)
                 if value!=change.original:
@@ -547,6 +572,8 @@ class GearPools:
                     guard = mission_loot.Guard.scan(s,player[2])
                     changes = plan(s, quantity, blue, lockers,guard)
                     money = standard_money.plan(s,guard) if quantity>1 and blue and changes else ()
+                    ammo = standard_ammo.plan(s,guard,money)
+                    big = standard_money.plan_big(s,guard,money)
                     filtered = {c.pool.ptr:c.pool for c in changes if c.row in c.pool.low}
                     links = enemy_loot.plan(s,_layout(s),guard,filtered) if blue and changes else ()
                     mix = ()
@@ -582,7 +609,7 @@ class GearPools:
                         enemy_loot._layout(s,_layout(s))
                         self._apply_links(s,links,player)
                     if money:
-                        self._apply_money(s,money,player)
+                        self._apply_money(s,money,player,ammo=ammo,big=big)
                     self._verify_links(s)
                     _check(live.authority(s) == player and live.party_size(s,player) == count)
                     return self._report(s)
