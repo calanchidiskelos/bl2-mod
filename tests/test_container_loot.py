@@ -275,6 +275,100 @@ class ContainerLootTests(unittest.TestCase):
         drop.bIsPickupAttachedToSomething = False
         return drop
 
+    def coop(self,players=2):
+        self.settings.PlayerInteractionDistance = 350.
+        self.world.GRI = Record(PRIArray=[Actor("WillowPlayerReplicationInfo") for _ in range(players)])
+        self.pc.CoopRange = 10000.
+        self.pc.ShouldUseCoopRange = Mock(return_value=True)
+
+    def test_coop_ten_open_box_packs_just_beyond_interaction_distance(self):
+        self.coop()
+        packs = [self.item(AMMO,d) for d in (357.,364.,370.,378.,383.,392.,402.,409.,417.,426.)]
+        # Replay the measured range with the normal distance first, then BL2 sharing.
+        self.pc.ShouldUseCoopRange.return_value = False
+        for pack in packs:
+            self.assertFalse(loot._eligible(self.pc,pack,350.))
+            self.assertTrue(loot._eligible(self.pc,pack,512.))
+        self.pc.ShouldUseCoopRange.reset_mock()
+        self.pc.ShouldUseCoopRange.return_value = True
+        for total in (3,6,9,10):
+            self.step()
+            self.assertEqual(self.take.call_count,total)
+        self.assertCountEqual(self.pc.ShouldUseCoopRange.call_args_list,[call(p) for p in packs])
+        self.assertCountEqual(self.take.call_args_list,[call(p,False) for p in packs])
+        self.pc.GetCurrentPickupable.assert_not_called()
+
+    def test_coop_loose_and_attached_resources_respect_both_range_limits(self):
+        for players,shared,limit in ((3,400.,400.),(4,10000.,512.)):
+            with self.subTest(players=players):
+                self.pickups.clear()
+                self.take.reset_mock()
+                self.coop(players)
+                self.pc.CoopRange = shared
+                behind = self.ground(AMMO)
+                behind.Location = pos(100.-limit,100.)
+                self.ground(MONEY).Location = pos(100.,100.,limit+1.)
+                side = self.item(ERIDIUM,limit)
+                self.item(AMMO,limit+1.)
+                self.step()
+                self.assertCountEqual(self.take.call_args_list,[call(behind,False),call(side,False)])
+
+    def test_extended_radius_requires_coop_and_a_current_roster(self):
+        self.coop()
+        self.item(AMMO,400.)
+        roster = self.world.GRI.PRIArray
+        for mode,players in ((0,roster),(2,roster[:1]),(2,[]),(2,[roster[0],None]),
+                             (2,roster*3),(3,roster)):
+            with self.subTest(mode=mode,players=len(players)):
+                self.world.NetMode = mode
+                self.world.GRI.PRIArray = players
+                self.step()
+                self.take.assert_not_called()
+        self.pc.ShouldUseCoopRange.assert_not_called()
+
+    def test_invalid_coop_range_or_unconfirmed_sharing_cannot_extend_reach(self):
+        self.coop()
+        self.item(AMMO,375.)
+        for shared in (0.,-1000.,float("nan"),float("inf"),374.):
+            with self.subTest(shared=shared),patch.object(self.pc,"CoopRange",shared):
+                self.step()
+                self.take.assert_not_called()
+        for signal in (False,None,1):
+            with self.subTest(signal=signal):
+                self.pc.ShouldUseCoopRange.return_value = signal
+                self.step()
+                self.take.assert_not_called()
+
+    def test_coop_at_normal_range_needs_no_sharing_signal(self):
+        self.coop()
+        del self.pc.ShouldUseCoopRange
+        self.item(AMMO,351.)
+        near = self.item(AMMO,350.)
+        self.step()
+        self.take.assert_called_once_with(near,False)
+
+    def test_shared_pickups_still_require_open_box_clear_path_and_available_space(self):
+        self.coop()
+        self.item(AMMO,357.).Base.bCanBeUsed[0] = 1
+        self.item(AMMO,358.).Base.LastUsedComponent = None
+        self.item(AMMO,359.).bIsMissionItem = True
+        self.item(AMMO,360.).Inventory.MissionDenyPickup.return_value = True
+        self.item(AMMO,361.).bCostsToPickUp = True
+        self.item(AMMO,362.).DenyPickupAttempt.return_value = True
+        self.item(AMMO,363.).Pickupable_IsEnabled.return_value = False
+        blocked = self.item(AMMO,364.)
+        full = self.item(AMMO,365.)
+        private = self.item(AMMO,366.)
+        ready = self.item(AMMO,367.)
+        self.pc.ShouldUseCoopRange.side_effect = lambda p: p is not private
+        self.pc.HasRoomInInventoryFor.side_effect = lambda p: p is not full
+        self.pawn.FastTrace.side_effect = lambda end,start: end is not blocked.Location
+        self.step()
+        self.take.assert_called_once_with(ready,False)
+        self.pc.HasRoomInInventoryFor.side_effect = None
+        self.step()
+        self.assertEqual(self.take.call_args_list,[call(ready,False),call(full,False)])
+
     def test_loose_resources_behind_beside_and_in_front_use_player_radius_without_aim(self):
         self.settings.PlayerInteractionDistance = 350.
         behind = self.ground(AMMO)

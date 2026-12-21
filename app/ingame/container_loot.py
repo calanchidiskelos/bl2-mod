@@ -56,6 +56,21 @@ def _reachable(pawn,pickup,base,eye):
     return hit is None or hit==pickup or (base is not None and hit==base)
 
 
+def _shared_reach(pc,pickup,distance2):
+    """Only for resources beyond normal interaction distance on the local host."""
+    if pc.WorldInfo.NetMode!=2:
+        return False
+    gri = getattr(pc.WorldInfo,"GRI",None)
+    players = getattr(gri,"PRIArray",())
+    if not 2<=len(players)<=4 or any(p is None for p in players):
+        return False
+    # CoopRange controls sharing and can span most of a map. Keep collection
+    # local to the host, even for an item BL2 distributes to distant players.
+    shared = getattr(pc,"CoopRange",0.)
+    return (isfinite(shared) and shared>0 and distance2<=min(shared,_RADIUS)**2
+            and pc.ShouldUseCoopRange(pickup) is True)
+
+
 def _eligible(pc,pickup,radius):
     if (pickup is None or pickup.bDeleteMe or pickup.Class.Name!="WillowPickup"
             or pickup.WorldInfo!=pc.WorldInfo
@@ -65,7 +80,8 @@ def _eligible(pc,pickup,radius):
     pawn,pos = pc.Pawn,pickup.Location
     # The sphere stays centred on the pawn, regardless of camera rotation.
     # CalcViewActorLocation is often at the waist, below an open chest's rim.
-    if not (_distance2(pawn.Location,pos)<=radius**2
+    distance2 = _distance2(pawn.Location,pos)
+    if not (distance2<=_RADIUS**2 and isfinite(radius) and radius>0
             and _distance2(pawn.Location,pc.CalcViewActorLocation)<=200**2):
         return False
     # A missing attachment alone does not prove that a box has been opened.
@@ -87,6 +103,8 @@ def _eligible(pc,pickup,radius):
         return False
     path = definition._path_name().casefold()
     if path not in auto_collect._ALLOWED or (path in _HEALING and pawn.GetHealth()>=pawn.GetMaxHealth()):
+        return False
+    if distance2>radius**2 and not _shared_reach(pc,pickup,distance2):
         return False
     eye = getattr(pc,"CalcViewLocation",pc.CalcViewActorLocation)
     if not _distance2(pawn.Location,eye)<=200**2:

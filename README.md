@@ -1,14 +1,14 @@
-# BL2 Mod 0.8.6
+# BL2 Mod 0.8.7
 
 Menu interno sperimentale per **Borderlands 2 su Steam, Windows, build 9218157**. Il desktop serve per installare, verificare, aggiornare e rimuovere i file. Durante la partita basta avviare il gioco da Steam.
 
 ## Installazione
 
-La 0.8.6 ricontrolla la presenza dell’host quando cambia il raduno nelle zone compatibili. Aggiunge le registrazioni ECHO Hyperion e controlla i passaggi della missione seguita prima di saltare verso un rombo.
+La 0.8.7 raccoglie automaticamente le risorse condivise fino a 512 unità dall’host, anche nelle casse aperte. Include il controllo del raduno su ON e OFF, le registrazioni ECHO Hyperion e il controllo dei passaggi di missione prima del teletrasporto.
 
-Per passare le mod a un amico basta il file **BL2-Mod-Setup-0.8.6.exe**. È pensato per Windows 10 o 11 a 64 bit con .NET Framework 4.8. Include Python e Tk per la finestra di installazione, Python a 32 bit per BL2 e i componenti necessari del runtime Willow2 3.8. Non occorre installare Python nel sistema né cercare uno ZIP. Il pulsante **Licenze** mostra le condizioni e i collegamenti ai sorgenti.
+Per passare le mod a un amico basta il file **BL2-Mod-Setup-0.8.7.exe**. È pensato per Windows 10 o 11 a 64 bit con .NET Framework 4.8. Include Python e Tk per la finestra di installazione, Python a 32 bit per BL2 e i componenti necessari del runtime Willow2 3.8. Non occorre installare Python nel sistema né cercare uno ZIP. Il pulsante **Licenze** mostra le condizioni e i collegamenti ai sorgenti.
 
-1. Chiudi Borderlands 2 e i vecchi pannelli. Apri **BL2-Mod-Setup-0.8.6.exe**. Controlla il percorso Steam e apri **Dettagli** per vedere quali file cambieranno.
+1. Chiudi Borderlands 2 e i vecchi pannelli. Apri **BL2-Mod-Setup-0.8.7.exe**. Controlla il percorso Steam e apri **Dettagli** per vedere quali file cambieranno.
 2. Se richiesto, premi **Prepara Visual C++**. Il programma cerca prima il pacchetto x86 verificato nella cartella condivisa di Steam. Se serve Internet chiede conferma prima di scaricarlo da [Microsoft](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist). La firma viene verificata prima dell’avvio. Segui le istruzioni nella finestra di Microsoft.
 3. Premi **Installa** e conferma. Al termine chiudi l’installatore, avvia BL2 da Steam e premi **F8**. Il gioco continua mentre il pannello è aperto. Fermati in un punto sicuro.
 
@@ -18,7 +18,7 @@ Riapri l’EXE a gioco chiuso. **Verifica** legge di nuovo i file locali. **Aggi
 
 I file riconosciuti dei vecchi pannelli 0.5.0–0.6.1 e dei vecchi pacchetti di BL2 Mod vengono elencati prima della conferma. L’installatore ne verifica una copia ZIP in `%LOCALAPPDATA%\BL2 Mod\Backup\Installazione` prima di rimuoverli. Se occorre solo la pulizia compare **Pulisci**. I file modificati e gli altri programmi vengono conservati. Un conflitto con un file necessario può bloccare l’installazione. I salvataggi non fanno parte della pulizia.
 
-Per una verifica senza modifiche usa `BL2-Mod-Setup-0.8.6.exe --check`. Il formato ZIP per lo sviluppo resta disponibile separatamente. Per quel formato servono Python 3.12–3.14 a 64 bit con Tk, **Avvia BL2 Mod.cmd** e, alla prima installazione, l’archivio originale di Willow2 3.8.
+Per una verifica senza modifiche usa `BL2-Mod-Setup-0.8.7.exe --check`. Il formato ZIP per lo sviluppo resta disponibile separatamente. Per quel formato servono Python 3.12–3.14 a 64 bit con Tk, **Avvia BL2 Mod.cmd** e, alla prima installazione, l’archivio originale di Willow2 3.8.
 
 Il caricatore locale, UnrealSDK e Python vengono caricati nel processo del gioco. BL2 Mod fornisce il codice di avvio e il menu. Il gestore Willow2 e le altre mod dell’archivio rimangono esclusi. L’installazione usa i percorsi `Binaries\Win32`, `Binaries\Win32\Plugins` e `sdk_mods`. L’eseguibile e i pacchetti originali di BL2 restano invariati. Durante la partita le mod attive possono cambiare dati in memoria e influire sui progressi salvati dal gioco.
 
@@ -55,7 +55,10 @@ Il controllo richiede l’evento di rilascio del gioco e una lista standard rico
 
 Il bottino casuale segue le tabelle disponibili per ciascuna fonte. Un oggetto di un DLC può comparire se il gioco lo prevede in una tabella condivisa. La mod non importa rarità assenti o ricompense esclusive da altre mappe. Due tabelle generali compatibili danno più peso alle mod di classe e alle reliquie. Per queste ultime usano il gruppo di reliquie blu già previsto dal gioco. Restano validi i requisiti di progressione. Il peso di un’estrazione non garantisce il rilascio.
 
-**Raccolta a 360°.** Con il pannello F8 chiuso, avvicinati a piedi alle risorse ferme a terra o esposte nei contenitori aperti. Non serve mirare o premere E. La distanza si misura dal personaggio in tutte le direzioni, anche alle spalle. Il raggio segue la distanza d’interazione di BL2 (350 unità nella partita verificata, massimo 512). Se il controllo rapido segnala un ostacolo, la mod verifica se il percorso è libero o incontra proprio il pacco o la sua cassa. Un muro può impedire la raccolta.
+**Raccolta a 360°.** Con il pannello F8 chiuso, avvicinati a piedi alle risorse ferme a terra o esposte nei contenitori aperti. La raccolta funziona anche di lato e alle spalle, senza mirare o premere E. Un muro può impedire la raccolta.
+
+- In singolo e per le risorse personali vale la distanza d’interazione di BL2, 350 unità nella partita verificata e al massimo 512.
+- In cooperativa da 2 a 4 giocatori il raggio arriva a **512 unità dall’host** per le risorse che BL2 identifica come condivise. L’estensione rispetta anche il limite di condivisione del gioco. Per esempio, un pacco condiviso a 425 unità in una cassa aperta può essere raccolto anche se la distanza normale è 350.
 
 BL2 verifica la capienza per munizioni, denaro, eridio e consumabili riconosciuti. Se una riserva è piena il pacco può restare sul posto. Quando ricarichi l’arma, la mod riprova sui pacchi nel raggio. Equipaggiamento, acquisti e oggetti di missione restano manuali. In cooperativa il raggio è centrato sull’host e la condivisione delle risorse segue le regole del gioco.
 
