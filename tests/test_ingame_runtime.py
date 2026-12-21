@@ -231,6 +231,15 @@ class RuntimeTest(unittest.TestCase):
         self.assertTrue(self.send("back").ok)
         self.assertEqual(self.core.changes,[("jump",point),("jump",None)])
 
+    def test_quick_travel_does_not_move_until_same_verified_point_is_requested(self):
+        point = rt.teleport.Point("k",(1,2,3),"Rombo","Area",42,True,"ok",(1,2,4))
+        self.core.travel.inspect.return_value = rt.teleport.View("Punti",(0,0,0),(point,))
+        result = self.send("quick_travel")
+        self.assertEqual(result.travel.points,(point,))
+        self.assertFalse(self.core.changes)
+        self.assertTrue(self.send("jump",result.travel.points[0]).ok)
+        self.assertEqual(self.core.changes,[("jump",point)])
+
     def test_mission_must_be_offered_and_selected_then_can_cancel(self):
         quest = rt.bl2_sdk.Quest("a","A","B",10,False,42,True)
         unavailable = replace(quest,key="b",dialog=False)

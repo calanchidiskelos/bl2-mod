@@ -21,6 +21,7 @@ import teleport
 from deathtrap import PatchError
 from .fast_travel import FastTravel
 from .container_loot import ContainerLoot
+from .enemy_drops import EnemyDrops
 from . import arena_gather
 
 
@@ -46,7 +47,7 @@ class Reply:
     farm_warning: str = ""
 
 
-_PLAIN = {"status", "travel", "quests", "back", "ghost", "narrow", "stop_escape",
+_PLAIN = {"status", "travel", "quick_travel", "quests", "back", "ghost", "narrow", "stop_escape",
           "exit", "stop"}
 _INPUTS = {"farm": (engine.FarmSettings,type(None)), "robot": (deathtrap.Tuning,type(None)),
            "gate": (bool,), "missions": (bool,), "exit_key": (bool,),
@@ -116,6 +117,8 @@ class Runtime:
         self._exit_key = False
         self._fast_travel = FastTravel()
         self._containers = ContainerLoot()
+        self._enemy_drops = EnemyDrops()
+        self._drop_rules = None
         self._entry = None
         self._collect_for = None
         self._counter = 0
@@ -134,6 +137,8 @@ class Runtime:
             return False
         with self._lock:
             if self._closing or self._stopping:
+                return False
+            if action=="quick_travel" and any(r.action==action for r in self._replies):
                 return False
             if action=="stop_escape":
                 if self._busy not in ("ghost","narrow"):
@@ -247,6 +252,15 @@ class Runtime:
         if not (self._busy or self._closing or self._stopping or self._interrupt.is_set()):
             return self._containers.update(get_pc,self._collect_for)
 
+    def prepare_drops(self,pawn,get_pc,sdk):
+        rules = self._drop_rules
+        if (rules and not self._closing and not self._stopping and not self._interrupt.is_set()
+                and self._role in ("solo","host") and self._busy!="farm"):
+            return self._enemy_drops.before(pawn,get_pc(),sdk,rules)
+
+    def finish_drops(self,pawn):
+        self._enemy_drops.after(pawn)
+
     def drain(self):
         with self._lock:
             result = tuple(self._replies)
@@ -309,6 +323,7 @@ class Runtime:
     def _emit(self,action,message,*,ok=True,report=None,travel=None,quests=None,ticket=""):
         c = self._core
         self._collect_for = c.collection_identity if self._role in ("solo","host") else None
+        self._drop_rules = getattr(c,"enemy_drop_rules",None) if self._collect_for else None
         report = report or c.report()
         m = c.mission_status
         notes = tuple(filter(None,(*report.farm.values(),report.gate,report.info,m.last,m.note)))
@@ -489,7 +504,7 @@ class Runtime:
                        ok=active==bool(value) and "Ripristino" not in report.message)
         elif action=="robot":
             self._tune(data,value)
-        elif action=="travel":
+        elif action in ("travel","quick_travel"):
             self._travel = c.travel.inspect(data)
             self._emit(action,self._travel.status,travel=self._travel)
         elif action in ("jump","back"):

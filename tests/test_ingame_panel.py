@@ -16,6 +16,7 @@ class Page:
     buttons: tuple[str, ...]
     tips: tuple[str, ...] = ()
     busy: bool = False
+    shortcuts: bool = False
 
 
 def load_panel():
@@ -225,6 +226,19 @@ class PanelTests(unittest.TestCase):
             c = Canvas(3840,2160)
             self.panel.draw(c,self.page,0,None)
             self.assertLessEqual(max(d.h for d in c.calls if d.text),33)
+
+    def test_shortcut_bar_is_separate_from_numbered_mod_rows(self):
+        for w,h in ((800,600),(1600,896),(1920,1080)):
+            c = Canvas(w,h)
+            page = replace(self.page,shortcuts=True)
+            self.panel.draw(c,page,0,None)
+            labels = {d.text:d for d in c.calls if d.text}
+            a,b = labels["Vai al rombo"],labels["Tutte le destinazioni"]
+            self.assertLess(a.x+a.w,b.x)
+            self.assertLess(labels["F7"].x+labels["F7"].w,a.x)
+            self.assertLess(b.y+b.h,labels["Nemici e bottino"].y)
+            self.assertIn("Giocatore singolo",labels)
+            self.assertNotIn("Seleziona una voce.",labels)
 
     def test_narrow_viewport_preserves_long_subpage_message_and_warning(self):
         c = Canvas(1024,600)

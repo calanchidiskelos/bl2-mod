@@ -117,6 +117,20 @@ class Engine:
         return None
 
     @property
+    def enemy_drop_rules(self):
+        """Publish only a checked host, level, multiplier and standard list names."""
+        identity = self.collection_identity
+        loot = self._mods["loot"]
+        if (identity and self._choice.randomize and loot.active
+                and loot._player==identity[:3] and loot._guard.level==identity[3] and loot._money):
+            guard = loot._guard
+            blocked = guard.blocked.union(row[0] for row in guard.sources)
+            names = frozenset(source.name for source in loot._money if source.table not in blocked)
+            if names:
+                return identity,loot._quantity,names,blocked
+        return None
+
+    @property
     def active(self):
         return self.gate_active or self.farm_active or self.missions_active
 

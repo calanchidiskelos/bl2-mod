@@ -46,7 +46,7 @@ class BridgeTests(unittest.TestCase):
         self.runtime.request.return_value = True
         self.runtime.intercept_exit.return_value = False,""
         self.runtime.drain.return_value = ()
-        self.menu = Mock(visible=False, state=None)
+        self.menu = Mock(visible=False, state=None, suspended=False)
         self.menu.refresh.return_value = None
         self.menu.close.side_effect = lambda: setattr(self.menu, "visible", False)
         self.menu.home.side_effect = self.home
@@ -124,6 +124,39 @@ class BridgeTests(unittest.TestCase):
         self.menu.select.assert_not_called()
         self.menu.back.assert_not_called()
         self.runtime.request.assert_not_called()
+
+    def test_f7_direct_once_across_input_layers_ignore_typing_and_repeats(self):
+        wait = Page("Attendi", "", ("Chiudi",), True)
+        self.menu.quick_travel.return_value = wait
+        self.pc.bIsTyping = True
+        self.press("F7")
+        self.pc.bIsTyping = False
+        self.key("LeftAlt")
+        self.press("F7")
+        self.key("LeftAlt",1)
+        self.menu.quick_travel.assert_not_called()
+        self.key("F7")
+        self.fire("SharedHandleInputKey", ukey="F7", uevent=0)
+        self.key("F7",2)
+        self.key("F7",1)
+        self.press("F7")
+        self.menu.quick_travel.assert_called_once_with()
+        self.menu.awaiting = "quick_travel"
+        self.tick(Record(action="quick_travel",message="OK"))
+        self.assertFalse(self.ui.controls.opened)
+        self.menu.home.assert_not_called()
+        self.sdk.find_object.assert_called_with("WillowGame.WillowGameEngine","Transient.WillowGameEngine_0")
+
+    def test_home_shortcuts_click_does_not_activate_numbered_row(self):
+        for x,direct in ((60,True),(630,False)):
+            self.ui._render(Record(title="BL2 Mod",buttons=("1","2"),shortcuts=True))
+            self.menu.quick_travel.return_value = Page("Attendi","",("Chiudi",),True)
+            self.ui.controls.cursor = (x,100)
+            self.press("LeftMouseButton")
+            self.menu.quick_travel.assert_called_once_with(direct=direct)
+            self.menu.quick_travel.reset_mock()
+            self.ui._dismiss()
+        self.menu.select.assert_not_called()
 
     def test_post_render_draws_every_frame_even_when_poll_is_throttled(self):
         self.draw()
@@ -637,6 +670,17 @@ class BridgeTests(unittest.TestCase):
         self.tick()
         self.menu.select.assert_not_called()
         self.runtime.request.assert_called_once_with("travel")
+
+    def test_death_only_wraps_the_outer_call_and_never_blocks_native_drop(self):
+        calls = {phase:handler for (name,phase,_,handler),_ in self.hooks.add_hook.call_args_list
+                 if name=="WillowGame.WillowPawn:DropLootOnDeath"}
+        pre,post = (calls[self.hooks.Type.PRE],calls[self.hooks.Type.POST_UNCONDITIONAL])
+        self.runtime.prepare_drops.return_value = 10
+        pawn,nested = object(),object()
+        for fn,obj in [(pre,pawn),(pre,nested),(post,nested),(post,pawn)]:
+            self.assertIsNone(fn(obj,None,None,None))
+        self.runtime.prepare_drops.assert_called_once_with(pawn,self.ui._pc,self.sdk)
+        self.runtime.finish_drops.assert_called_once_with(pawn)
 
     def test_shutdown_unregisters_its_callbacks_once_and_ignores_late_events(self):
         registered = list(self.ui.handlers)

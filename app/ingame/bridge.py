@@ -10,6 +10,7 @@ from .panel_input import PRESS, RELEASE, PanelInput
 
 
 _VIEW = "WillowGame.WillowGameViewportClient:"
+_DEATH = "WillowGame.WillowPawn:DropLootOnDeath"
 
 
 def _literal(text):
@@ -30,13 +31,18 @@ class Bridge:
         self.preferred = 0
         self.pending = self.target = self.destination = None
         self.last_key = None
+        self.last_quick = None
         self.use_press = None
         self.last_poll = 0.
         self.seq = 0
         self.errors = set()
+        self.drop_depth = 0
+        self.logged_drop = False
 
     def _bind(self,name,call,*,post=False,required=True):
         phase = self.hooks.Type.POST if post else self.hooks.Type.PRE
+        if name==_DEATH and post:
+            phase = self.hooks.Type.POST_UNCONDITIONAL
         ident = "bl2_mod."+call.__name__
         def guarded(obj,args,ret,func):
             if self.stopped:
@@ -48,7 +54,8 @@ class Bridge:
                 if name not in self.errors:
                     self.errors.add(name)
                     self.log.error(f"BL2 Mod | {name} | {type(exc).__name__} | {str(exc)[:96]}")
-                self._dismiss()
+                if name!=_DEATH:
+                    self._dismiss()
         try:
             if self.hooks.add_hook(name,phase,ident,guarded):
                 self.handlers.append((name,phase,ident))
@@ -71,6 +78,8 @@ class Bridge:
         self._bind("WillowGame.StatusMenuExGFxMovie:HandleMapInputKey",self._map_key,required=False)
         self._bind("WillowGame.FastTravelStationGFxMovie:extActivate",self._station,required=False)
         self._bind("Engine.PlayerController:PlayerTick",self._tick,post=True)
+        if self._bind(_DEATH,self._after_drop,post=True,required=False):
+            self._bind(_DEATH,self._before_drop,required=False)
         if not self.commands.has_command("bl2"):
             self.registered = self.commands.add_command("bl2",self._command)
 
@@ -86,8 +95,21 @@ class Bridge:
         self.handlers.clear()
 
     def _pc(self):
-        engine = self.sdk.find_object("WillowGameEngine","Transient.WillowGameEngine_0")
+        engine = self.sdk.find_object("WillowGame.WillowGameEngine","Transient.WillowGameEngine_0")
         return engine.GamePlayers[0].Actor
+
+    def _before_drop(self,pawn,args):
+        self.drop_depth += 1
+        if self.drop_depth==1:
+            count = self.runtime.prepare_drops(pawn,self._pc,self.sdk)
+            if count and not self.logged_drop:
+                self.logged_drop = True
+                self.log.info(f"BL2 Mod | Bottino nemici | {count} estrazioni aggiuntive")
+
+    def _after_drop(self,pawn,args):
+        self.drop_depth = max(0,self.drop_depth-1)
+        if not self.drop_depth:
+            self.runtime.finish_drops(pawn)
 
     def _dismiss(self):
         self.pending = self.target = self.destination = None
@@ -132,6 +154,7 @@ class Bridge:
             point = self.panel.point(*self.view_size,*point) if self.view_size else ()
         previous = self.controls.index
         self.controls.pointer(point,click=click)
+        self.panel.shortcut = self.controls.shortcut
         if self.keep_choice and not click:
             self.controls.index = previous
         self.keep_choice = False
@@ -167,7 +190,7 @@ class Bridge:
             hud = pc.GetHUDMovie()
             if hud is not None:
                 hud.AddTrainingText(_literal(msg[:200]),"BL2 Mod",3.5,
-                                    self.sdk.make_struct("Color"),"",False,0,
+                                    self.sdk.make_struct("Core.Object.Color"),"",False,0,
                                     pc.PlayerReplicationInfo,True,0)
         except Exception:
             pass
@@ -184,6 +207,23 @@ class Bridge:
 
     def _key(self,key,event):
         pressed = event==PRESS
+        if key=="F7":
+            # BL2 sends the same event through several input layers.
+            if pressed and (self.last_quick is None or monotonic()-self.last_quick>1.):
+                self.last_quick = monotonic()
+                if (not self.pending and not self.waiting and not self.target
+                        and not self.menu.suspended and not self.controls.alt_down
+                        and (getattr(self.page,"shortcuts",False)
+                             or not (self.controls.opened or self.menu.visible))):
+                    try:
+                        typing = self._pc().bIsTyping
+                    except (AttributeError,ValueError,RuntimeError,IndexError,TypeError):
+                        typing = True
+                    if not typing:
+                        self._render(self.menu.quick_travel())
+            elif event==RELEASE:
+                self.last_quick = None
+            return self.hooks.Block,True
         if key=="F8":
             if pressed:
                 self._toggle()
@@ -207,6 +247,8 @@ class Bridge:
             if action in ("close","back") or (self.page is self.waiting[0]
                                                and action in ("number","select")):
                 self._dismiss()
+        elif action in ("quick","list") and not self.pending and getattr(self.page,"shortcuts",False):
+            self._render(self.menu.quick_travel(direct=action=="quick"))
         elif action=="close":
             self._dismiss()
         elif action=="back":
@@ -319,7 +361,7 @@ class Bridge:
         marker = map_target.capture(movie)
         if marker is None:
             self._map_message("Evidenzia un rombo o una stazione con il riquadro del nome visibile. "
-                              "Puoi anche scegliere dall’elenco con F8, 4, 1.")
+                              "Puoi anche usare F8 e Tutte le destinazioni.")
         elif self.runtime.request("travel"):
             self.target = (self.unreal.WeakPointer(movie),marker,monotonic())
         else:
@@ -342,7 +384,7 @@ class Bridge:
         point = map_target.match(self.target[1],reply.travel)
         if point is None or not point.allowed:
             self._map_message("Nessuna corrispondenza sicura per questa icona. "
-                              "Chiudi il messaggio e usa F8, 4, 1 per vedere le destinazioni.")
+                              "Chiudi il messaggio e usa F8 e Tutte le destinazioni.")
             return
         self.destination = point
         self._render(Page("Teletrasporto",f"{point.label} · {point.distance} unità\n"
@@ -398,8 +440,13 @@ class Bridge:
             if self.target and reply.action=="travel" and self.destination is None:
                 self._map_preview(reply)
                 continue
+            quick = reply.action=="quick_travel" and self.menu.awaiting=="quick_travel"
             page = self.menu.refresh(reply)
             if page is not None:
                 self._render(page)
+            elif quick:
+                self._render(None)
+            elif reply.action=="quick_travel":
+                continue
             elif not self.menu.visible and not self.controls.opened and reply.action not in ("status","tick"):
                 self._notice(reply.message)

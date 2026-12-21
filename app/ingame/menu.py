@@ -2,6 +2,7 @@
 from collections import deque
 from dataclasses import dataclass
 from functools import partial
+from time import monotonic
 
 from deathtrap import Tuning
 from engine import FarmSettings
@@ -14,6 +15,7 @@ class Page:
     buttons: tuple[str, ...]
     tips: tuple[str, ...] = ()
     busy: bool = False
+    shortcuts: bool = False
 
 
 _ROLES = {"solo":"In singolo", "host":"Host", "guest":"Ospite"}
@@ -60,13 +62,13 @@ class Menu:
         self._return = self._resume = None
         self.page = None
 
-    def _page(self,title,text,rows,back=None,*,tips=(),busy=False):
+    def _page(self,title,text,rows,back=None,*,tips=(),busy=False,shortcuts=False):
         if not 1<=len(rows)<=5:
             raise ValueError("Numero di pulsanti non valido.")
         self.visible = True
         self._routes = tuple(fn for _,fn in rows)
         self._return = back
-        self.page = Page(title,text,tuple(name for name,_ in rows),tuple(tips),busy)
+        self.page = Page(title,text,tuple(name for name,_ in rows),tuple(tips),busy,shortcuts)
         return self.page
 
     def _notice(self,title,text,back):
@@ -170,7 +172,8 @@ class Menu:
         hint = {"guest":"Solo chi ospita la partita può attivare le mod.",
                 "host":"Le mod agiscono sulla squadra. Il teletrasporto sposta solo te.",
                 "solo":"I numeri da 1 a 3 attivano o disattivano le mod."}.get(s.role,_SOLO)
-        if s.gate_note and (s.gate or "disattivato" not in s.gate_note):
+        gate_notice = s.gate_note and (s.gate or "disattivato" not in s.gate_note)
+        if gate_notice:
             hint = s.gate_note if s.gate else "Raduno OFF. "+s.gate_note
         if s.farm_warning:
             hint = s.farm_warning
@@ -178,9 +181,9 @@ class Menu:
             ("Nemici e bottino ×3  ·  "+_farm_flag(s),partial(self._toggle,"farm",None if s.farm else _FARM)),
             ("Raduno con un giocatore  ·  "+_flag(s.gate),partial(self._toggle,"gate",not s.gate)),
             ("Deathtrap ×100  ·  "+_flag(robot),partial(self._toggle,"robot",None if robot else _ROBOT)),
-            ("Spostamenti",self._movement),("Missioni e gestione mod",self._more)],tips=(
-                s.farm_warning or "Nemici comuni ed estrazioni da ×3 a ×6. Più soldi e munizioni. "
-                "Equipaggiamento standard al 15%, dal blu in su dove possibile. Raccolta in ogni direzione, anche nelle casse aperte.",
+            ("Spostamenti",self._movement),("Missioni e gestione mod",self._more)],
+            shortcuts=s.role in ("solo","host") and not (s.farm_warning or (gate_notice and not s.gate)),tips=(
+                s.farm_warning or "Nemici comuni e risorse da ×3 a ×6. Munizioni casuali extra e bottino Blu+ dove disponibile. Raccolta a 360° anche nelle casse aperte.",
                 (s.gate_note if s.gate else "") or "Attiva prima di entrare nella zona di raduno. Basta un giocatore. Se sei già dentro, "
                 "può servire uscire e rientrare. Chi resta fuori può trovare la porta chiusa.",
                 "Moltiplica per 100 salute e danni di Deathtrap dalla prossima evocazione. Serve Gaige in squadra.",
@@ -338,14 +341,43 @@ class Menu:
         return self._page(title,f"{start//3+1}/{(len(rows)+2)//3}   ·   "+_short(message,174),
                           buttons,back)
 
-    def _travel(self):
+    def quick_travel(self,direct=True):
+        """Inspect a fresh view. A cancelled request must never move the player."""
+        if self.awaiting or self.suspended or self.state and self.state.escape:
+            return self.page
+        back = self._main if self.visible else self.close
+        return self._request("quick_travel",
+            then=partial(self._quick_result,direct,monotonic()+3.,back),back=back)
+
+    def _quick_result(self,direct,deadline,back):
+        view = self.state.travel
+        reason = self._denied("travel",None)
+        if reason or not view or self.state.escape:
+            return self._notice("Teletrasporto",reason or "Destinazioni non disponibili.",back)
+        valid = sorted((p for p in view.points if p.category=="objective" and p.allowed),
+                       key=lambda p:p.distance)
+        if direct and valid:
+            if len(valid)==1 and monotonic()<=deadline:
+                return self._instant("jump",valid[0],back,leave=True)
+            rows = []
+            for point in valid:
+                kind = "Zona" if point.radius else "Rombo"
+                label = f"{kind}  ·  {_short(point.label,38)}  ·  {point.distance}"
+                rows.append((label,partial(self._instant,"jump",point,back,True)))
+            return self._list("Teletrasporto rapido",
+                "Scegli il rombo per spostarti subito. Esc annulla.",rows,back)
+        return self._destinations(view,back)
+
+    def _travel(self,back=None):
+        back = back or self._movement
         reason = self._denied("travel",None)
         if reason:
-            return self._notice("Teletrasporto",reason,self._movement)
-        return self._request("travel",then=lambda:self._destinations(self.state.travel),back=self._movement)
+            return self._notice("Teletrasporto",reason,back)
+        return self._request("travel",then=lambda:self._destinations(self.state.travel,back),back=back)
 
-    def _destinations(self,view):
-        again = partial(self._destinations,view)
+    def _destinations(self,view,back=None):
+        back = back or self._movement
+        again = partial(self._destinations,view,back)
         # Show actual mission destinations first, even with no map screen open.
         diamonds = sorted((p for p in view.points if p.category=="objective"),
                           key=lambda p:(not p.allowed,p.distance))
@@ -364,7 +396,7 @@ class Menu:
         if view.can_return:
             rows.append(("Torna alla partenza",partial(self._confirm,"back",None,"Tornare alla partenza?",
                          "Sposta solo il tuo personaggio.",again)))
-        rows.append(("Aggiorna",self._travel))
+        rows.append(("Aggiorna",partial(self._travel,back)))
         slots = 5-len(rows)
         if len(diamonds)>slots:
             slots -= 1
@@ -379,7 +411,7 @@ class Menu:
             message = "Nessun rombo in questa zona. Segui una missione nel diario e premi Aggiorna."
         if any(not p.allowed for p in shown):
             message += "\nIl trattino indica un arrivo non verificato."
-        return self._page("Teletrasporto",message,rows,self._movement,
+        return self._page("Teletrasporto",message,rows,back,
                           tips=[p.reason for p in shown]+[
                               ", ".join(t for t,_ in groups) if label=="Altre destinazioni" else ""
                               for label,_ in rows[len(shown):]])

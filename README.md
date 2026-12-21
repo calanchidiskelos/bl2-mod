@@ -1,14 +1,14 @@
-# BL2 Mod 0.8.1
+# BL2 Mod 0.8.2
 
 Menu interno sperimentale per **Borderlands 2 su Steam, Windows, build 9218157**. Il desktop serve per installare, verificare, aggiornare e rimuovere i file. Durante la partita basta avviare il gioco da Steam.
 
 ## Installazione
 
-La versione 0.8.1 corregge un errore che impediva di aprire il menu con F8 quando BL2 Mod si avviava prima che il gioco fosse pronto.
+La 0.8.2 include la correzione di F8, aggiunge il teletrasporto con F7 e aumenta le risorse dei nemici comuni.
 
-Per passare le mod a un amico basta il file **BL2-Mod-Setup-0.8.1.exe**. È pensato per Windows 10 o 11 a 64 bit con .NET Framework 4.8. Include Python e Tk per la finestra di installazione, Python a 32 bit per BL2 e i componenti necessari del runtime Willow2 3.8. Non occorre installare Python nel sistema né cercare uno ZIP. Il pulsante **Licenze** mostra le condizioni e i collegamenti ai sorgenti.
+Per passare le mod a un amico basta il file **BL2-Mod-Setup-0.8.2.exe**. È pensato per Windows 10 o 11 a 64 bit con .NET Framework 4.8. Include Python e Tk per la finestra di installazione, Python a 32 bit per BL2 e i componenti necessari del runtime Willow2 3.8. Non occorre installare Python nel sistema né cercare uno ZIP. Il pulsante **Licenze** mostra le condizioni e i collegamenti ai sorgenti.
 
-1. Chiudi Borderlands 2 e i vecchi pannelli. Apri **BL2-Mod-Setup-0.8.1.exe**. Controlla il percorso Steam e apri **Dettagli** per vedere quali file cambieranno.
+1. Chiudi Borderlands 2 e i vecchi pannelli. Apri **BL2-Mod-Setup-0.8.2.exe**. Controlla il percorso Steam e apri **Dettagli** per vedere quali file cambieranno.
 2. Se richiesto, premi **Prepara Visual C++**. Il programma cerca prima il pacchetto x86 verificato nella cartella condivisa di Steam. Se serve Internet chiede conferma prima di scaricarlo da [Microsoft](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist). La firma viene verificata prima dell’avvio. Segui le istruzioni nella finestra di Microsoft.
 3. Premi **Installa** e conferma. Al termine chiudi l’installatore, avvia BL2 da Steam e premi **F8**. Il gioco continua mentre il pannello è aperto. Fermati in un punto sicuro.
 
@@ -18,7 +18,7 @@ Riapri l’EXE a gioco chiuso. **Verifica** legge di nuovo i file locali. **Aggi
 
 I file riconosciuti dei vecchi pannelli 0.5.0–0.6.1 e dei vecchi pacchetti di BL2 Mod vengono elencati prima della conferma. L’installatore ne verifica una copia ZIP in `%LOCALAPPDATA%\BL2 Mod\Backup\Installazione` prima di rimuoverli. Se occorre solo la pulizia compare **Pulisci**. I file modificati e gli altri programmi vengono conservati. Un conflitto con un file necessario può bloccare l’installazione. I salvataggi non fanno parte della pulizia.
 
-Per una verifica senza modifiche usa `BL2-Mod-Setup-0.8.1.exe --check`. Il formato ZIP per lo sviluppo resta disponibile separatamente. Per quel formato servono Python 3.12–3.14 a 64 bit con Tk, **Avvia BL2 Mod.cmd** e, alla prima installazione, l’archivio originale di Willow2 3.8.
+Per una verifica senza modifiche usa `BL2-Mod-Setup-0.8.2.exe --check`. Il formato ZIP per lo sviluppo resta disponibile separatamente. Per quel formato servono Python 3.12–3.14 a 64 bit con Tk, **Avvia BL2 Mod.cmd** e, alla prima installazione, l’archivio originale di Willow2 3.8.
 
 Il caricatore locale, UnrealSDK e Python vengono caricati nel processo del gioco. BL2 Mod fornisce il codice di avvio e il menu. Il gestore Willow2 e le altre mod dell’archivio rimangono esclusi. L’installazione usa i percorsi `Binaries\Win32`, `Binaries\Win32\Plugins` e `sdk_mods`. L’eseguibile e i pacchetti originali di BL2 restano invariati. Durante la partita le mod attive possono cambiare dati in memoria e influire sui progressi salvati dal gioco.
 
@@ -26,7 +26,7 @@ Il caricatore locale, UnrealSDK e Python vengono caricati nel processo del gioco
 
 Le mod partono **OFF**. Premi il numero accanto a una voce per attivarla, disattivarla o aprirla. Puoi anche usare le frecce e **Invio** oppure fare clic sulla voce. Per le azioni con conferma, il numero seleziona la risposta e **Invio** la conferma. **Esc** torna indietro e **F8** chiude il pannello. In cooperativa solo l’host può attivare le modifiche. Prima di attivarle avvisa la squadra.
 
-F8 usa la freccia di Windows quando è visibile. Quando BL2 la nasconde, muovendo il mouse compare una freccia bianca con bordo scuro nel pannello. Il menu compatto usa il carattere dei sottotitoli di BL2 quando disponibile. Le dimensioni dei sottotitoli e dell’interfaccia del gioco restano invariate.
+F8 usa la freccia di Windows quando è visibile. Quando BL2 la nasconde, muovendo il mouse compare una freccia bianca con bordo scuro nel pannello. Il pannello usa il carattere dei sottotitoli da 33 pixel ridotto alla dimensione della voce. Se manca, prova il font dell’HUD e limita l’ingrandimento dei caratteri di riserva. Le dimensioni dei sottotitoli e dell’interfaccia del gioco restano invariate.
 
 - **Nemici e bottino ×3** unisce aumento dei nemici comuni, varianti, estrazioni di equipaggiamento, filtro casuale dal blu in su e raccolta automatica delle risorse compatibili. Il profilo è fisso. Le vecchie preferenze del programma desktop vengono ignorate.
 - **Raduno con un giocatore** (prima **Basta Uno**) si attiva con **F8 → 2** prima di entrare nella zona di raduno. Basta un giocatore nei punti compatibili. Serve l’host con almeno un compagno. Durante la guida sospende la ricerca dei nuovi punti. Al cambio di mappa attende fino a un minuto e verifica di nuovo l’host e la zona. Se perde l’host o la sessione, si disattiva e indica il motivo nel pannello.
@@ -45,9 +45,11 @@ La mod applica il moltiplicatore agli incontri comuni riconosciuti, anche misti 
 
 Durante un cambio mappa, **IN ATTESA** indica che BL2 Mod aspetta la nuova zona per un massimo di un minuto. Il pannello mostra **PARZIALE** quando una funzione è inattiva e indica quale. In quel caso controlla il resoconto prima di spegnere e riaccendere la mod. Se il ripristino risulta incompleto, riavvia BL2.
 
-**Priorità alle risorse.** La probabilità di avviare l’estrazione standard di equipaggiamento passa dal 100% della versione precedente al **15%**. Quando l’estrazione riesce, il moltiplicatore continua a seguire la tabella sopra. I rilasci speciali possono usare altre regole.
+**Risorse dei nemici.** Alla morte di un nemico riconosciuto, il gioco esegue il numero di estrazioni indicato nella tabella per ciascuna risorsa standard compatibile, contando anche l’estrazione originale. In singolo, per esempio, il nemico ha tre tentativi per la salute e tre per ogni gruppo di eridio presente. BL2 verifica ancora probabilità, scorte e livello richiesto. Tre tentativi possono quindi produrre meno di tre oggetti. La mod lascia invariati i rilasci di missione riconosciuti, le personalizzazioni e i gruppi sconosciuti.
 
-Nelle tre liste standard dei nemici compatibili, la probabilità di denaro resta al **100%**. Se BL2 ha caricato la mazzetta grande originale, la mod sceglie quella al posto della quantità casuale. Le munizioni necessarie e quelle d’emergenza hanno più possibilità di uscire. BL2 sceglie i tipi in base alle scorte e al gruppo. Questi cambiamenti alle risorse valgono solo per le liste dei nemici verificate. Gli oggetti di missione riconosciuti restano esclusi.
+**Bottino extra.** Se la mappa ha caricato il gruppo di munizioni casuali, si aggiunge un’estrazione indipendente dalle scorte, anche per granate e razzi. Il denaro resta al 100% sulle tre liste compatibili. Se disponibile, viene usata la mazzetta grande. Le munizioni aggiuntive, la salute e l’eridio seguono le regole della raccolta automatica.
+
+**Equipaggiamento.** L’estrazione standard resta al 15%. Le tabelle di equipaggiamento compatibili usano già il moltiplicatore del gruppo. Per evitare un secondo ×3, la mod lascia una sola estrazione standard e aggiunge un tentativo bonus separato sulle liste che prevedono equipaggiamento. La probabilità del bonus è 15% diviso per il moltiplicatore, dal 5% in singolo al 2,5% in quattro. Il tipo e la rarità dipendono dalle tabelle caricate da BL2.
 
 Il bottino casuale segue le tabelle disponibili per ciascuna fonte. Un oggetto di un DLC può comparire se il gioco lo prevede in una tabella condivisa. La mod non importa rarità assenti o ricompense esclusive da altre mappe. Due tabelle generali compatibili danno più peso alle mod di classe e alle reliquie. Per queste ultime usano il gruppo di reliquie blu già previsto dal gioco. Restano validi i requisiti di progressione. Il peso di un’estrazione non garantisce il rilascio.
 
@@ -59,7 +61,8 @@ Le tabelle condivise modificate dall’host si applicano anche se il colpo final
 
 ## Spostamenti
 
-- **F8 → 4 → 1** apre Teletrasporto anche con la mappa chiusa. Scegli un **Rombo** o **Rombo zona** della missione seguita e conferma. Le righe con un trattino spiegano perché manca un arrivo verificato. Se cambi obiettivo usa **Aggiorna**. L’elenco include anche uscite, stazioni, Catch-A-Ride, registrazioni ECHO e ritorno alla partenza quando disponibili. In cooperativa si sposta solo l’host. Il teletrasporto può saltare eventi o portarti vicino a ostacoli.
+- **F7** funziona anche con F8 chiuso. Fermati a piedi e premi una volta. Con un solo rombo valido, anche di zona, il salto è immediato. Se ci sono più rombi validi, scegline uno con il numero o il mouse. **Esc** annulla. Se non ci sono rombi validi, si apre l’elenco completo. Una scansione che supera tre secondi richiede sempre una scelta. Attenzione, il salto può farti saltare eventi o portarti vicino a ostacoli. Come host sposti solo il tuo personaggio.
+- **F8 → Vai al rombo** equivale a F7. **F8 → Tutte le destinazioni** o **F8 → 4 → 1** apre l’elenco anche con la mappa chiusa. Scegli un **Rombo** o **Rombo zona** della missione seguita e conferma. Le righe con un trattino spiegano perché manca un arrivo verificato. Se cambi obiettivo usa **Aggiorna**. L’elenco include anche uscite, stazioni, Catch-A-Ride, registrazioni ECHO e ritorno alla partenza quando disponibili.
 - Nella mappa di BL2 evidenzia un rombo, un obiettivo di zona, una stazione, un’uscita o un Catch-A-Ride. Con il nome visibile premi **T** e conferma entro 15 secondi mantenendo la selezione. Deve esserci una sola corrispondenza con un punto di arrivo verificato.
 - **F8 → 4 → 2** offre Noclip fino alla disattivazione o al cambio di personaggio e un passaggio stretto per 8 secondi. Premi F8 su terreno libero per fermare Noclip.
 - **F8 → 4 → 3 → 2** attiva o disattiva **Viaggio con E** per l’host in cooperativa. Lo spostamento riguarda l’intera squadra e può interrompere i menu dei compagni. Avvisali e attendi la fine di scambi e salvataggi.

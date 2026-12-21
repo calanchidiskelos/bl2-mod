@@ -1,16 +1,17 @@
 """A stable 760 x 560 control panel drawn after BL2's own viewport each frame."""
 from functools import lru_cache
 from math import isfinite
+from time import monotonic
 
 from .version import VERSION
 
 _GOLD = (255,199,83)
 _TEXT = (240,245,251)
-_DIM = (181,198,217)
+_DIM = (193,208,225)
 _MINT = (96,234,186)
 _DARK = (14,21,31)
 _ROW = (25,36,50)
-_SELECTED = (44,61,79)
+_SELECTED = (41,61,82)
 _LINE = (49,65,84)
 # The UE3 console fonts lack a number of typographical characters.
 _GLYPHS = str.maketrans({"·":"/","←":"<-","→":"->","×":"x","…":"...","✓":"OK",
@@ -72,10 +73,9 @@ class _Layout:
         if length<=0:
             return
         s = self.scale
-        # Snap the target line height to pixels. Never enlarge Willow's
-        # 33 px atlas, even at the largest supported panel scale.
-        limit = 1. if self.height>=30 else 1.4
-        factor = min(max(1,round(size*s))/self.height,width*s/length,limit)
+        # Round the target height, but never magnify a bitmap font. The
+        # fallback Canvas atlas can be as small as 16 px on this build.
+        factor = min(max(1,round(size*s))/self.height,width*s/length,1.)
         shift = {"left":0,"center":.5,"right":1}[align]*(width*s-length*factor)
         self.ops.append((True,(*color,255),round(self.left+x*s+shift),
                          round(self.top+y*s-self.height*factor/2),text,factor))
@@ -109,12 +109,12 @@ class _Layout:
         for i,line in enumerate(result):
             self.text(x,center+leading*i,line,min(font_size,leading),color,width)
 
-    def compose(self,page,index):
+    def compose(self,page,index,shortcut=""):
         self.box(3,5,760,560,(0,0,0),108)
         self.box(0,0,760,560,_DARK)
-        self.box(0,0,760,2,_GOLD)
+        self.box(0,0,760,3,_GOLD)
         self.box(24,64,712,1,_LINE)
-        self.text(26,34,"BL2 MOD",24,_GOLD,112)
+        self.text(26,34,"BL2 MOD",25,_GOLD,112)
         message = page.message
         if page.title!="BL2 Mod":
             self.box(153,23,1,22,(70,90,110))
@@ -124,14 +124,26 @@ class _Layout:
             if len(page.buttons)==5 and "\n" in message:
                 context,message = message.split("\n",1)
                 self.text(300,34,context,18,_TEXT,434,"right")
-        self.paragraph(26,67,message,708,70,4,18,_DIM)
+        fast = getattr(page,"shortcuts",False)
+        if fast:
+            selected = shortcut=="quick"
+            self.box(24,78,352,50,(84,66,34) if selected else (55,46,31))
+            self.box(38,89,44,28,_GOLD)
+            self.text(38,103,"F7",18,_DARK,44,"center")
+            self.text(96,103,"Vai al rombo",22,_GOLD,255)
+            self.box(384,78,352,50,_SELECTED if shortcut=="list" else (30,46,65))
+            self.text(404,103,"Tutte le destinazioni",21,_TEXT,279)
+            self.text(699,103,">",20,_GOLD,16,"center")
+        else:
+            self.paragraph(26,67,message,708,70,4,18,_DIM)
         for i,raw in enumerate(page.buttons):
             y = 142+i*62
-            focus = i==index
+            focus = i==index and not shortcut
             self.box(24,y,712,54,_SELECTED if focus else _ROW)
             if focus:
                 self.box(24,y,3,54,_GOLD)
-            self.text(37,y+27,str(i+1),18,_GOLD if focus else _DIM,30,"center")
+            self.box(39,y+13,30,28,_GOLD if focus else (36,51,70))
+            self.text(39,y+27,str(i+1),18,_DARK if focus else _DIM,30,"center")
             name,sep,flag = raw.rpartition("  ·  ")
             toggle = sep and flag in ("ON","OFF")
             warning = sep and flag in ("PARZIALE","IN ATTESA")
@@ -142,12 +154,16 @@ class _Layout:
             elif toggle:
                 on = flag=="ON"
                 self.text(611,y+27,flag,17,_MINT if on else _DIM,52,"right")
-                self.box(678,y+24,36,6,(41,153,124) if on else (78,95,115))
-                self.box(704 if on else 678,y+19,10,16,_MINT if on else _DIM)
+                self.box(678,y+19,38,16,(33,123,101) if on else (64,81,101))
+                self.box(700 if on else 680,y+21,14,12,_MINT if on else _DIM)
             else:
                 self.text(699,y+26,">",20,_GOLD if focus else _DIM,16,"center")
         tips = getattr(page,"tips",())
         note = tips[index] if index<len(tips) else ""
+        if shortcut=="quick":
+            note = "F7 ti porta subito all’unico rombo valido. Se ce ne sono più di uno, scegli tu. Puoi saltare eventi della missione."
+        elif shortcut=="list":
+            note = "Scegli un obiettivo, un’uscita, una stazione o una registrazione ECHO. Sulla mappa puoi anche usare T."
         if note:
             self.paragraph(26,451,note,708,54,3,17,_DIM)
         self.box(24,511,712,1,_LINE)
@@ -159,9 +175,42 @@ class _Layout:
             self.text(x+w+10,536,label,16,_DIM,120)
 
 
+_FONT_ERRORS = (RuntimeError,ValueError,AttributeError,TypeError,ReferenceError)
+
+
+def _loaded_font():
+    """Only use resident fonts. Short class names fail on some BL2 launches."""
+    try:
+        import unrealsdk as sdk
+    except ImportError:
+        return None,None,"Canvas"
+    try:
+        engine = sdk.find_object("WillowGame.WillowGameEngine","Transient.WillowGameEngine_0")
+    except _FONT_ERRORS:
+        engine = None
+    # The configured 33 px subtitle atlas is sharper than the console font.
+    # Query the asset separately when the engine property isn't available.
+    for label,read in (
+        ("sottotitoli",lambda: engine.SubtitleFont),
+        ("sottotitoli",lambda: sdk.find_object("Engine.Font","UI_Fonts.Font_Willowbody_18pt")),
+        ("HUD",lambda: sdk.find_object("Engine.Font","UI_Fonts.Font_Hud_Medium")),
+        ("standard",lambda: engine.MediumFont),
+    ):
+        try:
+            font = read()
+            if font is not None:
+                return font,sdk.unreal.WeakPointer(font),label
+        except _FONT_ERRORS:
+            continue
+    return None,None,"Canvas"
+
+
 class Panel:
     def __init__(self):
         self._key = self._plan = self._font = None
+        self.shortcut = ""
+        self._font_view = None
+        self._retry_font = 0.
         self.face_name = "Canvas"
 
     @staticmethod
@@ -173,25 +222,17 @@ class Panel:
         return (u*width-left)/scale,(v*height-top)/scale
 
     def _face(self,canvas):
-        font = self._font() if self._font else None
-        if self._font and font is None:
-            self._key = self._font = None
-        if font is None:
-            try:
-                import unrealsdk
-                engine = unrealsdk.find_object("WillowGameEngine","Transient.WillowGameEngine_0")
-                # MediumFont and LargeFont both resolve to the 16 px SmallFont
-                # in the Steam build. The subtitle font is already resident.
-                font = getattr(engine,"SubtitleFont",None)
-                if font is not None:
-                    self.face_name = "sottotitoli"
-                else:
-                    font = engine.MediumFont or engine.GetMediumFont()
-                    self.face_name = "standard"
-                if font is not None:
-                    self._font = unrealsdk.unreal.WeakPointer(font)
-            except (ImportError,RuntimeError,ValueError,AttributeError,TypeError):
-                pass
+        view = canvas.SizeX,canvas.SizeY
+        now = monotonic()
+        font = self._font() if self._font is not None else None
+        if self._font is not None and font is None:
+            self._key = None
+            self._retry_font = 0.
+        if self._font_view!=view or now>=self._retry_font:
+            font,self._font,self.face_name = _loaded_font()
+            self._font_view = view
+            # A fallback can be temporary during a level transition.
+            self._retry_font = float("inf") if self.face_name=="sottotitoli" else now+2.
         return font or canvas.Font or canvas.GetDefaultCanvasFont()
 
     def draw(self,c,page,index,cursor):
@@ -199,15 +240,22 @@ class Panel:
         if w<100 or h<100:
             return
         prev = c.Font,c.bCenter,c.CurX,c.CurY,c.CurZ,c.CurYL
+        no_smooth = getattr(c,"bNoSmooth",False)
         color = c.DrawColor
         rgba = color.R,color.G,color.B,color.A
         try:
-            c.Font = self._face(c)
+            font = self._face(c)
+            c.Font = font
             c.bCenter = False
-            key = page,index,w,h
+            if no_smooth:
+                c.bNoSmooth = False
+            # SDK wrappers may change between frames for the same UFont.
+            face_id = font._get_address() if hasattr(font,"_get_address") else id(font)
+            shortcut = self.shortcut if getattr(page,"shortcuts",False) else ""
+            key = page,index,w,h,face_id,shortcut
             if key!=self._key:
                 layout = _Layout(c,w,h)
-                layout.compose(page,index)
+                layout.compose(page,index,shortcut)
                 self._plan = (layout.ops,layout.left,layout.top,layout.scale)
                 self._key = key
             ops,left,top,scale = self._plan
@@ -234,6 +282,8 @@ class Panel:
                                 y-dy-b+1 if upward else y+dy,1.)
                         rect(a,b,texture)
         finally:
+            if no_smooth:
+                c.bNoSmooth = no_smooth
             c.Font,c.bCenter = prev[:2]
             c.SetPos(*prev[2:5])
             c.CurYL = prev[5]

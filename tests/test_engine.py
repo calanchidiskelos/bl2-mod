@@ -81,6 +81,22 @@ class EngineTests(unittest.TestCase):
         self.farm(self.steam,None)
         self.assertIsNone(c.collection_identity)
 
+    def test_enemy_drop_rules_exclude_mission_tables_and_previous_map(self):
+        c = self.coordinator
+        self.assertIsNone(c.enemy_drop_rules)
+        self.farm(self.steam,self.choice)
+        loot = self.mods["loot"]
+        loot._player = self.mods["collect"]._player = (1,2,3)
+        loot._quantity = 4
+        loot._money = [SimpleNamespace(table=i,name=str(i)) for i in (10,11,12)]
+        loot._guard = SimpleNamespace(level=12,blocked=frozenset({10}),sources=((11,),))
+        self.assertEqual(c.enemy_drop_rules,((1,2,3,12),4,{"12"},{10,11}))
+        loot._guard.level = 13
+        self.assertIsNone(c.enemy_drop_rules)
+        loot._guard.level = 12
+        self.farm(self.steam,None)
+        self.assertIsNone(c.enemy_drop_rules)
+
     def test_read_and_passive_poll_never_activate_anything(self):
         self.read.return_value = self.choice
         self.assertEqual(engine.read_farm(), self.choice)

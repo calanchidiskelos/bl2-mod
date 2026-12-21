@@ -39,6 +39,21 @@ class PanelInput:
     def drawn_cursor(self):
         return self.cursor if self._native is None else None
 
+    @property
+    def alt_down(self):
+        return bool(self._alt)
+
+    @property
+    def shortcut(self):
+        if self.cursor:
+            x,y = self.cursor
+            if 78<=y<128:
+                if 24<=x<376:
+                    return "quick"
+                if 384<=x<736:
+                    return "list"
+        return ""
+
     def pointer(self, point, *, click=False):
         """None uses game axes. An empty tuple means the pointer is outside BL2."""
         if not self.opened:
@@ -113,6 +128,8 @@ class PanelInput:
                 return True, "select"
             if name == "leftmousebutton" and self._hover() == self.index:
                 return True, "select"
+            if name == "leftmousebutton":
+                return True, self.shortcut
         return True, ""
 
     def axis(self, key: str, delta: float) -> bool:
