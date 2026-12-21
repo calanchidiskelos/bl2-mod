@@ -180,7 +180,7 @@ class Menu:
             ("Deathtrap ×100  ·  "+_flag(robot),partial(self._toggle,"robot",None if robot else _ROBOT)),
             ("Spostamenti",self._movement),("Missioni e gestione mod",self._more)],tips=(
                 s.farm_warning or "Nemici comuni ed estrazioni da ×3 a ×6. Più soldi e munizioni. "
-                "Equipaggiamento standard al 15%, dal blu in su dove possibile. Raccoglie le risorse vicine senza mirare.",
+                "Equipaggiamento standard al 15%, dal blu in su dove possibile. Raccolta in ogni direzione, anche nelle casse aperte.",
                 (s.gate_note if s.gate else "") or "Attiva prima di entrare nella zona di raduno. Basta un giocatore. Se sei già dentro, "
                 "può servire uscire e rientrare. Chi resta fuori può trovare la porta chiusa.",
                 "Moltiplica per 100 salute e danni di Deathtrap dalla prossima evocazione. Serve Gaige in squadra.",

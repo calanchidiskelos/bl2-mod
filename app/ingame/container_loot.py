@@ -33,15 +33,40 @@ def _current(pc,identity):
             and not pc.IsPaused() and not pawn.InjuredState and pawn.GetHealth()>0)
 
 
+def _reachable(pawn,pickup,base,eye):
+    """Test the radial path, independently of the object under the crosshair."""
+    pos = pickup.Location
+    if pawn.FastTrace(pos,eye):
+        return True
+    if base is None:
+        if pawn.FastTrace(pos,pawn.Location):
+            return True
+    elif base.FastTrace(pos,eye):
+        return True
+    # In Sanctuary FastTrace can report a blocked path into an open box even
+    # when UE3's actor trace has no hit. Its first two args initialise the out
+    # vectors. The returned tuple starts with (actor, hit point, hit normal).
+    trace = getattr(pawn,"Trace",None)
+    if not callable(trace):
+        return False
+    result = trace(eye,eye,pos,eye,True)
+    if not isinstance(result,tuple) or len(result)<3:
+        return False
+    hit = result[0]
+    return hit is None or hit==pickup or (base is not None and hit==base)
+
+
 def _eligible(pc,pickup,radius):
     if (pickup is None or pickup.bDeleteMe or pickup.Class.Name!="WillowPickup"
             or pickup.WorldInfo!=pc.WorldInfo
             or pickup.bHidden or not pickup.bPickupable or pickup.PickedUpByActor is not None
             or pickup.bIsMissionItem or pickup.bIsMissionDirector or pickup.bCostsToPickUp):
         return False
-    pawn,eye,pos = pc.Pawn,pc.CalcViewActorLocation,pickup.Location
-    if not (_distance2(pawn.Location,eye)<=200**2
-            and _distance2(pawn.Location,pos)<=radius**2):
+    pawn,pos = pc.Pawn,pickup.Location
+    # The sphere stays centred on the pawn, regardless of camera rotation.
+    # CalcViewActorLocation is often at the waist, below an open chest's rim.
+    if not (_distance2(pawn.Location,pos)<=radius**2
+            and _distance2(pawn.Location,pc.CalcViewActorLocation)<=200**2):
         return False
     # A missing attachment alone does not prove that a box has been opened.
     # Accept only free drops at rest, or the original verified open container.
@@ -63,15 +88,11 @@ def _eligible(pc,pickup,radius):
     path = definition._path_name().casefold()
     if path not in auto_collect._ALLOWED or (path in _HEALING and pawn.GetHealth()>=pawn.GetMaxHealth()):
         return False
-    # Trace to the item in any direction. The owner of a verified open
-    # container can trace past its own lip without ignoring other obstacles.
-    if not pawn.FastTrace(pos,eye):
-        if base is None:
-            if not pawn.FastTrace(pos,pawn.Location):
-                return False
-        elif not base.FastTrace(pos,eye):
-            return False
-    return (item.MissionDenyPickup() is False and pickup.Pickupable_IsEnabled() is True
+    eye = getattr(pc,"CalcViewLocation",pc.CalcViewActorLocation)
+    if not _distance2(pawn.Location,eye)<=200**2:
+        return False
+    return (_reachable(pawn,pickup,base,eye)
+            and item.MissionDenyPickup() is False and pickup.Pickupable_IsEnabled() is True
             and pickup.DenyPickupAttempt(pc) is False and pc.HasRoomInInventoryFor(pickup) is True)
 
 
@@ -120,12 +141,21 @@ class ContainerLoot:
             batch = tuple(live[(start+i)%size] for i in range(min(size,_SCAN)))
             self._retry = {key:end for key,end in self._retry.items() if now<end}
             attempts = 0
+            unreadable = False
             for i,pickup in enumerate(batch):
                 self._offset = (start+i+1)%size
                 if pickup is None:
                     continue
-                key = pickup._get_address()
-                if key in self._retry or not _eligible(pc,pickup,min(limit,_RADIUS)):
+                try:
+                    key = pickup._get_address()
+                    if key in self._retry or not _eligible(pc,pickup,min(limit,_RADIUS)):
+                        continue
+                except Exception:
+                    # A single stale item should not starve the rest of the box.
+                    # Abort the entire batch if the world itself changed.
+                    unreadable = True
+                    if not _current(get_pc(),identity):
+                        break
                     continue
                 if not _current(get_pc(),identity):
                     break
@@ -136,6 +166,8 @@ class ContainerLoot:
                     break
             if attempts:
                 return self._once(_ATTEMPT)
+            if unreadable:
+                return self._once(_ERROR)
         except Exception:
             # A stale UObject, a map load or a rejected call must not disrupt
             # the frame, expose internal details or trigger an alternate action.

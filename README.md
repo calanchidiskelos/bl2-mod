@@ -1,4 +1,4 @@
-# BL2 Mod 0.7.9
+# BL2 Mod 0.7.10
 
 Menu interno sperimentale per **Borderlands 2 su Steam, Windows, build 9218157**. Il desktop serve per installare, verificare, aggiornare e rimuovere i file. Durante la partita basta avviare il gioco da Steam.
 
@@ -40,7 +40,9 @@ Nelle tre liste standard dei nemici compatibili, la probabilità di denaro resta
 
 Il bottino casuale segue le tabelle disponibili per ciascuna fonte. Un oggetto di un DLC può comparire se il gioco lo prevede in una tabella condivisa. La mod non importa rarità assenti o ricompense esclusive da altre mappe. Due tabelle generali compatibili danno più peso alle mod di classe e alle reliquie. Per queste ultime usano il gruppo di reliquie blu già previsto dal gioco. Restano validi i requisiti di progressione. Il peso di un’estrazione non garantisce il rilascio.
 
-**Raccolta senza mira.** In singolo o da host avvicinati alle risorse ferme a terra o esposte nei contenitori aperti. La mod le cerca in tutte le direzioni entro la distanza d’interazione di BL2, con un limite massimo di 512 unità. Gli ostacoli possono impedire la raccolta. BL2 verifica disponibilità e capienza per munizioni, denaro, eridio e consumabili riconosciuti. Equipaggiamento, acquisti e oggetti di missione restano manuali. In cooperativa la raccolta a distanza riguarda il personaggio locale dell’host.
+**Raccolta a 360°.** Con il pannello F8 chiuso, avvicinati a piedi alle risorse ferme a terra o esposte nei contenitori aperti. Non serve mirare o premere E. La distanza si misura dal personaggio in tutte le direzioni, anche alle spalle. Il raggio segue la distanza d’interazione di BL2 (350 unità nella partita verificata, massimo 512). Se il controllo rapido segnala un ostacolo, la mod verifica se il percorso è libero o incontra proprio il pacco o la sua cassa. Un muro può impedire la raccolta.
+
+BL2 verifica la capienza per munizioni, denaro, eridio e consumabili riconosciuti. Se una riserva è piena il pacco può restare sul posto. Quando ricarichi l’arma, la mod riprova sui pacchi nel raggio. Equipaggiamento, acquisti e oggetti di missione restano manuali. In cooperativa il raggio è centrato sull’host e la condivisione delle risorse segue le regole del gioco.
 
 Le tabelle condivise modificate dall’host si applicano anche se il colpo finale è di un compagno. Il filtro copre i nuovi rilasci dalle tabelle riconosciute di nemici, casse, armadietti, cassonetti e mucchi di rifiuti. Protegge ricompense e rilasci di missione individuati. Gli oggetti lasciati dai giocatori, le armi già equipaggiate dai nemici e le tabelle sconosciute possono conservare la rarità originale. Non viene eliminato l’equipaggiamento già a terra o nello zaino. Per verificare la copertura apri **Missioni e gestione mod → Stato delle mod e registro → Resoconto delle mod**.
 

@@ -20,7 +20,7 @@ Le quote dei gruppi partono sempre dai valori originali. Se un giocatore lascia 
 - **Equipaggiamento** ha una probabilità del 15% sul rilascio standard. Il moltiplicatore regola le estrazioni quando la tabella viene chiamata. Alcuni nemici, oggetti e contenitori hanno regole proprie o spazi limitati.
 - **Risorse** mantiene al 100% la probabilità di denaro nelle tre liste standard compatibili, usa la mazzetta grande quando disponibile e aumenta le estrazioni di munizioni secondo le scorte.
 - **Bottino casuale dal blu in su** azzera il peso di bianco e verde nelle tabelle riconosciute. Dove sono presenti tutte le fasce e i loro pesi sono verificabili, il programma propone 50% blu, 35% viola incluse le varianti aliene e 15% leggendari o superiori. Se manca una fascia, le altre si ripartiscono il peso. Il gioco determina il livello e le varianti disponibili. Altre fonti possono ancora rilasciare oggetti bianchi o verdi. Il programma non altera le armi impugnate dai nemici, le ricompense dedicate o gli oggetti già generati e raccolti.
-- **Raccolta automatica** cerca in tutte le direzioni le risorse vicine ferme a terra e quelle esposte nei contenitori già aperti. Avvicinati senza mirare. BL2 controlla la capienza. L’equipaggiamento resta a raccolta manuale.
+- **Raccolta automatica** cerca a 360° attorno al personaggio locale le risorse ferme a terra e quelle esposte nei contenitori aperti. Chiudi F8 e avvicinati a piedi senza mirare. Il raggio segue la distanza d’interazione del gioco, fino a 512 unità. BL2 controlla la capienza e gestisce la condivisione in cooperativa. L’equipaggiamento resta a raccolta manuale.
 
 ## Prima prova
 
@@ -36,4 +36,4 @@ Quando il pannello riconosce lo stesso giocatore alla guida, sospende gli interv
 
 Prima dell’attivazione viene verificata una copia dell’ultimo salvataggio su disco. Controlla che l’oggetto raccolto sia nello zaino. Disattiva la mod, salva ed esci normalmente dal gioco, quindi ricarica il personaggio per verificarne la presenza. Se l’oggetto manca, conserva il backup e annota tipo, nome, livello e origine.
 
-Le modifiche sono sperimentali. Tieni il pannello aperto. Ricontrolla lo stato dopo ogni caricamento. In cooperativa i nuovi incontri e il bottino generato nella partita dell’host possono cambiare per tutto il gruppo. La raccolta al contatto da parte dei compagni è da verificare. Disattiva la mod prima di entrare come ospite.
+Le modifiche sono sperimentali. Ricontrolla lo stato dopo ogni caricamento. In cooperativa i nuovi incontri e il bottino generato nella partita dell’host possono cambiare per tutto il gruppo. La raccolta al contatto da parte dei compagni è da verificare. Disattiva la mod prima di entrare come ospite.

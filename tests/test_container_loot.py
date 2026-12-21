@@ -201,6 +201,74 @@ class ContainerLootTests(unittest.TestCase):
         self.take.assert_called_once_with(money, False)
         self.pc.GetCurrentPickupable.assert_not_called()
 
+    def test_sanctuary_smg_behind_player_is_visible_only_from_eye_height(self):
+        self.settings.PlayerInteractionDistance = 350.
+        self.pc.CalcViewActorLocation = self.pawn.Location
+        self.pc.CalcViewLocation = pos(100, 100, 76)
+        smg = self.item("GD_Ammodrops.Pickups.AmmoDrop_Patrol_SMG_Clip", distance=-189.)
+        self.pawn.FastTrace.side_effect = lambda end, start: start.Z == 76
+        self.step()
+        self.take.assert_called_once_with(smg, False)
+        self.pc.GetCurrentPickupable.assert_not_called()
+
+    def test_radius_uses_pawn_not_camera_and_respects_full_then_reloaded(self):
+        self.settings.PlayerInteractionDistance = 350.
+        self.pc.CalcViewLocation = pos(100, 100, 76)
+        self.item(AMMO).Location = pos(100, 100, 351)
+        side = self.item(AMMO)
+        side.Location = pos(100, -250)
+        self.pc.HasRoomInInventoryFor.return_value = False
+        self.step()
+        self.take.assert_not_called()
+        self.pc.HasRoomInInventoryFor.return_value = True
+        self.step()
+        self.take.assert_called_once_with(side, False)
+        self.pc.GetCurrentPickupable.assert_not_called()
+
+    def test_sanctuary_open_box_at_217_units_clear_despite_both_fast_traces(self):
+        self.settings.PlayerInteractionDistance = 350.
+        self.pc.CalcViewActorLocation = self.pawn.Location
+        eye = self.pc.CalcViewLocation = pos(100, 100, 76)
+        smg = self.item("GD_Ammodrops.Pickups.AmmoDrop_Patrol_SMG_Clip", distance=-217.)
+        self.pawn.FastTrace.return_value = False
+        self.pawn.Trace = Mock(return_value=(None, pos(), pos(), None))
+        self.step()
+        self.pawn.Trace.assert_called_once_with(eye, eye, smg.Location, eye, True)
+        self.take.assert_called_once_with(smg, False)
+        self.pc.GetCurrentPickupable.assert_not_called()
+
+    def test_first_hit_can_be_the_exact_open_box_or_target_but_not_another_actor(self):
+        money = self.item()
+        eridium = self.ground(ERIDIUM)
+        self.pawn.FastTrace.return_value = False
+        self.pawn.Trace = Mock()
+        for result in ((Actor("WorldInfo"),pos(),pos()), (Actor("WillowInteractiveObject"),pos(),pos()),
+                       (None,), None, (False,pos(),pos())):
+            with self.subTest(result=result):
+                self.pawn.Trace.return_value = result
+                self.step()
+                self.take.assert_not_called()
+        self.pawn.Trace.side_effect = [(money.Base,pos(),pos()),(eridium,pos(),pos())]
+        self.step()
+        self.assertEqual(self.take.call_args_list,[call(money,False),call(eridium,False)])
+
+    def test_clear_actor_trace_cannot_override_full_reserve_or_other_exclusions(self):
+        self.pawn.FastTrace.return_value = False
+        self.pawn.Trace = Mock(return_value=(None,pos(),pos()))
+        self.item(AMMO).Base.bCanBeUsed[0] = 1
+        self.item(AMMO).bIsMissionItem = True
+        self.item(AMMO, distance=400.)
+        self.item(AMMO).DenyPickupAttempt.return_value = True
+        self.item(AMMO)
+        self.pc.HasRoomInInventoryFor.return_value = False
+        self.step()
+        self.take.assert_not_called()
+        self.assertEqual(self.pawn.Trace.call_count,2)
+        self.pc.CalcViewLocation = pos(100,100,300)
+        self.pc.HasRoomInInventoryFor.return_value = True
+        self.step()
+        self.take.assert_not_called()
+
     def ground(self,name=MONEY):
         drop = self.item(name)
         drop.Base = None
@@ -292,3 +360,21 @@ class ContainerLootTests(unittest.TestCase):
         self.assertLess(len(status), 240)
         self.assertIsNone(self.step())
         self.take.assert_called_once()
+
+    def test_unreadable_item_does_not_block_same_pass_before_or_after_travel(self):
+        for level in (self.level, Actor("Level")):
+            with self.subTest(level=level.addr):
+                self.world.CommittedPersistentLevel = level
+                self.identity = (*self.identity[:3], level.addr)
+                self.take.reset_mock()
+                self.pickups[:] = [None] * 45
+                broken = self.item(AMMO)
+                read_name = Mock(side_effect=ReferenceError("stale definition"))
+                broken.Inventory.DefinitionData.ItemDefinition._path_name = read_name
+                self.item(AMMO).bIsMissionItem = True
+                valid = self.item(AMMO, distance=244.)
+
+                self.step()
+
+                read_name.assert_called_once_with()
+                self.take.assert_called_once_with(valid, False)
