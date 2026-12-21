@@ -6,6 +6,7 @@ activation commands or manifest-supplied paths. Recheck every target on rollback
 import ctypes as ct
 from dataclasses import dataclass
 from threading import RLock
+from time import monotonic
 from types import MappingProxyType
 
 from auto_collect import _process
@@ -13,12 +14,18 @@ import bl2_objects as objects
 from deathtrap import PatchError
 import solo_bl2 as live
 import steam_bl2
+import travel_stations as stations
 
 
 _HOST = "Ospita una partita in cooperativa con almeno un altro giocatore."
 _LAYOUT = "Controllo di presenza non riconosciuto. Riprova dopo il caricamento."
 _OFF = "Raduno con un giocatore disattivato."
 _INCOMPLETE = "Ripristino di Raduno con un giocatore non confermato. Ricarica la mappa."
+_NEW_SESSION = "Partita cambiata. Riattiva Raduno con un giocatore nella nuova partita."
+_LOADING = "Raduno in attesa del caricamento della mappa."
+_DRIVING = "Raduno attivo. I nuovi punti verranno controllati quando scendi dal veicolo."
+_TIMEOUT = "Raduno sospeso per oltre un minuto. Riattivalo a caricamento concluso."
+_ARENA = "Raduno attivo. Se l’adunata non avanza, torna nel corridoio e rientra. Poi usa il pulsante dell’arena."
 _ERRORS = live._ERRORS + (LookupError, TypeError, RuntimeError)
 _ALL = "SeqAct_AllPlayersInVolume"
 _IN = "SeqAct_IsInVolume"
@@ -91,6 +98,7 @@ def _verified_gates():
 
 
 _GATES = _verified_gates()
+BANDIT_GATE = "BanditSlaughter_Combat.TheWorld:PersistentLevel.Main_Sequence.SeqAct_IsInVolume_0"
 
 
 def _check(test, reason=_LAYOUT):
@@ -109,8 +117,7 @@ def _array(s, field, low, high):
     return ptr, count
 
 
-def _host(s, *, allow_driver=False):
-    """Raduno con un giocatore requires an on-foot host. Shared observers can also identify the driver."""
+def _roster(s):
     # The local controller must own one active player on a listen server.
     local, _ = _array(s, s.engine + 0x48C, 1, 1)
     player = _obj(s, s._uint(local), "LocalPlayer")
@@ -129,6 +136,13 @@ def _host(s, *, allow_driver=False):
         # Reject spectators, bots, inactive and departing players.
         _check(s._uint(pri + 0xE0) == world and not s._uint(pri + 0xB8) & 0x10
                and not s._uint(pri + 0x1C4) & 0x346, _HOST)
+    return (world,gri,pc,host),players,start
+
+
+def _host(s, *, allow_driver=False):
+    """Only on-foot hosts authorize changes. Observers can identify a driver."""
+    (world,gri,pc,host),players,start = _roster(s)
+    count = len(players)
     controlled = s._uint(pc + 0x190)
     driving = allow_driver and s._class(controlled) != "WillowPlayerPawn"
     if driving:
@@ -156,6 +170,42 @@ def _host(s, *, allow_driver=False):
                and s._unpack(f"{count}I",start) == players, _HOST)
         return (pc,pawn,world),driving,count
     return world, gri, pc, host
+
+
+def _zone(s,world):
+    level = s._uint(world+0x420)
+    if s._uint(world+0x418) or not level:
+        return None
+    _obj(s,level,"Level")
+    path = s._path(level)
+    if path.startswith("Loader."):
+        return None
+    _check(path.endswith(".TheWorld.PersistentLevel") and not path.startswith("MenuMap."),_HOST)
+    return level,s._uint(level+0x20),path
+
+
+def _in_zone(s,obj,levels):
+    # Kismet nodes are owned by one or more sequences in a streamed level.
+    # Objects from the previous zone can survive until the next garbage collection.
+    parent = s._uint(obj+0x28)
+    for _ in range(5):
+        if not parent or s._class(parent)!="Sequence":
+            return parent in levels
+        parent = s._uint(parent+0x28)
+    return False
+
+
+def _missed_entry(s,target,host,zone):
+    """Scalar snapshot only. Ignore any previous round that already passed."""
+    if target.path!=BANDIT_GATE or zone[2]!="BanditSlaughter_P.TheWorld.PersistentLevel":
+        return None
+    pawn = s._uint(host[2]+0x190)
+    count = s._uint(target.obj+0x84)
+    if (count and not s._uint(target.obj+0xBC)&3
+            and pawn in stations._pointers(s,target.region+0xF0,256)
+            and target.region in stations._pointers(s,pawn+0xF0,256)):
+        return host,zone[0],pawn,target.obj,target.region,count
+    return None
 
 
 def _field(s, kind, name, typ, offset):
@@ -243,6 +293,8 @@ class PartyGate:
     def __init__(self):
         self._lock = RLock()
         self._owner = self._folder = self._host = None
+        self._zone = self._deadline = None
+        self.arena_entry = None
         self._changed = {}
 
     @property
@@ -251,45 +303,84 @@ class PartyGate:
 
     def start(self, steam):
         with self._lock:
-            return self._run(steam)
+            return self._run(steam,manual=not self.active)
 
     def tick(self, steam):
         with self._lock:
             return self._run(steam) if self.active else _OFF
 
-    def _run(self, steam):
+    def _run(self, steam, *, manual=False):
+        self.arena_entry = None
         try:
             folder = steam.get("folder")
             _check(folder and steam.get("pid") and steam.get("status") == "running"
                    and steam.get("build") == "9218157", _HOST)
             with live._session(folder) as s:
                 _check(s.pid == steam["pid"], _HOST)
-                owner, host = _process(s), _host(s)
+                owner = _process(s)
+                host = _roster(s)[0]
                 if self.active:
                     _check(owner == self._owner and self._folder == folder and self._host == host,
-                           "Partita cambiata. Riattiva Raduno con un giocatore nella nuova zona.")
+                           _NEW_SESSION)
+                    _check(self._deadline is None or monotonic() < self._deadline,_TIMEOUT)
+                zone = _zone(s,host[0])
+                if not zone:
+                    _check(self.active,"Attendi il caricamento prima di attivare il raduno.")
+                    if self._deadline is None:
+                        self._deadline = monotonic()+60.
+                    return _LOADING
+                if self.active and _host(s,allow_driver=True)[1]:
+                    _check(_roster(s)[0]==host,_NEW_SESSION)
+                    self._deadline = None
+                    return _DRIVING
+                _check(_host(s)==host,_HOST)
+                self._deadline = None
+                levels = stations._levels(s,host[0],zone[0])
                 candidates = {}
                 for kind in _FIELDS:
                     for obj in objects.instances(s, kind):
                         name = objects.path(s, obj)
-                        if name in _GATES:
+                        if name in _GATES and _in_zone(s,obj,levels):
                             _check(name not in candidates)
                             candidates[name] = _validate(s, name, obj, host[0])
-                _check(_host(s) == host and all(candidates.get(k) == v for k, v in self._changed.items()))
+                            _check(s._uint(candidates[name].region+0x28) in levels)
+                _check(_host(s) == host and _zone(s,host[0])==zone,_NEW_SESSION)
+                retired = []
+                for name,target in tuple(self._changed.items()):
+                    if candidates.get(name)==target:
+                        continue
+                    _check(self._zone!=zone)
+                    if target.index<s.count and s._object(target.index)==target.obj:
+                        # Only restore a surviving, still-identical old node.
+                        _check(_validate(s,name,target.obj,host[0])==target)
+                        retired.append(target)
+                    else:
+                        del self._changed[name]
                 pending = []
                 for name, target in candidates.items():
                     _, _, offset, mask = _FIELDS[_GATES[name][0]]
                     if s._read(target.obj + offset, 1)[0] & mask:
-                        _check(name not in self._changed)
+                        _check(name not in self._changed or self._changed[name] in retired)
                         pending.append(target)
             self._owner, self._folder, self._host = owner, folder, host
-            if pending:
+            self._zone = zone
+            if pending or retired:
                 with live._session(folder, change=True) as s:
                     _check(_process(s) == owner)
+                    _check(_host(s)==host and _zone(s,host[0])==zone,_NEW_SESSION)
+                    for target in retired:
+                        target.switch(s,True)
+                        del self._changed[target.path]
                     for target in pending:
-                        _check(_host(s) == host)
+                        _check(_host(s) == host and _zone(s,host[0])==zone,_NEW_SESSION)
+                        levels = stations._levels(s,host[0],zone[0])
+                        _check(_in_zone(s,target.obj,levels) and s._uint(target.region+0x28) in levels)
                         target.switch(s, False, self._changed, host)
-                    _check(_host(s) == host)
+                        if manual and target.path==BANDIT_GATE and target.path in self._changed:
+                            self.arena_entry = _missed_entry(s,target,host,zone)
+                    _check(_host(s) == host and _zone(s,host[0])==zone,_NEW_SESSION)
+            if BANDIT_GATE in candidates:
+                return _ARENA
             return (f"Mod Raduno con un giocatore attiva. Punti compatibili nella zona · {len(candidates)}"
                     if candidates else "Raduno con un giocatore in attesa di un punto di raduno compatibile.")
         except _ERRORS as exc:
@@ -317,3 +408,5 @@ class PartyGate:
             finally:
                 self._changed.clear()
                 self._owner = self._folder = self._host = None
+                self._zone = self._deadline = None
+                self.arena_entry = None

@@ -106,8 +106,12 @@ class _Layout:
             self.text(40,y+27,str(i+1),18,_DARK if focus else _DIM,30,"center")
             name,sep,flag = raw.rpartition("  ·  ")
             toggle = sep and flag in ("ON","OFF")
-            self.text(87,y+27,name if toggle else raw,21,_TEXT,502 if toggle else 598)
-            if toggle:
+            warning = sep and flag in ("PARZIALE","IN ATTESA")
+            self.text(87,y+27,name if toggle or warning else raw,21,_TEXT,502 if toggle or warning else 598)
+            if warning:
+                self.box(600,y+12,119,30,(72,52,24))
+                self.text(600,y+27,flag,16,_GOLD,119,"center")
+            elif toggle:
                 on = flag=="ON"
                 self.box(614,y+12,105,30,(20,78,68) if on else (23,33,46))
                 self.text(621,y+27,flag,17,_MINT if on else _DIM,43,"center")

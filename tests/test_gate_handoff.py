@@ -1,0 +1,184 @@
+"""Synthetic Bandit Slaughter entry and game-thread handoff. No BL2 or SDK."""
+from threading import get_ident
+from time import monotonic
+import unittest
+from unittest.mock import Mock, patch
+
+# Borrow only setup and request helpers, without discovering the original tests twice.
+import test_party_gate as hosts
+import test_ingame_runtime as workers
+
+gate = hosts.gate
+rt = workers.rt
+
+
+def bandit_arena(s):
+    """A failed gathering check while the local pawn is still inside the trigger."""
+    level = s.add("Level", "BanditSlaughter_P.TheWorld.PersistentLevel")
+    layer = s.add("Level", "BanditSlaughter_Combat.TheWorld:PersistentLevel")
+    node = s.node(gate.BANDIT_GATE)
+    region = s.paths[gate._GATES[gate.BANDIT_GATE][3]]
+    s.flags.append(node + 0xBC)
+    s.memory.update({s.world+0x420: level, s.stream+0x44: layer,
+                     node+0x84: 3, node+0xBC: 0x81})
+    for owner, other, ptr in ((region, s.pawn, 0x1A000), (s.pawn, region, 0x1B000)):
+        s.memory.update({owner+0xF0: ptr, owner+0xF4: 1, owner+0xF8: 1, ptr: other})
+    return (s.world, s.gri, s.pc, s.pri), level, s.pawn, node, region, 3
+
+
+class BanditEntryTests(unittest.TestCase):
+    def setUp(self):
+        hosts.HostTests.setUp(self)
+        self.addCleanup(self.mod.stop)
+        self.entry = bandit_arena(self.s)
+        _, self.level, self.pawn, self.node, self.region, _ = self.entry
+        self.flag = self.node + 0xBC
+
+    def test_manual_start_captures_only_the_failed_presence_check(self):
+        self.assertIsNone(self.mod.arena_entry)
+        self.mod.start(self.steam)
+        self.assertTrue(self.mod.active)
+        self.assertEqual(self.mod.arena_entry, self.entry)
+        self.assertEqual(self.s.writes, [(self.flag, 0x80)])
+        self.mod.tick(self.steam)
+        self.assertIsNone(self.mod.arena_entry)
+        self.mod.start(self.steam)
+        self.assertIsNone(self.mod.arena_entry)
+        self.mod.stop()
+        self.assertIsNone(self.mod.arena_entry)
+        self.assertEqual(self.s.writes, [(self.flag, 0x80), (self.flag, 0x81)])
+
+    def test_stop_discards_snapshot_and_new_manual_activation_can_capture_again(self):
+        self.mod.start(self.steam)
+        self.assertEqual(self.mod.arena_entry, self.entry)
+        self.mod.stop()
+        self.assertIsNone(self.mod.arena_entry)
+        self.mod.tick(self.steam)
+        self.assertIsNone(self.mod.arena_entry)
+        self.mod.start(self.steam)
+        self.assertEqual(self.mod.arena_entry, self.entry)
+
+    def test_wrong_map_unattempted_passed_or_outside_never_request_recheck(self):
+        s = self.s
+        for label, change in (
+                ("other persistent map", {s.world+0x420: s.level}),
+                ("never activated", {self.node+0x84: 0}),
+                ("already passed", {self.flag: 0x83}),
+                ("native single player", {self.flag: 0x80}),
+                ("only volume sees player", {self.pawn+0xF4: 0}),
+                ("only pawn sees volume", {self.region+0xF4: 0}),
+                ("another actor in volume", {0x1A000: s.guest}),
+                ("pawn in another volume", {0x1B000: s.layer})):
+            with self.subTest(case=label), patch.dict(s.memory, change):
+                self.mod.start(self.steam)
+                self.assertTrue(self.mod.active)
+                self.assertIsNone(self.mod.arena_entry)
+                self.mod.stop()
+
+    def test_streaming_in_valid_arena_during_tick_is_not_manual_approval(self):
+        s = self.s
+        with patch.dict(s.memory, {s.stream+0x44: 0}):
+            self.mod.start(self.steam)
+            self.assertTrue(self.mod.active)
+            self.assertIsNone(self.mod.arena_entry)
+        self.mod.tick(self.steam)
+        self.assertEqual(s.writes, [(self.flag, 0x80)])
+        self.assertIsNone(self.mod.arena_entry)
+
+    def test_failed_write_does_not_authorize_an_entry(self):
+        self.s.reject = self.flag
+        self.mod.start(self.steam)
+        self.assertFalse(self.mod.active)
+        self.assertIsNone(self.mod.arena_entry)
+        self.assertFalse(self.s.writes)
+
+
+class GateHandoffTests(unittest.TestCase):
+    host = workers.RuntimeTest.host
+    send = workers.RuntimeTest.send
+    wait = workers.RuntimeTest.wait
+
+    def setUp(self):
+        workers.RuntimeTest.setUp(self)
+        self.core.arena_entry = bandit_arena(hosts.Fixture())
+        self.get_pc = Mock(return_value=object())
+        self.sdk = object()
+        self.recheck = self.enterContext(patch.object(rt.arena_gather, "recheck", return_value=True))
+
+    def enable(self):
+        self.host()
+        self.assertTrue(self.send("gate", True).gate)
+        self.assertTrue(self.core.tick.wait(2))
+        self.get_pc.assert_not_called()
+        self.recheck.assert_not_called()
+
+    def service(self):
+        return self.app.service_gate(self.get_pc, self.sdk)
+
+    def assert_discarded(self):
+        self.assertIsNone(self.service())
+        self.assertIsNone(self.service())
+        self.get_pc.assert_not_called()
+        self.recheck.assert_not_called()
+
+    def test_game_thread_claims_one_exact_ticket_without_replay_on_tick(self):
+        self.assert_discarded()
+        self.enable()
+        calls = []
+        self.recheck.side_effect = lambda *_: calls.append(get_ident()) or True
+        self.assertTrue(self.service())
+        self.assertIsNone(self.service())
+        self.send("status")
+        self.assertIsNone(self.service())
+        self.assertEqual(calls, [get_ident()])
+        self.assertNotIn(get_ident(), self.core.threads)
+        self.get_pc.assert_called_once_with()
+        self.recheck.assert_called_once_with(self.get_pc.return_value, self.sdk,
+                                             rt.arena_gather.Ticket(*self.core.arena_entry))
+
+    def test_host_without_a_missed_entry_does_not_call_sdk(self):
+        self.core.arena_entry = None
+        self.enable()
+        self.assert_discarded()
+
+    def test_guest_and_solo_cannot_arm_even_if_core_has_a_snapshot(self):
+        for role in ("guest", "solo"):
+            self.info.return_value = (role, "Maya")
+            self.assertFalse(self.send("gate", True).ok)
+            self.assert_discarded()
+        self.assertEqual(self.core.changes, [])
+
+    def test_lost_host_discards_job_even_after_return_to_host(self):
+        self.enable()
+        self.info.return_value = ("guest", "Maya")
+        self.assertEqual(self.send("status").role, "guest")
+        self.host()
+        self.assertEqual(self.send("status").role, "host")
+        self.assert_discarded()
+
+    def test_gate_off_discards_unclaimed_job(self):
+        self.enable()
+        self.assertFalse(self.send("gate", False).gate)
+        self.assert_discarded()
+
+    def test_global_stop_blocks_handoff_immediately_and_after_completion(self):
+        self.enable()
+        self.assertTrue(self.app.request("stop"))
+        self.assert_discarded()
+        self.assertTrue(self.wait("stop").ok)
+        self.assert_discarded()
+
+    def test_expired_ticket_is_discarded_without_resolving_controller(self):
+        self.enable()
+        with patch.object(rt, "monotonic", return_value=monotonic()+1.1):
+            self.assert_discarded()
+        self.assert_discarded()
+
+    def test_failed_game_thread_check_is_not_replayed_or_logged_verbatim(self):
+        self.enable()
+        self.recheck.side_effect = RuntimeError("private data")
+        result = self.service()
+        self.assertTrue(result)
+        self.assertNotIn("private", result)
+        self.assertIsNone(self.service())
+        self.recheck.assert_called_once()

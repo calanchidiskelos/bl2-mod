@@ -21,6 +21,7 @@ import teleport
 from deathtrap import PatchError
 from .fast_travel import FastTravel
 from .container_loot import ContainerLoot
+from . import arena_gather
 
 
 @dataclass(frozen=True)
@@ -41,6 +42,8 @@ class Reply:
     ticket: str = ""
     notes: tuple[str, ...] = ()
     exit_key: bool = False
+    gate_note: str = ""
+    farm_warning: str = ""
 
 
 _PLAIN = {"status", "travel", "quests", "back", "ghost", "narrow", "stop_escape",
@@ -113,6 +116,7 @@ class Runtime:
         self._exit_key = False
         self._fast_travel = FastTravel()
         self._containers = ContainerLoot()
+        self._entry = None
         self._collect_for = None
         self._counter = 0
         self._ticket = self._travel = self._quests = None
@@ -182,6 +186,21 @@ class Runtime:
 
     def service_travel(self,get_pc):
         return self._fast_travel.update(get_pc)
+
+    def service_gate(self,get_pc,sdk):
+        if self._entry is None:
+            return
+        with self._lock:
+            job,self._entry = self._entry,None
+            if (not job or self._role!="host" or not self._core.gate_active or self._closing
+                    or self._stopping or self._interrupt.is_set() or monotonic()>job[0]):
+                return
+        try:
+            if arena_gather.recheck(get_pc(),sdk,job[1]):
+                return "Adunata nell’arena inviata al controllo di presenza."
+        except Exception:
+            pass
+        return "Rientra nell’arena per ripetere il controllo di presenza."
 
     def service_loot(self,get_pc):
         if not (self._busy or self._closing or self._stopping or self._interrupt.is_set()):
@@ -254,7 +273,7 @@ class Runtime:
         notes = tuple(filter(None,(*report.farm.values(),report.gate,report.info,m.last,m.note)))
         reply = Reply(action,ok,message,self._role,self._character,c.farm_active,c.gate_active,
                       c.missions_active,c.single_active,self._escape,travel,quests,self._robot,
-                      ticket,notes,self._exit_key)
+                      ticket,notes,self._exit_key,report.gate,getattr(c,"farm_warning",""))
         if action=="tick":
             if reply==self._last:
                 return
@@ -281,6 +300,7 @@ class Runtime:
             # A failed probe must not leave the previous host's opt-in or
             # selectable rows visible as valid for a future session.
             if self._role!="host":
+                self._entry = None
                 self._exit_key = False
                 self._ticket = None
             if self._role not in ("solo","host"):
@@ -344,6 +364,7 @@ class Runtime:
             self._stop("close")
 
     def _stop(self,action,problem=""):
+        self._entry = None
         self._exit_key = False
         self._ticket = self._travel = self._quests = None
         problems = [problem] if problem else []
@@ -410,9 +431,13 @@ class Runtime:
             _check(self._role in ("solo","host"),"Entra in partita in singolo o da host.")
 
         if action in ("gate","farm","missions"):
+            if action=="gate":
+                self._entry = None
             func = {"gate":c.gate,"farm":c.farm,"missions":c.set_missions}[action]
             report = func(data,value)
             active = {"gate":c.gate_active,"farm":c.farm_active,"missions":c.missions_active}[action]
+            if action=="gate" and active and value and getattr(c,"arena_entry",None):
+                self._entry = monotonic()+1.,arena_gather.Ticket(*c.arena_entry)
             self._emit(action,report.message,report=report,
                        ok=active==bool(value) and "Ripristino" not in report.message)
         elif action=="robot":

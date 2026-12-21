@@ -316,6 +316,9 @@ class Bridge:
         if travel_note:
             self.log.info("BL2 Mod | Viaggio con E | "+str(travel_note))
         self.runtime.service_quest(self._pc,self.sdk)
+        check = self.runtime.service_gate(self._pc,self.sdk)
+        if check:
+            self.log.info("BL2 Mod | Raduno | "+str(check))
         if not (self.controls.opened or self.menu.visible or self.target or self.pending):
             note = self.runtime.service_loot(self._pc)
             if note:

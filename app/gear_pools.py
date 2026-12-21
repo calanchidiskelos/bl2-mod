@@ -12,6 +12,7 @@ import loot_filter
 import mission_loot
 from deathtrap import PatchError
 import solo_bl2 as live
+import standard_money
 import steam_bl2
 
 # Only regular equipment selectors. A selector may feed multiple sources.
@@ -432,6 +433,7 @@ class GearPools:
         self._guard = None
         self._changed = []
         self._mix = []
+        self._money = []
         self._links = []
         self._original_pools = {}
         self._lockers = {}
@@ -441,6 +443,8 @@ class GearPools:
     def _report(self, s, current=None):
         amounts, filters = coverage(self._changed)
         parts = [f"×{self._quantity} · {amounts} tabelle"] if self._quantity > 1 else []
+        if self._money:
+            parts.append(f"Denaro al 100% in {len(self._money)}/3 liste standard")
         if self._blue:
             balanced = len({c.pool.index for c in self._changed if c.row in c.pool.targets})
             verified = _containers_verified(s, self._changed, self._lockers, current)
@@ -494,12 +498,39 @@ class GearPools:
                          for c in self._changed]
 
     def _verify_links(self,s):
+        for change in self._money:
+            _check(change.allowed(self._guard) and change.current(s)==change.wanted)
         for link in self._links:
             _check(link.table.ref.ptr not in self._guard.blocked and link.current(s)==link.target.ptr)
         for change in self._mix:
             # Link.current already verifies the redirected relic row at its new weight.
             if change.row==3:
                 _check(change.pool.slot(s,3)[1]==change.wanted)
+
+    def _apply_money(self,s,changes,player):
+        # Scale the existing probability on standard lists only. The quantity,
+        # shared currency attribute and mission rewards are never written.
+        for change in changes:
+            _check(change.allowed(self._guard) and change.current(s)==change.original)
+            _check(live.authority(s)==player and s._uint(player[2]+0x420)==self._guard.level)
+            try:
+                s._float_change(change.address,change.original,change.wanted)
+            except live._FloatUnconfirmed:
+                self._money.append(change)
+                raise
+            self._money.append(change)
+
+    def _restore_money(self,s):
+        status = _STOP
+        for change in reversed(self._money):
+            try:
+                value = change.current(s)
+                if value!=change.original:
+                    _check(value==change.wanted)
+                    s._float_change(change.address,value,change.original)
+            except (KeyError,*live._ERRORS):
+                status = _RESTART
+        return status
 
     def start(self, steam, quantity, blue):
         with self._lock:
@@ -515,6 +546,7 @@ class GearPools:
                     lockers = {}
                     guard = mission_loot.Guard.scan(s,player[2])
                     changes = plan(s, quantity, blue, lockers,guard)
+                    money = standard_money.plan(s,guard) if quantity>1 and blue and changes else ()
                     filtered = {c.pool.ptr:c.pool for c in changes if c.row in c.pool.low}
                     links = enemy_loot.plan(s,_layout(s),guard,filtered) if blue and changes else ()
                     mix = ()
@@ -549,7 +581,9 @@ class GearPools:
                     if links:
                         enemy_loot._layout(s,_layout(s))
                         self._apply_links(s,links,player)
-                        self._verify_links(s)
+                    if money:
+                        self._apply_money(s,money,player)
+                    self._verify_links(s)
                     _check(live.authority(s) == player and live.party_size(s,player) == count)
                     return self._report(s)
             except (KeyError, *live._ERRORS) as exc:
@@ -619,7 +653,7 @@ class GearPools:
                     if _process(s) != self._owner:
                         return _STOP
                     _layout(s)
-                    status = _STOP
+                    status = self._restore_money(s)
                     for link in reversed(self._links):
                         try:
                             link.switch(s,undo=True)

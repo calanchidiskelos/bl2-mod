@@ -2,6 +2,7 @@
 from dataclasses import dataclass
 from queue import Queue, Empty
 from threading import RLock, Thread
+from time import monotonic
 from tkinter import messagebox
 
 import auto_collect
@@ -65,30 +66,52 @@ class Engine:
         self.single = single_quest.SingleQuest()
         self.mission_status = self.missions
         self._lock = RLock()
-        self._mods = {"enemies": den_scale.DenScale(), "loot": gear_pools.GearPools(),
-                      "chance": drop_chance.DropChance(),
-                      "collect": auto_collect.AutoCollect()}
+        self._mods = self._new_modules()
         self._farm_session = None
+        self._signature = self._load_until = None
         self._zone = self._choice = None
         self._gate = party_gate.PartyGate()
         self._notes = {}
         self._gate_note = ""
         self._stats = ""
 
+    @staticmethod
+    def _new_modules():
+        return {"enemies":den_scale.DenScale(), "loot":gear_pools.GearPools(),
+                "chance":drop_chance.DropChance(), "collect":auto_collect.AutoCollect()}
+
     @property
     def gate_active(self):
         return self._gate.active
+
+    @property
+    def arena_entry(self):
+        return self._gate.arena_entry
 
     @property
     def farm_active(self):
         return any(m.active for m in self._mods.values())
 
     @property
+    def farm_warning(self):
+        if not self._choice or not self.farm_active:
+            return ""
+        if self._load_until is not None:
+            return "Caricamento della mappa. Controlli in attesa."
+        labels = {"loot":"bottino e filtro Blu+", "chance":"rilascio standard",
+                  "enemies":"nemici", "collect":"raccolta"}
+        missing = [title for name,title in labels.items()
+                   if name in self._notes and not self._mods[name].active]
+        if missing:
+            return "Funzioni inattive — "+", ".join(missing)+". Consulta il resoconto prima di riattivare."
+        return ""
+
+    @property
     def collection_identity(self):
         """Publish only a verified collector's character and committed zone."""
         session,zone,choice = self._farm_session,self._zone,self._choice
         collect = self._mods["collect"]
-        if (session and zone and choice and choice.collect and collect.active
+        if (session and zone and self._load_until is None and choice and choice.collect and collect.active
                 and collect._player==session[2]):
             return (*session[2],zone[0])
         return None
@@ -137,12 +160,24 @@ class Engine:
 
     def _end_farm(self):
         self._farm_session = None
+        self._signature = self._load_until = None
         self._zone = self._choice = None
+        self._stats = ""
         for key, mod in reversed(tuple(self._mods.items())):
             if mod.active:
                 self._notes[key] = self._stop(mod)
         return next((note for note in self._notes.values() if "Ripristino" in note),
                     "Nemici e bottino disattivata.")
+
+    @staticmethod
+    def _session_stamp(s,player):
+        # A map can replace the pawn. The local controller, network mode,
+        # replication info and persistent world must still be the same.
+        pc,_,world = player
+        mode = s._uint(world+0x370)&255
+        live._require(mode in (0,2) and not s._uint(world+0x284)&0x80000)
+        return (pc,world,s._uint(world+0x36C),s._uint(pc+0x194),mode,
+                s._uint(pc+0x20),s._uint(world+0x20))
 
     @staticmethod
     def _loaded_zone(session,player):
@@ -189,12 +224,14 @@ class Engine:
                     raise PatchError("Partita cambiata. Riapri il menu con F8.")
                 player = live.authority(session)
                 zone = self._loaded_zone(session,player)
+                signature = self._session_stamp(session,player)
                 stamp = auto_collect._process(session)
             backup = _backup()
             if self._remember_farm:
                 mod_config.write("farm", choice)
             self._notes = {}
             self._farm_session = steam.get("pid"),steam.get("folder"),player,stamp
+            self._signature,self._load_until = signature,None
             self._zone,self._choice = zone,choice
             try:
                 for key, args in requests.items():
@@ -229,51 +266,73 @@ class Engine:
         if not self.farm_active or not self._farm_session:
             return False
         pid, folder, player, stamp = self._farm_session
-        if (not pid or steam.get("pid") != pid or steam.get("folder") != folder
-                or steam.get("build") != "9218157" or steam.get("status") != "running"):
-            return False
+        def verify(session):
+            if session.pid!=pid or auto_collect._process(session)!=stamp:
+                # The original process no longer exists. Never ask a restorer
+                # to open the replacement, even if Windows recycled its PID.
+                self._mods = self._new_modules()
+                raise PatchError("Borderlands 2 è stato riavviato.")
+            live._require(self._session_stamp(session,player)==self._signature)
         try:
+            live._require(pid and steam.get("pid")==pid and steam.get("folder")==folder
+                          and steam.get("build")=="9218157" and steam.get("status")=="running"
+                          and steam.get("role")!="guest")
+            live._require(self._load_until is None or monotonic()<self._load_until)
             with live._session(folder) as s:
-                if s.pid != pid or auto_collect._process(s) != stamp:
-                    return False
-                if live.authority_driver(s) == player:
+                verify(s)
+                # Read the streaming state *before* asking for an on-foot pawn.
+                # The pawn can be temporarily missing while committing a map.
+                zone = self._loaded_zone(s,player)
+                if not zone:
+                    if self._load_until is None:
+                        self._load_until = monotonic()+60.
+                    self._stats = "Caricamento della mappa · Controlli in attesa."
+                    return True
+                driver = live.authority_driver(s)
+                if driver:
+                    live._require(driver==player)
+                    self._load_until = None
                     self._stats = "In veicolo · Nuove modifiche sospese fino al ritorno a piedi."
                     return True
-                if live.authority(s) != player:
-                    return False
-                zone = self._loaded_zone(s,player)
-        except live._ERRORS:
-            return False
-        if not zone:
-            self._stats = "Caricamento della mappa · Controlli in attesa."
-            return True
-        previous = self._zone
-        self._zone = zone
-        if not previous or previous == zone:
-            return False
-        # Retire the previous map's Blu+ edits before scanning mission routes
-        # and containers again. Never bring back a filter that stopped itself.
-        choice = self._choice
-        for key in ("loot", "enemies"):
-            mod = self._mods[key]
-            if not mod.active or (key == "loot" and not choice.randomize):
-                continue
-            status = self._stop(mod)
-            self._notes[key] = status
-            restored = status == gear_pools._STOP if key == "loot" else "Ripristino" not in status
-            if not restored or mod.active or self._choice is not choice:
-                continue
-            try:
+                current = live.authority(s)
+                live._require(current[0]==player[0] and current[2]==player[2])
+                live._require(self._session_stamp(s,current)==self._signature)
+                live._require(current==player or (self._zone and self._zone!=zone))
+            self._load_until = None
+            self._stats = ""
+            if self._zone==zone:
+                return False
+            if not self._zone:
+                self._zone = zone
+                return False
+            # Rebuild only modules that were running. A completed rollback is
+            # required before renewing the grant, including when a pawn changed.
+            choice = self._choice
+            args = {"enemies":(choice.enemies,choice.variants),
+                    "loot":(choice.loot,choice.randomize),"chance":(),"collect":()}
+            refresh = [key for key,mod in self._mods.items() if mod.active and (
+                current!=player or key=="enemies" or (key=="loot" and choice.randomize))]
+            for key in reversed(refresh):
+                mod = self._mods[key]
+                note = self._notes[key] = self._stop(mod)
+                live._require(not mod.active and "Ripristino" not in note
+                              and (key!="loot" or note==gear_pools._STOP))
+            self._farm_session = pid,folder,current,stamp
+            self._zone = zone
+            for key in refresh:
+                if key=="chance" and not self._mods["loot"].active:
+                    self._notes[key] = "Rilascio invariato"
+                    continue
                 with live._session(folder) as s:
-                    live._require(s.pid == pid and auto_collect._process(s) == stamp and
-                                  live.authority(s) == player and self._loaded_zone(s,player) == zone)
-                args = ((choice.loot,choice.randomize) if key == "loot"
-                        else (choice.enemies,choice.variants))
-                self._notes[key] = mod.start(steam,*args)
-            except Exception:
-                if mod.active:
-                    self._notes[key] = self._stop(mod)
-        return False
+                    verify(s)
+                    live._require(live.authority(s)==current and self._loaded_zone(s,current)==zone)
+                note = self._notes[key] = self._mods[key].start(steam,*args[key])
+                live._require("Ripristino" not in note)
+            return False
+        except Exception:
+            self._end_farm()
+            self._stats = "Nemici e bottino disattivati. Verifica la sessione e il resoconto prima di riattivare."
+            return True
 
     def _travel_view(self, steam, mode):
         if mode == "watch":

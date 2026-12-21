@@ -59,6 +59,27 @@ class NativeMenuTests(unittest.TestCase):
         self.assertIsNone(self.m.select(0))
         self.request.assert_called_once_with("status",None)
 
+    def test_partial_farm_cannot_look_fully_on_and_off_is_direct(self):
+        page = self.start(farm=True,farm_warning="Filtro Blu+ spento.")
+        self.assertIn("PARZIALE",page.buttons[0])
+        self.assertIn("Blu+",page.message)
+        self.assertIn("Blu+",page.tips[0])
+        self.click("Nemici e bottino")
+        self.request.assert_called_once_with("farm",None)
+        page = self.answer("farm",farm=False)
+        self.assertIn("OFF",page.buttons[0])
+        self.assertNotIn("Blu+",page.message)
+
+    def test_loading_and_gate_reason_visible_from_home(self):
+        page = self.start(farm=True,farm_warning="Caricamento della mappa.")
+        self.assertIn("IN ATTESA",page.buttons[0])
+        page = self.answer("tick",farm=True,gate=True,gate_note="Torna nel corridoio e rientra.")
+        self.assertIn("ON",page.buttons[0])
+        self.assertIn("corridoio",page.tips[1])
+        page = self.answer("tick",farm=True,gate=False,gate_note="Partita cambiata.")
+        self.assertIn("Partita cambiata",page.message)
+        self.assertIn("OFF",page.buttons[1])
+
     def test_all_console_commands_require_no_implicit_mod_changes(self):
         for command,_ in SUGGESTIONS:
             with self.subTest(command=command):

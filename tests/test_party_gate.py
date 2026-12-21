@@ -49,6 +49,12 @@ class Fixture:
         struct = self.add("ScriptStruct", "SeqVarLink")
         self.memory.update({array+0x80:self.inner, self.inner+0x44:60, self.inner+0x80:struct})
         self.field(struct, "LinkedVariables", "ArrayProperty", 4)
+        self.level = self.add("Level","SandwormLair_P.TheWorld.PersistentLevel")
+        self.layer = self.add("Level","SandwormLair_Terrain.TheWorld:PersistentLevel")
+        self.stream = self.add("LevelStreaming")
+        self.memory.update({self.world+0x420:self.level, self.world+0x314:0x1E000,
+                            self.world+0x318:1, self.world+0x31C:1, 0x1E000:self.stream,
+                            self.stream+0x44:self.layer})
         self.first = self.node(_FIRST)
         self.second = self.node(_SECOND)
         self.flags = [self.first+0xB0, self.second+0xBC]
@@ -84,8 +90,9 @@ class Fixture:
         kind, player, variable, volume = gate._GATES[name]
         package, prop, offset, mask = gate._FIELDS[kind]
         cls = self.add("Class", package+"."+kind)
-        field = self.field(cls, prop, "BoolProperty", offset)
-        self.memory[field+0x80] = mask
+        if not self._uint(cls+0x4C):
+            field = self.field(cls, prop, "BoolProperty", offset)
+            self.memory[field+0x80] = mask
         obj = self.add(kind, name)
         self.memory[obj+0x34] = cls
         self.memory[obj+0x40] = self.memory[obj+0x28]
@@ -121,7 +128,10 @@ class Fixture:
         return self.entries[i]
 
     def _path(self, p):
-        return gate.objects.path(self, p)
+        path = gate.objects.path(self, p)
+        if self._class(p)=="Level":
+            return path.replace(".TheWorld:PersistentLevel",".TheWorld.PersistentLevel")
+        return path
 
     def _unpack(self, fmt, p):
         if p == self.objects:
@@ -236,6 +246,130 @@ class HostTests(unittest.TestCase):
         self.mod.tick(self.steam)
         self.assertFalse(self.mod.active)
         self.assertEqual([self.s.memory[p] for p in self.s.flags], [0x83,0x83])
+
+    def test_loading_with_missing_pawn_waits_without_writing(self):
+        s = self.s
+        self.mod.start(self.steam)
+        before = list(s.writes)
+        with patch.dict(s.memory,{s.world+0x418:1,s.pc+0x190:0}):
+            self.mod.tick(dict(self.steam,role="waiting"))
+            self.assertTrue(self.mod.active)
+            self.assertEqual(s.writes,before)
+        self.mod.tick(self.steam)
+        self.assertTrue(self.mod.active)
+        self.assertEqual(s.writes,before)
+        self.assertEqual(self.mod.stop(),gate._OFF)
+        self.assertEqual([s.memory[p] for p in s.flags],[0x83,0x83])
+
+    def test_loading_cannot_authorize_initial_activation_or_undo_manual_stop(self):
+        s = self.s
+        s.memory[s.world+0x418] = 1
+        self.mod.start(self.steam)
+        self.assertFalse(self.mod.active)
+        self.assertFalse(s.writes)
+        s.memory[s.world+0x418] = 0
+        self.mod.start(self.steam)
+        self.assertTrue(self.mod.active)
+        s.memory[s.world+0x418] = 1
+        self.mod.tick(self.steam)
+        self.assertEqual(self.mod.stop(),gate._OFF)
+        s.memory[s.world+0x418] = 0
+        self.assertEqual(self.mod.tick(self.steam),gate._OFF)
+        self.assertEqual([s.memory[p] for p in s.flags],[0x83,0x83])
+
+    def test_verified_driver_waits_until_on_foot(self):
+        s = self.s
+        self.mod.start(self.steam)
+        before = list(s.writes)
+        vehicle = s.add("WillowVehicle_WheeledVehicle")
+        s.memory.update({vehicle+0x694:s.pawn,vehicle+0xE0:s.world,s.pc+0x190:vehicle})
+        self.mod.tick(self.steam)
+        self.assertTrue(self.mod.active)
+        self.assertEqual(s.writes,before)
+        s.memory[s.pc+0x190] = s.pawn
+        self.mod.tick(self.steam)
+        self.assertTrue(self.mod.active)
+        self.assertEqual(s.writes,before)
+        self.assertEqual(self.mod.stop(),gate._OFF)
+
+    def test_new_committed_level_uses_only_its_active_layer_and_restores_on_stop(self):
+        s = self.s
+        self.mod.start(self.steam)
+        self.assertEqual(len(s.writes),2)
+        # A fast transition can complete between two polls. Kismet still lists
+        # objects from the old zone, including a newly observed inactive gate.
+        level = s.add("Level","TempleSlaughter_P.TheWorld.PersistentLevel")
+        layer = s.add("Level","TempleSlaughter_Combat.TheWorld:PersistentLevel")
+        active = s.node("TempleSlaughter_Combat.TheWorld:PersistentLevel.Main_Sequence.SeqAct_IsInVolume_0")+0xBC
+        inactive = s.node(_ZONE+"SeqAct_IsInVolume_4")+0xBC
+        s.flags.extend((active,inactive))
+        s.memory.update({s.world+0x420:level,s.stream+0x44:layer})
+        self.mod.tick(self.steam)
+        self.assertTrue(self.mod.active)
+        self.assertEqual([s.memory[p] for p in s.flags[:2]],[0x83,0x83])
+        self.assertEqual(s.memory[active],0x82)
+        self.assertEqual(s.memory[inactive],0x83)
+        self.mod.tick(self.steam)
+        self.assertEqual(self.mod.stop(),gate._OFF)
+        self.assertFalse(self.mod.active)
+        self.assertEqual(s.memory[active],0x83)
+        self.assertEqual([(addr,b) for addr,b in s.writes if addr in (active,inactive)],
+                         [(active,0x82),(active,0x83)])
+
+    def test_lost_host_during_loading_never_resumes_on_its_own(self):
+        s = self.s
+        for field,value in ((s.world+0x370,3),(s.world+0x370,0),(s.gri+0x1C8,1)):
+            with self.subTest(field=field,value=value),patch.dict(s.memory):
+                self.mod.start(self.steam)
+                self.assertTrue(self.mod.active)
+                s.memory[s.world+0x418] = 1
+                self.mod.tick(self.steam)
+                self.assertTrue(self.mod.active)
+                previous = s.memory[field]
+                s.memory[field] = value
+                self.mod.tick(self.steam)
+                self.assertFalse(self.mod.active)
+                s.memory.update({s.world+0x418:0,field:previous})
+                self.assertEqual(self.mod.tick(self.steam),gate._OFF)
+
+    def test_lost_node_without_zone_change_does_not_authorize_rebinding(self):
+        s = self.s
+        self.mod.start(self.steam)
+        s.entries[s._uint(s.first+0x20)] = 0
+        self.mod.tick(self.steam)
+        self.assertFalse(self.mod.active)
+        self.assertEqual([s.memory[p] for p in s.flags],[0x81,0x83])
+
+    def test_unloaded_nodes_are_not_restored_into_new_level(self):
+        s = self.s
+        self.mod.start(self.steam)
+        before = list(s.writes)
+        with patch.dict(s.memory,{s.world+0x418:1,s.pc+0x190:0}):
+            self.mod.tick(self.steam)
+        for node in (s.first,s.second):
+            s.entries[s._uint(node+0x20)] = 0
+        s.memory[s.world+0x420] = s.add("Level","Glacial_P.TheWorld.PersistentLevel")
+        s.memory[s.stream+0x44] = 0
+        self.mod.tick(self.steam)
+        self.assertTrue(self.mod.active)
+        self.assertEqual(self.mod.stop(),gate._OFF)
+        self.assertEqual(s.writes,before)
+
+    def test_loading_timeout_is_bounded_even_across_repeated_polls(self):
+        s = self.s
+        with patch.object(gate,"monotonic",return_value=100.) as clock:
+            self.mod.start(self.steam)
+            s.memory.update({s.world+0x418:1,s.pc+0x190:0})
+            self.mod.tick(self.steam)
+            clock.return_value = 159.9
+            self.mod.tick(self.steam)
+            self.assertTrue(self.mod.active)
+            self.assertEqual(len(s.writes),2)
+            clock.return_value = 160.1
+            self.mod.tick(self.steam)
+            self.assertFalse(self.mod.active)
+            s.memory.update({s.world+0x418:0,s.pc+0x190:s.pawn})
+            self.assertEqual(self.mod.tick(self.steam),gate._OFF)
 
     def test_four_players_and_world_change_restore_only_original_nodes(self):
         s = self.s

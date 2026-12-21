@@ -39,6 +39,12 @@ def _flag(on):
     return "ON" if on else "OFF"
 
 
+def _farm_flag(s):
+    if s.farm and s.farm_warning:
+        return "IN ATTESA" if s.farm_warning.startswith("Caricamento") else "PARZIALE"
+    return _flag(s.farm)
+
+
 class Menu:
     """Zero-based selections. F8 opens home or closes, Esc returns one level."""
     def __init__(self,runtime):
@@ -95,6 +101,10 @@ class Menu:
     def refresh(self,reply):
         """Return a replacement page only if the active dialog needs one."""
         old,self.state = self.state,reply
+        if reply.gate_note and (not old or old.gate_note!=reply.gate_note):
+            self._log.appendleft(reply.gate_note)
+        if reply.farm_warning and (not old or old.farm_warning!=reply.farm_warning):
+            self._log.appendleft(reply.farm_warning)
         if reply.message and reply.action!="status" and (
                 not self._log or reply.message!=self._log[0]):
             self._log.appendleft(reply.message)
@@ -107,14 +117,15 @@ class Menu:
                 return resume()
             return self._notice("BL2 Mod" if reply.ok else "Operazione non riuscita",
                                 reply.message or "Verifica lo stato della partita.",self._main)
-        if old and not self.awaiting and self._stamp(old)!=self._stamp(reply):
+        if old and not self.awaiting and (self._stamp(old)!=self._stamp(reply) or (
+                old.gate_note!=reply.gate_note and self.page and self.page.title=="BL2 Mod")):
             # Drop open confirmations if the local player or a toggle changed.
             return self._main()
         return None
 
     @staticmethod
     def _stamp(s):
-        return (s.role,s.character,s.farm,s.gate,s.missions,s.single,s.escape,s.exit_key,s.robot)
+        return (s.role,s.character,s.farm,s.farm_warning,s.gate,s.missions,s.single,s.escape,s.exit_key,s.robot)
 
     def home(self):
         self.close()
@@ -159,15 +170,19 @@ class Menu:
         hint = {"guest":"Solo chi ospita la partita può attivare le mod.",
                 "host":"Le mod agiscono sulla squadra. Il teletrasporto sposta solo te.",
                 "solo":"I numeri da 1 a 3 attivano o disattivano le mod."}.get(s.role,_SOLO)
+        if s.gate_note and (s.gate or "disattivato" not in s.gate_note):
+            hint = s.gate_note if s.gate else "Raduno OFF. "+s.gate_note
+        if s.farm_warning:
+            hint = s.farm_warning
         return self._page("BL2 Mod",self._who()+"\n"+hint,[
-            ("Nemici e bottino ×3  ·  "+_flag(s.farm),partial(self._toggle,"farm",None if s.farm else _FARM)),
+            ("Nemici e bottino ×3  ·  "+_farm_flag(s),partial(self._toggle,"farm",None if s.farm else _FARM)),
             ("Raduno con un giocatore  ·  "+_flag(s.gate),partial(self._toggle,"gate",not s.gate)),
             ("Deathtrap ×100  ·  "+_flag(robot),partial(self._toggle,"robot",None if robot else _ROBOT)),
             ("Spostamenti",self._movement),("Missioni e gestione mod",self._more)],tips=(
-                "Triplica nemici comuni ed estrazioni di bottino. Ogni compagno aggiunge 1 al moltiplicatore. "
+                s.farm_warning or "Triplica nemici comuni ed estrazioni di bottino. Ogni compagno aggiunge 1 al moltiplicatore. "
                 "Equipaggiamento dal blu in su dove possibile. Raccoglie risorse anche nei contenitori aperti vicini.",
-                "Nelle aree compatibili un solo giocatore può avviare l’evento senza aspettare la squadra. "
-                "Chi resta indietro può trovare la porta chiusa.",
+                (s.gate_note if s.gate else "") or "Attiva prima di entrare nella zona di raduno. Basta un giocatore. Se sei già dentro, "
+                "può servire uscire e rientrare. Chi resta fuori può trovare la porta chiusa.",
                 "Moltiplica per 100 salute e danni di Deathtrap dalla prossima evocazione. Serve Gaige in squadra.",
                 "Raggiungi un obiettivo, liberati dagli ostacoli o cambia mappa con il gruppo.",
                 "Gestisci le missioni secondarie, consulta il registro o spegni tutte le mod."))
@@ -199,12 +214,12 @@ class Menu:
 
     def _status(self):
         s = self.state
-        text = (self._who()+f"\nNemici e bottino ×3 {_flag(s.farm)}   ·   Raduno con un giocatore {_flag(s.gate)}"
+        text = (self._who()+f"\nNemici e bottino ×3 {_farm_flag(s)}   ·   Raduno con un giocatore {_flag(s.gate)}"
                 f"\nMissioni automatiche {_flag(s.missions)}   ·   Viaggio con E {_flag(s.exit_key)}"
                 f"\nDeathtrap {_flag(s.robot==_ROBOT)}   ·   "+(s.robot.label() if s.robot else "Non rilevato"))
         return self._page("Stato delle mod",text,[
             ("Aggiorna",partial(self._request,"status",then=self._status)),
-            ("Resoconto di nemici e bottino",self._notes),("Ultime operazioni",self._history),
+            ("Resoconto delle mod",self._notes),("Ultime operazioni",self._history),
             ("Comandi della console",self._help)],self._more)
 
     def _help(self):
@@ -257,7 +272,8 @@ class Menu:
         if enable==self.state.gate:
             return self._notice("Raduno con un giocatore","Lo stato richiesto è già impostato.",self._main)
         return self._confirm("gate",enable,"Attivare Raduno con un giocatore?" if enable else "Disattivare Raduno con un giocatore?",
-            "Basta un giocatore al punto di raduno. Chi resta indietro può trovare la porta chiusa."
+            "Attiva prima di entrare nel punto di raduno. Se sei già dentro, esci e rientra. "
+            "Chi resta indietro può trovare la porta chiusa."
             if enable else "Ripristina i raduni di gruppo.",self._main)
 
     def _farm_switch(self,enable):

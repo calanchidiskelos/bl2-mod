@@ -1,4 +1,4 @@
-# BL2 Mod 0.7.2
+# BL2 Mod 0.7.3
 
 Menu interno sperimentale per **Borderlands 2 su Steam, Windows, build 9218157**. Il desktop serve per installare, verificare, aggiornare e rimuovere i file. Durante la partita basta avviare il gioco da Steam.
 
@@ -16,8 +16,10 @@ Il caricatore locale, UnrealSDK e Python vengono caricati nel processo del gioco
 Le mod partono **OFF**. Premi il numero accanto a una voce per attivarla, disattivarla o aprirla. Puoi anche usare le frecce e **Invio** oppure muovere il puntatore del pannello e fare clic. Per le azioni con conferma, il numero seleziona la risposta e **Invio** la conferma. **Esc** torna indietro e **F8** chiude il pannello. In cooperativa solo l’host può attivare le modifiche. Prima di attivarle avvisa la squadra.
 
 - **Nemici e bottino ×3** unisce aumento dei nemici comuni, varianti, estrazioni di equipaggiamento, filtro casuale dal blu in su e raccolta automatica delle risorse compatibili. Il profilo è fisso. Le vecchie preferenze del programma desktop vengono ignorate.
-- **Raduno con un giocatore** consente a un giocatore di soddisfare i controlli di raduno riconosciuti. Richiede un host e almeno un compagno. Alcune porte ed eventi dipendono anche da altri requisiti di missione.
+- **Raduno con un giocatore** (prima **Basta Uno**) si attiva con **F8 → 2** prima di entrare nella zona di raduno. Basta un giocatore nei punti compatibili. Serve l’host con almeno un compagno. Durante la guida sospende la ricerca dei nuovi punti. Al cambio di mappa attende fino a un minuto e verifica di nuovo l’host e la zona. Se perde l’host o la sessione, si disattiva e indica il motivo nel pannello.
 - **Deathtrap** porta a ×100 salute e danni dalla prossima evocazione. La velocità rimane normale. Serve Gaige nella squadra e il file originale di Deathtrap.
+
+In **Strage di banditi**, se attivi il raduno dopo un ingresso rifiutato, BL2 Mod prova una sola volta a far ricontrollare la presenza dell’host già dentro l’arena. Guarda l’obiettivo **Adunata nell’arena**. L’avviso «Necessari tutti i giocatori» scompare da solo dopo 20 secondi. Se l’obiettivo rimane in sospeso, torna nel corridoio d’ingresso e rientra con la mod attiva. Quando l’adunata è completata, usa il pulsante dell’arena per iniziare il round. Chi resta fuori può trovare la porta chiusa.
 
 | Giocatori | Nemici nei gruppi compatibili | Estrazioni per tabella compatibile |
 | --- | --- | --- |
@@ -28,11 +30,15 @@ Le mod partono **OFF**. Premi il numero accanto a una voce per attivarla, disatt
 
 La mod applica il moltiplicatore agli incontri comuni riconosciuti, anche misti con Badass. Esclude boss, unici e incontri di missione riconosciuti. Il gioco può limitare i nemici simultanei, gli spazi delle casse e le rarità disponibili al livello corrente. Aumentare sia i nemici sia le estrazioni può generare molto bottino e ridurre le prestazioni.
 
+Durante un cambio mappa, **IN ATTESA** indica che BL2 Mod aspetta la nuova zona per un massimo di un minuto. Il pannello mostra **PARZIALE** quando una funzione è inattiva e indica quale. In quel caso controlla il resoconto prima di spegnere e riaccendere la mod. Se il ripristino risulta incompleto, riavvia BL2.
+
+Nelle tre liste standard dei nemici riconosciute, la mod porta dal 25% al 100% la probabilità di estrarre denaro dalla voce esistente. Mantiene la quantità prevista dal gioco. Alcune liste prevedono solo risorse e i soldi possono essere raccolti subito. Nemici con tabelle diverse, rilasci disabilitati dal gioco e ricompense protette restano esclusi da questa modifica.
+
 Il bottino casuale segue le tabelle disponibili per ciascuna fonte. Un oggetto di un DLC può comparire se il gioco lo prevede in una tabella condivisa. La mod non importa rarità assenti o ricompense esclusive da altre mappe. Due tabelle generali compatibili danno più peso alle mod di classe e alle reliquie. Per queste ultime usano il gruppo di reliquie blu già previsto dal gioco. Restano validi i requisiti di progressione. Il peso di un’estrazione non garantisce il rilascio.
 
 La raccolta al contatto si affianca alla raccolta di risorse visibili nei contenitori già aperti. In singolo o da host avvicinati entro la distanza d’interazione del gioco, fino a 512 unità. BL2 verifica disponibilità e capienza per munizioni, denaro, eridio e consumabili riconosciuti. Equipaggiamento, acquisti e oggetti di missione restano manuali. La raccolta a distanza dai contenitori riguarda il personaggio locale dell’host.
 
-Le tabelle condivise modificate dall’host si applicano anche se il colpo finale è di un compagno. Il filtro copre i nuovi rilasci dalle tabelle riconosciute di nemici, casse, armadietti, cassonetti e mucchi di rifiuti. Protegge ricompense e rilasci di missione individuati. Gli oggetti lasciati dai giocatori, le armi già equipaggiate dai nemici e le tabelle sconosciute possono conservare la rarità originale. Non viene eliminato l’equipaggiamento già a terra o nello zaino. Per verificare la copertura apri **Missioni e gestione mod → Stato delle mod e registro → Resoconto di nemici e bottino**.
+Le tabelle condivise modificate dall’host si applicano anche se il colpo finale è di un compagno. Il filtro copre i nuovi rilasci dalle tabelle riconosciute di nemici, casse, armadietti, cassonetti e mucchi di rifiuti. Protegge ricompense e rilasci di missione individuati. Gli oggetti lasciati dai giocatori, le armi già equipaggiate dai nemici e le tabelle sconosciute possono conservare la rarità originale. Non viene eliminato l’equipaggiamento già a terra o nello zaino. Per verificare la copertura apri **Missioni e gestione mod → Stato delle mod e registro → Resoconto delle mod**.
 
 ## Spostamenti
 
