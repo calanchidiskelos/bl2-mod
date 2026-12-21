@@ -1,0 +1,375 @@
+"""Serialized BL2 work for an in-game UI. Only request, drain and close cross threads.
+
+The worker starts idle. The packaged core binds its probe and sessions to this
+game process. No game UI objects or native handles are passed across the queue.
+"""
+from collections import deque
+from dataclasses import dataclass
+import os
+from queue import Empty, SimpleQueue
+from threading import Event, Lock, Thread
+from time import monotonic
+
+import bl2_sdk
+import deathtrap
+import engine
+import party_exit
+import solo_bl2 as live
+import steam_bl2
+import teleport
+from deathtrap import PatchError
+
+
+@dataclass(frozen=True)
+class Reply:
+    action: str
+    ok: bool
+    message: str
+    role: str = "waiting"
+    character: str = ""
+    farm: bool = False
+    gate: bool = False
+    missions: bool = False
+    single: bool = False
+    escape: str = ""
+    travel: teleport.View | None = None
+    quests: bl2_sdk.Menu | None = None
+    robot: deathtrap.Tuning | None = None
+    ticket: str = ""
+    notes: tuple[str, ...] = ()
+    exit_key: bool = False
+
+
+_PLAIN = {"status", "travel", "quests", "back", "ghost", "narrow", "stop_escape",
+          "exit", "assist_exit", "stop"}
+_INPUTS = {"farm": (engine.FarmSettings,type(None)), "robot": (deathtrap.Tuning,type(None)),
+           "gate": (bool,), "missions": (bool,), "exit_key": (bool,),
+           "jump": (teleport.Point,), "choose": (bl2_sdk.Quest,), "confirm_exit": (str,)}
+_HOST = "Solo l’host con almeno un compagno può usare questa funzione."
+_STALE = "La selezione è cambiata. Aggiorna l’elenco e scegli di nuovo."
+_EXIT_TIME = 15.
+
+
+def _check(condition, detail=_STALE):
+    if not condition:
+        raise PatchError(detail)
+
+
+def _message(error):
+    if isinstance(error,PatchError) or (
+            isinstance(error,OSError) and str(error).startswith("Backup non disponibile.")):
+        return str(error)
+    return "Operazione non confermata. Controlla la partita prima di riprovare."
+
+
+class _EscapeStop:
+    """Keep the other mods monitored during the existing blocking escape loops."""
+    def __init__(self, runtime, kind):
+        self.runtime = runtime
+        self.kind = kind
+
+    def is_set(self):
+        return self.runtime._interrupt.is_set()
+
+    def started(self):
+        rt = self.runtime
+        if not rt._escape and not self.is_set():
+            rt._escape = self.kind
+            rt._emit(self.kind, "Noclip attivo." if self.kind=="ghost" else
+                     "Passaggio stretto attivo per un massimo di 8 secondi.")
+
+    def wait(self,delay):
+        # narrow_for_escape starts waiting only after verifying the radius.
+        self.started()
+        if not self.is_set():
+            self.runtime._monitor()
+        return self.runtime._interrupt.wait(delay)
+
+
+class Runtime:
+    """One user request at a time. Stop signals can preempt long operations."""
+    def __init__(self,probe=None,*,core=None):
+        self._probe = probe or steam_bl2.probe
+        self._core = core if core is not None else engine.Engine(remember_farm=False)
+        self._queue = SimpleQueue()
+        self._replies = deque(maxlen=32)
+        self._lock = Lock()
+        self._interrupt = Event()
+        self._closing = self._stopping = False
+        self._busy = self._escape = self._character = ""
+        self._role = "waiting"
+        self._exit_key = False
+        self._counter = 0
+        self._ticket = self._travel = self._quests = None
+        self._robot = self._restore_robot = None
+        self._next_tick = 0.
+        self._last = self._result = None
+        self._worker = Thread(target=self._run,name="BL2 Mod",daemon=True)
+        self._worker.start()
+
+    def request(self,action,value=None):
+        """Return False if this request is inapplicable. Never wait for game work."""
+        if type(action) is not str or (action in _PLAIN and value is not None) or (
+                action not in _PLAIN and type(value) not in _INPUTS.get(action,())):
+            return False
+        with self._lock:
+            if self._closing or self._stopping:
+                return False
+            if action=="stop_escape":
+                if self._busy not in ("ghost","narrow"):
+                    return False
+                self._interrupt.set()
+                return True
+            if action=="stop":
+                self._stopping = True
+                self._interrupt.set()
+            elif self._busy or (action=="assist_exit" and not self._exit_key):
+                return False
+            else:
+                self._busy = action
+                self._interrupt.clear()
+            self._queue.put((action,value,monotonic()))
+            return True
+
+    def drain(self):
+        with self._lock:
+            result = tuple(self._replies)
+            self._replies.clear()
+            return result
+
+    def close(self,timeout=None):
+        """Signal teardown immediately. False means restoration is still running."""
+        with self._lock:
+            if not self._closing:
+                self._closing = True
+                self._interrupt.set()
+                self._queue.put(None)
+        self._worker.join(timeout)
+        return not self._worker.is_alive()
+
+    def _emit(self,action,message,*,ok=True,report=None,travel=None,quests=None,ticket=""):
+        c = self._core
+        report = report or c.report()
+        m = c.mission_status
+        notes = tuple(filter(None,(*report.farm.values(),report.gate,report.info,m.last,m.note)))
+        reply = Reply(action,ok,message,self._role,self._character,c.farm_active,c.gate_active,
+                      c.missions_active,c.single_active,self._escape,travel,quests,self._robot,
+                      ticket,notes,self._exit_key)
+        if action=="tick":
+            if reply==self._last:
+                return
+            self._last = reply
+        if action in ("tick","close") or self._escape:
+            with self._lock:
+                self._replies.append(reply)
+        else:
+            # Publish a final reply and release the busy slot together. The
+            # menu may submit a follow-up immediately after receiving it.
+            self._result = reply
+
+    def _context(self):
+        self._role,self._character = "waiting",""
+        try:
+            data = dict(self._probe())
+            _check(data.get("status")=="running" and data.get("build")=="9218157"
+                   and data.get("folder") and data.get("pid")==os.getpid(),
+                   "La sessione locale di Borderlands 2 non è disponibile.")
+            self._role,self._character = bl2_sdk.session_info(data)
+            data.update(role=self._role,character=self._character)
+        finally:
+            # A failed probe must not leave the previous host's opt-in or
+            # selectable rows visible as valid for a future session.
+            if self._role!="host":
+                self._exit_key = False
+                self._ticket = None
+            if self._role not in ("solo","host"):
+                self._travel = self._quests = self._robot = None
+        return data
+
+    def _monitor(self):
+        c = self._core
+        if not (c.active or self._exit_key) or monotonic()<self._next_tick:
+            return
+        try:
+            if self._interrupt.is_set():
+                return
+            data = self._context()
+            if self._interrupt.is_set():
+                return
+            checking_missions = c.missions_active
+            report = c.poll(data) if c.active else c.report()
+            m = c.mission_status
+            self._emit("tick",(m.note or m.last) if checking_missions else report.message,report=report)
+        except Exception as error:
+            if self._escape:
+                self._interrupt.set()
+            self._stop("tick",_message(error))
+        finally:
+            self._next_tick = monotonic() + (.6 if c.missions_active else 1.5)
+
+    def _run(self):
+        try:
+            while not self._closing:
+                if not self._stopping and self._queue.empty():
+                    self._monitor()
+                delay = (max(0.,self._next_tick-monotonic())
+                         if self._core.active or self._exit_key else None)
+                try:
+                    item = self._queue.get(timeout=delay)
+                except Empty:
+                    continue
+                if item is None or self._closing:
+                    break
+                action,value,pressed = item
+                self._result = None
+                try:
+                    if action=="stop":
+                        self._stop(action)
+                    elif not self._stopping:
+                        self._dispatch(action,value,pressed)
+                except Exception as error:
+                    self._emit(action,_message(error),ok=False)
+                finally:
+                    with self._lock:
+                        self._busy = ""
+                        if action=="stop":
+                            self._stopping = False
+                        if not self._closing and not self._stopping:
+                            self._interrupt.clear()
+                        if self._result is not None:
+                            self._replies.append(self._result)
+                            self._result = None
+        finally:
+            self._stop("close")
+
+    def _stop(self,action,problem=""):
+        self._exit_key = False
+        self._ticket = self._travel = self._quests = None
+        problems = [problem] if problem else []
+        try:
+            report = self._core.stop()
+            problems.extend(n for n in (*report.farm.values(),report.gate)
+                            if n and "Ripristino" in n)
+        except Exception as error:
+            problems.append(_message(error))
+        if self._restore_robot:
+            folder,before,digest = self._restore_robot
+            try:
+                data = self._context()
+                _check(self._role in ("solo","host") and data["folder"]==folder)
+                self._robot = live.apply_robot(folder,before,digest).tuning
+                self._restore_robot = None
+            except Exception:
+                problems.append("Ripristino di Deathtrap non confermato. Riavvia BL2.")
+        self._emit(action," ".join(problems) or "Mod disattivate.",ok=not problems)
+
+    def _tune(self,data,choice):
+        state = live.inspect(data,deathtrap.inspect_game(data))[0]
+        _check(state.compatible and state.digest,state.detail)
+        target = choice or deathtrap.DEFAULT
+        if target!=state.tuning:
+            original = state.tuning
+            if self._restore_robot and self._restore_robot[2]==state.digest:
+                original = self._restore_robot[1]
+            _check(not self._interrupt.is_set(),"Regolazione annullata.")
+            state = live.apply_robot(data["folder"],target,state.digest)
+            self._restore_robot = ((data["folder"],original,state.digest)
+                                   if target!=original else None)
+        if target==deathtrap.DEFAULT:
+            self._restore_robot = None
+        self._robot = state.tuning
+        self._emit("robot","Dalla prossima evocazione · "+state.tuning.label())
+
+    def _dispatch(self,action,value,pressed):
+        c = self._core
+        preview = self._ticket
+        if action!="status":
+            self._ticket = None
+        data = self._context()
+        if self._interrupt.is_set():
+            if action in ("ghost","narrow"):
+                self._emit("stop_escape","Sblocco annullato.")
+            return
+        if action=="status":
+            if self._role in ("host","solo"):
+                self._robot = live.inspect(data,deathtrap.inspect_game(data))[0].tuning
+            self._emit(action,{"host":"Host","guest":"Ospite","solo":"In singolo"}.get(
+                self._role,"Menu o caricamento"))
+            return
+        if action=="assist_exit" and (c.missions_active or not self._exit_key):
+            return
+
+        # Stopping a previously authorized change remains possible after a
+        # role change. Each core restorer only touches its own original state.
+        if action=="missions" and value is False and c.single_active:
+            self._emit(action,c.single.stop())
+            return
+        disabling = (action=="farm" and value is None) or (
+            action in ("gate","missions","exit_key") and not value)
+        if not disabling:
+            if action in ("gate","exit","confirm_exit","exit_key","assist_exit"):
+                _check(self._role=="host",_HOST)
+            _check(self._role in ("solo","host"),"Entra in partita in singolo o da host.")
+
+        if action in ("gate","farm","missions"):
+            func = {"gate":c.gate,"farm":c.farm,"missions":c.set_missions}[action]
+            report = func(data,value)
+            active = {"gate":c.gate_active,"farm":c.farm_active,"missions":c.missions_active}[action]
+            self._emit(action,report.message,report=report,
+                       ok=active==bool(value) and "Ripristino" not in report.message)
+        elif action=="robot":
+            self._tune(data,value)
+        elif action=="travel":
+            self._travel = c.travel.inspect(data)
+            self._emit(action,self._travel.status,travel=self._travel)
+        elif action in ("jump","back"):
+            view,self._travel = self._travel,None
+            if action=="jump":
+                _check(view and any(p is value and p.allowed for p in view.points))
+            report = c.jump(data,value)
+            self._travel = report.travel
+            self._emit(action,report.message,report=report,travel=report.travel)
+        elif action=="quests":
+            self._quests = bl2_sdk.menu(data)
+            self._emit(action,self._quests.status,quests=self._quests)
+        elif action=="choose":
+            menu,self._quests = self._quests,None
+            _check(menu and any(q is value for q in menu.quests))
+            _check(value.dialog,"Apri la proposta e aggiorna le missioni.")
+            report = c.choose_one(data,value)
+            self._emit(action,report.message,report=report)
+        elif action in ("ghost","narrow"):
+            _check(not c.missions_active,"Concludi l’accettazione delle missioni.")
+            stop = _EscapeStop(self,action)
+            try:
+                if action=="ghost":
+                    live.ghost_for_escape(data["folder"],stop,data["pid"],on_active=stop.started)
+                else:
+                    live.narrow_for_escape(data["folder"],stop,data["pid"])
+            finally:
+                self._escape = ""
+            self._emit("stop_escape","Sblocco terminato.")
+        elif action=="exit_key":
+            self._exit_key = value
+            self._emit(action,"Spostamento con E "+("attivo." if value else "disattivato."))
+        else:
+            _check(not c.missions_active,"Concludi l’accettazione delle missioni.")
+            if action=="assist_exit":
+                _check(self._exit_key,_HOST)
+                message = party_exit.attempt_key(data,self._interrupt,pressed)
+                if message:
+                    self._emit(action,message)
+            elif action=="exit":
+                message,ticket = party_exit.inspect(data)
+                _check(ticket is not None,message)
+                self._counter += 1
+                token = str(self._counter)
+                self._ticket = token,monotonic(),ticket
+                self._emit(action,message,ticket=token)
+            elif action=="confirm_exit":
+                _check(preview and preview[0]==value and 0<=monotonic()-preview[1]<=_EXIT_TIME,
+                       "Conferma scaduta. Verifica di nuovo l’uscita.")
+                message,ticket = party_exit.inspect(data)
+                _check(ticket is not None,message)
+                _check(ticket==preview[2],"Uscita o gruppo cambiati. Verifica di nuovo.")
+                self._emit(action,party_exit.attempt(data,ticket,self._interrupt))

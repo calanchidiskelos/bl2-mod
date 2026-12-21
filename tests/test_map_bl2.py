@@ -40,6 +40,9 @@ class ReadingCase(unittest.TestCase):
     def test_utf16(self):
         for encoding in ("utf-16", "utf-16-be", "utf-16-le", "utf-8", "utf-8-sig"):
             self.log(encoding=encoding)
+            # NTFS last-write time can briefly lead the clock in Python 3.12.
+            stamp = self.started + 15
+            os.utime(self.file,(stamp,stamp))
             data = m.detect(102)
             self.assertEqual(data["source"], "live")
             self.assertEqual(data["map"], "ThresherRaid_P")

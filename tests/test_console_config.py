@@ -185,3 +185,67 @@ class ConsoleConfigTests(unittest.TestCase):
             with self.assertRaises(PatchError):
                 cfg.install()
         self.assertFalse(self.backups.exists())
+
+    def test_native_migration_preserves_f6_history_layout_encoding_and_backups(self):
+        for bom,codec in ((b"","cp1252"),(codecs.BOM_UTF16_LE,"utf-16-le")):
+            with self.subTest(codec=codec):
+                original = bom+_STOCK.replace("prova","già").encode(codec)
+                self.path.write_bytes(original)
+                cfg.install()
+                old = self.path.read_bytes()[len(bom):].decode(codec)
+                old = old.replace("Desc=", "Desc = ").replace("già","F7 già")
+                old = old.replace("ConsoleKey=F6","ConsoleKey=F6 ; F7")
+                before = bom+old.encode(codec)
+                self.path.write_bytes(before)
+                self.assertTrue(cfg.migrate_native())
+                updated = self.path.read_bytes()
+                expected = old
+                self.assertEqual(dict(cfg.SUGGESTIONS).keys(),dict(cfg.NATIVE).keys())
+                for cmd,label in cfg.NATIVE:
+                    self.assertNotIn("F7",label)
+                    self.assertIn("Invio",label)
+                    expected = expected.replace(dict(cfg.SUGGESTIONS)[cmd],label)
+                self.assertEqual(updated,bom+expected.encode(codec))
+                backups = {p.read_bytes() for p in self.backups.iterdir()}
+                self.assertTrue({original,before} <= backups)
+                with patch.object(cfg,"_replace") as write:
+                    self.assertTrue(cfg.migrate_native())
+                    write.assert_not_called()
+                self.assertTrue(cfg.migrate_native(remove=True))
+                restored = _STOCK.replace("prova","F7 già").replace("Desc=", "Desc = ")
+                restored = restored.replace("ConsoleKey=Undefine","ConsoleKey=Undefine ; F7")
+                self.assertEqual(self.path.read_bytes(),bom+restored.encode(codec))
+                self.assertFalse(cfg.migrate_native(remove=True))
+
+    def test_migration_skips_missing_or_foreign_settings_and_partial_edits(self):
+        self.path.unlink()
+        self.assertFalse(cfg.migrate_native())
+        self.assertFalse(self.path.exists())
+        stock = _STOCK.encode()
+        legacy = cfg._plan(stock)[1]
+        native = cfg._plan(stock,cfg.NATIVE)[1]
+        for data in (stock, stock.replace(b"Undefine",b"F6"), b"broken",
+                     legacy.replace(b"F7",b"F8",1), native.replace(b"Invio",b"F7",1),
+                     native.replace(b"ConsoleKey=F6",b"ConsoleKey=Tab"),
+                     native.replace(b"BL2 Mod",b"Edited",1)):
+            self.path.write_bytes(data)
+            self.assertFalse(cfg.migrate_native())
+            self.assertFalse(cfg.migrate_native(remove=True))
+            self.assertEqual(self.path.read_bytes(),data)
+        self.path.write_bytes(legacy)
+        self.assertFalse(cfg.migrate_native(remove=True))
+        self.assertEqual(self.path.read_bytes(),legacy)
+        self.assertFalse(self.backups.exists())
+
+    def test_migration_declines_running_game_or_failed_backup_and_replace(self):
+        cfg.install()
+        before = self.path.read_bytes()
+        self.pid.side_effect = [None,55]
+        self.assertFalse(cfg.migrate_native())
+        self.pid.side_effect = None
+        with patch.object(cfg,"_backup",side_effect=PatchError("unavailable")):
+            self.assertFalse(cfg.migrate_native())
+        with patch.object(cfg.os,"replace",side_effect=PermissionError()):
+            self.assertFalse(cfg.migrate_native())
+        self.assertEqual(self.path.read_bytes(),before)
+        self.assertEqual(list(self.path.parent.iterdir()),[self.path])

@@ -4,30 +4,12 @@ from threading import Thread
 from time import monotonic
 import tkinter as tk
 
+from console_hints import SUGGESTIONS
 from controls import PACKS, VERSION
 from deathtrap import PatchError
 import solo_bl2 as live
 import willow_console
 
-# UE3 reads these entries from [Engine.Console]. ASCII keeps existing INI
-# encodings intact. BL2 owns the edit line. F7 never simulates Enter.
-_COMMANDS = (
-    ("stato", "Stato della sessione e delle mod"),
-    ("aiuto", "F7 legge il comando locale. Evita Invio in cooperativa"),
-    ("farm on", "Attiva Nemici e bottino con i valori del pannello"),
-    ("farm off", "Disattiva Nemici e bottino"),
-    ("basta on", "Attiva Basta Uno per il gruppo"),
-    ("basta off", "Disattiva Basta Uno"),
-    ("loot", "Mostra le tabelle di bottino attive"),
-    ("farm", "Apri le impostazioni di Nemici e bottino"),
-    ("deathtrap", "Apri i controlli di Deathtrap"),
-    ("teleport", "Apri le destinazioni del teletrasporto"),
-    ("missioni", "Apri le missioni secondarie"),
-    ("sblocco", "Apri i controlli di Noclip"),
-    ("sessione", "Apri la gestione della sessione"),
-    ("registro", "Apri il registro dei comandi"),
-)
-SUGGESTIONS = tuple(("bl2 "+key, "BL2 Mod | F7 | "+hint) for key,hint in _COMMANDS)
 _VALID = frozenset(command for command,_ in SUGGESTIONS)
 _PAGES = {"registro":2, "sessione":5, "sblocco":6, "teleport":8, "missioni":9}
 _CHANGES = {"farm on", "farm off", "basta on", "basta off"}

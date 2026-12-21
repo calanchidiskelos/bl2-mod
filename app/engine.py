@@ -57,8 +57,9 @@ class Report:
 
 class Engine:
     """Keep local tools separate from rules controlled by the verified host."""
-    def __init__(self):
+    def __init__(self, *, remember_farm=True):
         from teleport import Navigator
+        self._remember_farm = remember_farm
         self.travel = Navigator()
         self.missions = mission_auto.SideQuests()
         self.single = single_quest.SingleQuest()
@@ -180,7 +181,8 @@ class Engine:
                 zone = self._loaded_zone(session,player)
                 stamp = auto_collect._process(session)
             backup = _backup()
-            mod_config.write("farm", choice)
+            if self._remember_farm:
+                mod_config.write("farm", choice)
             self._notes = {}
             self._farm_session = steam.get("pid"),steam.get("folder"),player,stamp
             self._zone,self._choice = zone,choice

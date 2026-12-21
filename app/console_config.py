@@ -11,7 +11,7 @@ import re
 import tempfile
 from threading import RLock
 
-from admin_console import SUGGESTIONS
+from console_hints import NATIVE, SUGGESTIONS
 from deathtrap import PatchError
 import map_bl2
 import save_backup
@@ -46,16 +46,17 @@ def _decode(data):
     return b"","latin-1",data.decode("latin-1")
 
 
-def _plan(data):
-    """Return the recognized status and the inverse image for that state."""
+def _plan(data, hints=SUGGESTIONS, *, migrate=False):
+    """Return state and its inverse image, or rewrite only recognized F7 descriptions."""
     bom,codec,text = _decode(data)
     if "\0" in text:
         raise ValueError
     # Do not use ConfigParser. UE3 repeats the same key for each list item.
     lines = re.findall(r'[^\r\n]*(?:\r\n?|\n|\Z)',text)[:-1]
-    expected = {command:desc.rstrip(" ") for command,desc in SUGGESTIONS}
-    if not expected or len(expected)!=len(SUGGESTIONS):
+    expected = dict(hints)
+    if not expected or len(expected)!=len(hints):
         raise ValueError
+    changes = dict(NATIVE) if migrate else {}
     inside = found = False
     section = ""
     key = None
@@ -85,6 +86,10 @@ def _plan(data):
                     or expected.get(entry[1])!=entry[2].rstrip(" ")):
                 return "conflict",None
             entries[entry[1]] = i
+            if migrate:
+                # Preserve spacing, line position and the original line ending.
+                pos = entry.start(2)
+                lines[i] = raw[:pos]+changes[entry[1]]+raw[pos+len(expected[entry[1]]):]
     if not key:
         return "unavailable",None
     i,match = key
@@ -95,12 +100,13 @@ def _plan(data):
         newline = re.search(r'\r\n?|\n',lines[i]) or re.search(r'\r\n?|\n',text)
         # Insert before the key so even a file with no final newline round-trips.
         lines[i:i] = [f'ManualAutoCompleteList=(Command="{cmd}",Desc="{hint}")'+newline[0]
-                      for cmd,hint in SUGGESTIONS]
+                      for cmd,hint in hints]
     elif match[1]=="F6" and entries.keys()==expected.keys():
         state = "ready"
-        lines[i] = lines[i][:a]+"Undefine"+lines[i][b:]
-        removed = set(entries.values())
-        lines = [line for j,line in enumerate(lines) if j not in removed]
+        if not migrate:
+            lines[i] = lines[i][:a]+"Undefine"+lines[i][b:]
+            removed = set(entries.values())
+            lines = [line for j,line in enumerate(lines) if j not in removed]
     else:
         return "conflict",None
     return state,bom+"".join(lines).encode(codec)
@@ -204,3 +210,27 @@ def install():
 
 def restore():
     return _change(False)
+
+
+def migrate_native(remove=False):
+    """Best effort. Never enable an unconfigured console or alter custom bindings."""
+    with _LOCK:
+        try:
+            _closed()
+            path = _path()
+            stamp,before = save_backup._read(path,_LIMIT)
+            state,after = _plan(before,NATIVE)
+            if remove:
+                if state!="ready" or _plan(after,NATIVE)[0]!="missing":
+                    return False
+            elif state=="ready":
+                return True
+            else:
+                legacy,after = _plan(before,migrate=True)
+                if legacy!="ready" or _plan(after,NATIVE)[0]!="ready":
+                    return False
+            _backup(before)
+            _replace(path,stamp,before,after)
+            return True
+        except (OSError,ValueError,RuntimeError):
+            return False

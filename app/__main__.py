@@ -561,60 +561,8 @@ def make_window():
 
 
 def main():
-    if sys.argv[1:] == ["--check"]:
-        # Local preflight, safe for the console launcher and automated testing.
-        if not PACKS:
-            raise SystemExit("Nessuna mod valida nella cartella mods.")
-        system = steam_bl2.probe()
-        area = map_bl2.detect(system.get("pid"),folder=system.get("folder"))
-        dt=deathtrap.inspect_game(system)
-        print(json.dumps({"programma":"BL2 Mod", "versione":VERSION,
-                          "python":sys.version.split()[0], "tk":tk.TkVersion,
-                          "motore":"esterno indipendente", "controllo":"sola lettura",
-                          "ruolo":"pannello F8" if panel_install.is_installed_copy() else "gestore",
-                          "installazione":panel_install.inspect(system), "console_f6":console_config.status(),
-                          "mod":[p.key for p in PACKS], "manifest_non_validi":INVALID,
-                          "steam":system["status"], "fonte_mappa":area["source"],
-                          "mappa":area["map"], "deathtrap":dt.detail,
-                          "strumenti":["teletrasporto","missioni","sblocco","sessione"]}))
-        valid=not INVALID and len(PACKS)==3 and {p.kind for p in PACKS}=={"farm","party_gate","deathtrap"}
-        raise SystemExit(0 if valid else 1)
-    if sys.argv[1:]:
-        raise SystemExit("Comando non riconosciuto. Avvia il pannello senza argomenti o usa --check.")
-    root,scale=make_window()
-    if not PACKS:
-        root.withdraw()
-        messagebox.showerror("BL2 Mod","Nessuna mod valida. Verifica che la cartella mods si trovi accanto ad app.")
-        root.destroy()
-        return
-    if not panel_install.is_installed_copy():
-        manager.Manager(root,scale)
-        root.mainloop()
-        return
-    active=manager.running()
-    if active:
-        root.withdraw()
-        messagebox.showinfo("BL2 Mod","Chiudi il vecchio pannello per usare questa versione." if active=="old"
-                            else "Pannello già aperto. Premi F8 in Borderlands 2.",parent=root)
-        root.destroy()
-        return
-    root.title(manager.PANEL_TITLE)
-    dashboard=Dashboard(root,scale)
-    overlay=Overlay(root,dashboard)
-    if console_config.status()=="ready":
-        dashboard.console_f6=True
-        overlay.admin=admin_console.Admin(overlay)
-        dashboard.add("Console F6 pronta. Digita bl2 stato e premi F7. Evita Invio.")
-    dashboard.return_to_game=overlay.return_to_game
-    try:
-        overlay.start()
-        root.mainloop()
-    finally:
-        overlay.stop()
-        dashboard.stop_ghost.set()
-        if dashboard.ghost_worker is not None and dashboard.ghost_worker.is_alive():
-            dashboard.ghost_worker.join()
-        dashboard.engine.stop()
+    from installer_main import main as install
+    install()
 
 
 if __name__=="__main__":

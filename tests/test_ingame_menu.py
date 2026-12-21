@@ -1,0 +1,257 @@
+"""F8 dialog navigation with synthetic replies. No SDK or live inputs."""
+from dataclasses import replace
+from pathlib import Path
+import sys
+import unittest
+from unittest.mock import Mock,call,patch
+
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"app"))
+from ingame import menu as ui
+from ingame.runtime import Reply
+from admin_console import SUGGESTIONS
+from bl2_sdk import Menu as Offers, Quest
+from mission_unknown import Unknown
+from teleport import Point, View
+
+
+class NativeMenuTests(unittest.TestCase):
+    def setUp(self):
+        self.worker = Mock()
+        self.request = self.worker.request
+        self.request.return_value = True
+        with patch("engine.read_farm",side_effect=AssertionError("No desktop presets")):
+            self.m = ui.Menu(self.worker)
+        self.request.assert_not_called()
+
+    def display(self,page):
+        self.assertIsInstance(page,ui.Page)
+        self.assertIs(self.m.page,page)
+        self.assertTrue(self.m.visible and not self.m.suspended)
+        self.assertTrue(1<=len(page.buttons)<=5)
+        self.assertTrue(all(isinstance(label,str) and label for label in page.buttons))
+        return page
+
+    def answer(self,action="status",role="host",**kwargs):
+        return self.m.refresh(Reply(action,kwargs.pop("ok",True),kwargs.pop("message","OK"),
+                                    role=role,**kwargs))
+
+    def start(self,role="host",line=None,**kwargs):
+        self.display(self.m.command(line) if line else self.m.home())
+        self.assertEqual(self.m.awaiting,"status")
+        self.request.assert_called_with("status",None)
+        self.request.reset_mock()
+        return self.display(self.answer(role=role,**kwargs))
+
+    def click(self,*labels):
+        for label in labels:
+            page = self.display(self.m.page)
+            matches = ([page.buttons.index(label)] if label in page.buttons else
+                       [i for i,name in enumerate(page.buttons) if name.startswith(label)])
+            self.assertEqual(len(matches),1,(label,page))
+            self.m.select(matches[0])
+        return self.m.page
+
+    def test_open_never_activates_and_close_discards_pending_results(self):
+        self.m.home()
+        self.m.close()
+        self.assertIsNone(self.answer())
+        self.assertFalse(self.m.visible)
+        self.assertIsNone(self.m.select(0))
+        self.request.assert_called_once_with("status",None)
+
+    def test_all_console_commands_require_no_implicit_mod_changes(self):
+        for command,_ in SUGGESTIONS:
+            with self.subTest(command=command):
+                self.start(line=command.upper())
+                for args in self.request.call_args_list:
+                    self.assertIn(args.args[0],("travel","quests"))
+                self.m.close()
+                self.request.reset_mock()
+        for line in ["bl2","bl2 foo","bl2 farm on;exit","bl2 stato\n","farm on",1]:
+            self.assertIsNone(self.m.command(line))
+        self.request.assert_not_called()
+
+    def test_menu_and_guest_cannot_activate(self):
+        for role in ("guest","waiting"):
+            for name in ("bl2 farm on","bl2 basta on","bl2 teleport"):
+                page = self.start(role,line=name)
+                self.assertNotIn("Conferma",page.buttons)
+                self.request.assert_not_called()
+            self.start(role)
+            for name in ("Nemici e bottino","Basta Uno","Deathtrap"):
+                page = self.click(name)
+                self.assertEqual(page.title,"Non disponibile")
+                self.request.assert_not_called()
+                self.click("Indietro")
+        self.assertIn("host",self.start("solo",line="bl2 basta on").message)
+        self.start("solo")
+        self.assertIn("host",self.click("Basta Uno").message)
+        self.request.assert_not_called()
+
+    def test_farm_single_button_fixed_preset_shows_actual_state(self):
+        page = self.start("solo")
+        self.assertEqual(page.buttons[:3],("Nemici e bottino ×3  ·  OFF","Basta Uno  ·  OFF",
+                                           "Deathtrap  ·  OFF"))
+        self.click("Nemici e bottino")
+        self.request.assert_called_once_with("farm",ui.FarmSettings(3,3,True,True,True))
+        self.assertEqual(self.m.awaiting,"farm")
+        self.assertNotIn("Conferma",self.m.page.buttons)
+        page = self.display(self.answer("farm","solo",farm=True))
+        self.assertEqual(page.buttons[0],"Nemici e bottino ×3  ·  ON")
+        self.click("Nemici e bottino")
+        self.request.assert_called_with("farm",None)
+        page = self.display(self.answer("farm","solo",farm=False))
+        self.assertTrue(page.buttons[0].endswith("OFF"))
+
+    def test_console_presets_show_status_or_require_explicit_confirmation(self):
+        for line in ("bl2 farm","bl2 deathtrap"):
+            self.assertEqual(self.start(line=line).title,"Stato delle mod")
+            self.request.assert_not_called()
+        page = self.start(line="bl2 farm on")
+        self.assertEqual(page.buttons,("Annulla","Conferma"))
+        self.assertIn("squadra",page.message)
+        self.click("Annulla")
+        self.request.assert_not_called()
+        self.start(line="bl2 farm on")
+        self.click("Conferma")
+        self.request.assert_called_once_with("farm",ui.FarmSettings())
+        self.start(line="bl2 farm off",farm=True)
+        self.request.assert_not_called()
+        self.click("Conferma")
+        self.request.assert_called_once_with("farm",None)
+
+    def test_loss_of_authority_invalidates_pending_confirmation(self):
+        self.start(line="bl2 basta on")
+        self.assertEqual(self.m.page.buttons[1],"Conferma")
+        page = self.display(self.answer("tick",role="guest"))
+        self.assertNotIn("Conferma",page.buttons)
+        self.m.select(1)
+        self.request.assert_not_called()
+
+    def test_group_gate_single_button_and_global_reset_with_confirmation(self):
+        page = self.start()
+        self.assertIn("squadra",page.message)
+        self.click("Basta Uno")
+        self.request.assert_called_once_with("gate",True)
+        page = self.display(self.answer("gate",gate=True))
+        self.assertTrue(page.buttons[1].endswith("ON"))
+        self.click("Basta Uno")
+        self.request.assert_called_with("gate",False)
+        self.display(self.answer("gate",gate=False))
+        self.click("Altri","Disattiva tutto")
+        self.request.assert_called_with("gate",False)
+        self.click("Conferma")
+        self.request.assert_called_with("stop",None)
+
+    def test_robot_switch_uses_actual_preset_and_returns_to_main(self):
+        for current in (None,ui.Tuning(),ui.Tuning(100,100,15)):
+            page = self.start(robot=current)
+            self.assertEqual(page.buttons[2],"Deathtrap  ·  OFF")
+            self.click("Deathtrap")
+            self.request.assert_called_once_with("robot",ui.Tuning(100,100,10))
+            page = self.display(self.answer("robot",robot=ui.Tuning(100,100,10)))
+            self.assertEqual(page.buttons[2],"Deathtrap  ·  ON")
+            self.click("Deathtrap")
+            self.request.assert_called_with("robot",None)
+            page = self.display(self.answer("robot",robot=ui.Tuning()))
+            self.assertEqual(page.buttons[2],"Deathtrap  ·  OFF")
+
+    def test_related_commands_share_movement_and_mission_pages(self):
+        self.start()
+        page = self.click("Spostamenti")
+        self.assertEqual(page.buttons,("Teletrasporto","Sblocco","Sessione e cambio mappa"))
+        for name in ("Sblocco","Sessione"):
+            self.click(name)
+            self.assertEqual(self.m.back().title,"Spostamenti")
+        self.click("Teletrasporto")
+        self.display(self.answer("travel",travel=View("Nessuna destinazione")))
+        self.assertEqual(self.m.back().title,"Spostamenti")
+        self.assertEqual(self.m.back().title,"BL2 Mod")
+        self.assertEqual(self.click("Altri","Missioni").title,"Missioni secondarie")
+        self.assertEqual(self.m.back().title,"Altri comandi")
+        self.request.assert_called_once_with("travel",None)
+
+    def test_zone_echo_and_paging_keep_exact_destinations(self):
+        base = Point("k",(10,0,0),"Hammerlock","Zona",10,True,"Arrivo valido",(10,0,0),radius=100)
+        points = tuple(replace(base,key=str(i),label=f"Area {i}") for i in range(8))
+        echo = replace(base,key="e",category="echo",label="ECHO",allowed=False,radius=0)
+        view = View("Rilevate",points=(*points,echo),can_return=True)
+        self.start(line="bl2 teleport")
+        self.request.assert_called_once_with("travel",None)
+        self.display(self.answer("travel",travel=view))
+        self.click("Registrazioni","—","Indietro")
+        self.m.back()
+        self.click("Obiettivi","Successiva")
+        self.assertEqual(len(self.m.page.buttons),5)
+        self.click("Successiva","Zona  ·  Area 7","Annulla","Zona  ·  Area 7")
+        self.assertIsNone(self.click("Conferma"))
+        self.assertFalse(self.m.visible)
+        self.assertEqual(self.request.call_args.args[0],"jump")
+        self.assertIs(self.request.call_args.args[1],points[-1])
+
+    def test_unknowns_and_distant_offers_are_informational(self):
+        q = Quest("A","Secondaria","Bacheca",200,False)
+        other = replace(q,key="B",title="Proposta",dialog=True)
+        offers = Offers((q,other),"Zona",(Unknown(1,"Ignoto","Berg"),),"Ignote")
+        self.start(line="bl2 missioni")
+        self.assertIsNone(self.click("Ignote"))
+        self.assertTrue(self.m.suspended and self.m.visible)
+        self.display(self.answer("quests",quests=offers))
+        self.click("Ignoto","Indietro")
+        self.m.back()
+        self.click("Proposte")
+        self.display(self.answer("quests",quests=offers))
+        self.click("Secondaria","Indietro","Accetta")
+        self.assertEqual(self.request.call_args_list,[call("quests",None)]*2)
+        self.assertIsNone(self.click("Conferma"))
+        self.assertIs(self.request.call_args.args[1],other)
+        self.assertEqual(self.request.call_args.args[0],"choose")
+
+    def test_dialog_automation_closes_menu_on_activation(self):
+        self.start(line="bl2 missioni")
+        self.assertIsNone(self.click("Accetta in","Conferma"))
+        self.request.assert_called_once_with("missions",True)
+        self.start(line="bl2 missioni",missions=True)
+        self.click("Accetta in dialogo  ·  ON","Conferma")
+        self.request.assert_called_once_with("missions",False)
+
+    def test_host_exit_preview_and_shortcut_are_separate(self):
+        self.start(line="bl2 sessione")
+        self.assertIsNone(self.click("Verifica"))
+        self.assertTrue(self.m.suspended)
+        self.display(self.answer("exit",ticket="new"))
+        self.assertIsNone(self.click("Conferma"))
+        self.assertEqual(self.request.call_args_list,[call("exit",None),call("confirm_exit","new")])
+        self.start(line="bl2 sessione")
+        self.click("Viaggio con E  ·  OFF","Conferma")
+        self.request.assert_called_once_with("exit_key",True)
+
+    def test_f8_can_stop_noclip_even_while_runtime_is_busy(self):
+        self.start(line="bl2 sblocco")
+        self.assertIsNone(self.click("Noclip","Conferma"))
+        self.assertIsNone(self.answer("ghost",escape="ghost"))
+        self.display(self.m.home())
+        self.click("Disattiva","Conferma")
+        self.assertEqual(self.request.call_args_list,[call("ghost",None),call("stop_escape",None)])
+        self.display(self.answer("stop_escape"))
+        self.assertFalse(self.m.awaiting)
+
+    def test_back_and_invalid_selections_do_not_submit(self):
+        self.start(line="bl2 farm on")
+        for value in (True,False,-1,88,"1"):
+            self.assertIs(self.m.select(value),self.m.page)
+        self.m.back()
+        self.m.back()
+        self.assertIsNone(self.m.back())
+        self.request.assert_not_called()
+
+    def test_failed_or_busy_requests_require_explicit_retry(self):
+        self.start()
+        self.click("Spostamenti","Teletrasporto")
+        page = self.display(self.answer("travel",ok=False,message="Attendi"))
+        self.assertEqual(page.message,"Attendi")
+        self.request.return_value = False
+        self.click("Indietro","Spostamenti","Teletrasporto")
+        self.assertFalse(self.m.awaiting)
+        self.assertFalse(self.m.suspended)
+        self.assertIn("Attendi",self.m.page.message)
