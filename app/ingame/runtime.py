@@ -19,6 +19,8 @@ import solo_bl2 as live
 import steam_bl2
 import teleport
 from deathtrap import PatchError
+from .fast_travel import FastTravel
+from .container_loot import ContainerLoot
 
 
 @dataclass(frozen=True)
@@ -109,6 +111,9 @@ class Runtime:
         self._busy = self._escape = self._character = ""
         self._role = "waiting"
         self._exit_key = False
+        self._fast_travel = FastTravel()
+        self._containers = ContainerLoot()
+        self._collect_for = None
         self._counter = 0
         self._ticket = self._travel = self._quests = None
         self._remote = None
@@ -173,7 +178,14 @@ class Runtime:
             self._busy = "assist_exit"
             self._interrupt.clear()
             self._queue.put(("assist_exit",ticket,pressed))
-            return True,""
+            return bool(ticket.menus),""
+
+    def service_travel(self,get_pc):
+        return self._fast_travel.update(get_pc)
+
+    def service_loot(self,get_pc):
+        if not (self._busy or self._closing or self._stopping or self._interrupt.is_set()):
+            return self._containers.update(get_pc,self._collect_for)
 
     def drain(self):
         with self._lock:
@@ -236,6 +248,7 @@ class Runtime:
 
     def _emit(self,action,message,*,ok=True,report=None,travel=None,quests=None,ticket=""):
         c = self._core
+        self._collect_for = c.collection_identity if self._role in ("solo","host") else None
         report = report or c.report()
         m = c.mission_status
         notes = tuple(filter(None,(*report.farm.values(),report.gate,report.info,m.last,m.note)))
@@ -442,7 +455,11 @@ class Runtime:
             # The same worker polls dialog automation. An idle ON switch can
             # coexist with travel. A selected mission or open dialog cannot.
             _check(self._exit_key and not c.single_active,_STALE)
-            self._emit(action,party_exit.intercepted(data,value,self._interrupt,pressed))
+            try:
+                message = party_exit.intercepted(data,value,self._interrupt,pressed,self._fast_travel.arm)
+            finally:
+                self._fast_travel.cancel()
+            self._emit(action,message)
         else:
             _check(not c.single_active,"Concludi l’accettazione della missione.")
             if action=="exit":

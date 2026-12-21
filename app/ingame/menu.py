@@ -165,7 +165,7 @@ class Menu:
             ("Deathtrap ×100  ·  "+_flag(robot),partial(self._toggle,"robot",None if robot else _ROBOT)),
             ("Spostamenti",self._movement),("Missioni e gestione mod",self._more)],tips=(
                 "Triplica nemici comuni ed estrazioni di bottino. Ogni compagno aggiunge 1 al moltiplicatore. "
-                "Equipaggiamento dal blu in su dove possibile e raccolta automatica delle risorse.",
+                "Equipaggiamento dal blu in su dove possibile. Raccoglie risorse anche nei contenitori aperti vicini.",
                 "Nelle aree compatibili un solo giocatore può avviare l’evento senza aspettare la squadra. "
                 "Chi resta indietro può trovare la porta chiusa.",
                 "Moltiplica per 100 salute e danni di Deathtrap dalla prossima evocazione. Serve Gaige in squadra.",
@@ -298,7 +298,7 @@ class Menu:
              partial(self._instant,"exit_key",enable,self._session))
         ],self._movement,tips=(
             "Verifica la destinazione prima di spostare l’intera squadra.",
-            "Premendo E all’uscita puoi spostare il gruppo anche se qualcuno è nei menu. Avvisa i compagni."))
+            "Premi e rilascia E all’uscita. Accelera il conto alla rovescia anche con compagni nei menu. Avvisali prima."))
 
     def _exit(self):
         reason = self._denied("exit",None)

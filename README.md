@@ -1,4 +1,4 @@
-# BL2 Mod 0.7.1
+# BL2 Mod 0.7.2
 
 Menu interno sperimentale per **Borderlands 2 su Steam, Windows, build 9218157**. Il desktop serve per installare, verificare, aggiornare e rimuovere i file. Durante la partita basta avviare il gioco da Steam.
 
@@ -15,7 +15,7 @@ Il caricatore locale, UnrealSDK e Python vengono caricati nel processo del gioco
 
 Le mod partono **OFF**. Premi il numero accanto a una voce per attivarla, disattivarla o aprirla. Puoi anche usare le frecce e **Invio** oppure muovere il puntatore del pannello e fare clic. Per le azioni con conferma, il numero seleziona la risposta e **Invio** la conferma. **Esc** torna indietro e **F8** chiude il pannello. In cooperativa solo l’host può attivare le modifiche. Prima di attivarle avvisa la squadra.
 
-- **Nemici e bottino ×3** unisce aumento dei nemici comuni, varianti, estrazioni di equipaggiamento, filtro casuale dal blu in su e raccolta automatica delle risorse compatibili al contatto. Il profilo è fisso. Le vecchie preferenze del programma desktop vengono ignorate.
+- **Nemici e bottino ×3** unisce aumento dei nemici comuni, varianti, estrazioni di equipaggiamento, filtro casuale dal blu in su e raccolta automatica delle risorse compatibili. Il profilo è fisso. Le vecchie preferenze del programma desktop vengono ignorate.
 - **Raduno con un giocatore** consente a un giocatore di soddisfare i controlli di raduno riconosciuti. Richiede un host e almeno un compagno. Alcune porte ed eventi dipendono anche da altri requisiti di missione.
 - **Deathtrap** porta a ×100 salute e danni dalla prossima evocazione. La velocità rimane normale. Serve Gaige nella squadra e il file originale di Deathtrap.
 
@@ -28,6 +28,10 @@ Le mod partono **OFF**. Premi il numero accanto a una voce per attivarla, disatt
 
 La mod applica il moltiplicatore agli incontri comuni riconosciuti, anche misti con Badass. Esclude boss, unici e incontri di missione riconosciuti. Il gioco può limitare i nemici simultanei, gli spazi delle casse e le rarità disponibili al livello corrente. Aumentare sia i nemici sia le estrazioni può generare molto bottino e ridurre le prestazioni.
 
+Il bottino casuale segue le tabelle disponibili per ciascuna fonte. Un oggetto di un DLC può comparire se il gioco lo prevede in una tabella condivisa. La mod non importa rarità assenti o ricompense esclusive da altre mappe. Due tabelle generali compatibili danno più peso alle mod di classe e alle reliquie. Per queste ultime usano il gruppo di reliquie blu già previsto dal gioco. Restano validi i requisiti di progressione. Il peso di un’estrazione non garantisce il rilascio.
+
+La raccolta al contatto si affianca alla raccolta di risorse visibili nei contenitori già aperti. In singolo o da host avvicinati entro la distanza d’interazione del gioco, fino a 512 unità. BL2 verifica disponibilità e capienza per munizioni, denaro, eridio e consumabili riconosciuti. Equipaggiamento, acquisti e oggetti di missione restano manuali. La raccolta a distanza dai contenitori riguarda il personaggio locale dell’host.
+
 Le tabelle condivise modificate dall’host si applicano anche se il colpo finale è di un compagno. Il filtro copre i nuovi rilasci dalle tabelle riconosciute di nemici, casse, armadietti, cassonetti e mucchi di rifiuti. Protegge ricompense e rilasci di missione individuati. Gli oggetti lasciati dai giocatori, le armi già equipaggiate dai nemici e le tabelle sconosciute possono conservare la rarità originale. Non viene eliminato l’equipaggiamento già a terra o nello zaino. Per verificare la copertura apri **Missioni e gestione mod → Stato delle mod e registro → Resoconto di nemici e bottino**.
 
 ## Spostamenti
@@ -35,7 +39,7 @@ Le tabelle condivise modificate dall’host si applicano anche se il colpo final
 - **F8 → 4 → 1** apre Teletrasporto anche con la mappa chiusa. Scegli un **Rombo** o **Rombo zona** della missione seguita e conferma. Le righe con un trattino spiegano perché manca un arrivo verificato. Se cambi obiettivo usa **Aggiorna**. L’elenco include anche uscite, stazioni, Catch-A-Ride, registrazioni ECHO e ritorno alla partenza quando disponibili. In cooperativa si sposta solo l’host. Il teletrasporto può saltare eventi o portarti vicino a ostacoli.
 - Nella mappa di BL2 evidenzia un rombo, un obiettivo di zona, una stazione, un’uscita o un Catch-A-Ride. Con il nome visibile premi **T** e conferma entro 15 secondi mantenendo la selezione. Deve esserci una sola corrispondenza con un punto di arrivo verificato.
 - **F8 → 4 → 2** offre Noclip fino alla disattivazione o al cambio di personaggio e un passaggio stretto per 8 secondi. Premi F8 su terreno libero per fermare Noclip.
-- **F8 → 4 → 3** apre **Cambio mappa in gruppo**. Con **Viaggio con E** su ON, chiudi i tuoi menu, mira a un’uscita con **[E] Spostamento**, premi e rilascia E una volta e mantieni la mira. Se un compagno ha un menu aperto, la mod verifica l’uscita e prova un solo viaggio. Lo spostamento riguarda l’intera squadra e può interrompere i menu dei compagni. Attendi la fine di scambi e salvataggi. Questa opzione riguarda le uscite tra zone, non la scelta da un elenco di viaggio rapido.
+- **F8 → 4 → 3** apre **Cambio mappa in gruppo**. Con **Viaggio con E** su ON, chiudi i tuoi menu, mira a un’uscita con **[E] Spostamento**, premi e rilascia E una volta e mantieni la mira. Se un compagno ha un menu aperto, la mod verifica l’uscita e prova un solo viaggio. Con o senza menu aperti, la mod tenta di accelerare di 32 volte il solo conto alla rovescia verificato. Se il timer è diverso, resta la durata normale. I tempi di caricamento dipendono da BL2. Lo spostamento riguarda l’intera squadra e può interrompere i menu dei compagni. Attendi la fine di scambi e salvataggi. L’opzione è riservata alle uscite tra zone.
 
 ## Missioni e gestione mod
 

@@ -14,6 +14,8 @@ from ingame import runtime as rt
 
 
 class Core:
+    collection_identity = None
+
     def __init__(self):
         self.farm_active = self.gate_active = self.missions_active = self.single_active = False
         self.mission_status = SimpleNamespace(last="",note="")
@@ -87,7 +89,7 @@ class RuntimeTest(unittest.TestCase):
         self.narrow = fake(rt.live,"narrow_for_escape")
         self.preview = fake(rt.party_exit,"inspect",("Uscita",object()))
         self.travel = fake(rt.party_exit,"attempt","Viaggio")
-        self.capture = fake(rt.party_exit,"capture_key",object())
+        self.capture = fake(rt.party_exit,"capture_key",SimpleNamespace(menus=((1,2),)))
         self.assist = fake(rt.party_exit,"intercepted","Uscita assistita")
         self.backup = fake(rt.engine,"_backup","synthetic backup")
         self.remote = rt.mission_remote
@@ -134,6 +136,18 @@ class RuntimeTest(unittest.TestCase):
         self.assertTrue(self.app.close(timeout=2))
         self.assertTrue(self.app.close(timeout=0))
         self.assertFalse(self.app.request("farm",rt.engine.FarmSettings()))
+
+    def test_only_publish_the_collectors_live_host_or_solo_identity(self):
+        pc = Mock()
+        self.app._containers = Mock()
+        self.core.collection_identity = (100,110,120,130)
+        self.send("status")
+        self.app.service_loot(pc)
+        self.app._containers.update.assert_called_once_with(pc,self.core.collection_identity)
+        self.info.return_value = ("guest","Maya")
+        self.send("status")
+        self.app.service_loot(pc)
+        self.app._containers.update.assert_called_with(pc,None)
 
     def test_only_local_build_and_typed_requests(self):
         for action,value in (("inject",None),("farm",True),("missions",1),("gate",None),
@@ -459,7 +473,8 @@ class RuntimeTest(unittest.TestCase):
         self.assertTrue(self.app.intercept_exit(123)[0])
         self.assertTrue(self.wait("assist_exit").ok)
         self.assist.assert_called_once()
-        data,ticket,_,when = self.assist.call_args.args
+        data,ticket,_,when,arm = self.assist.call_args.args
+        self.assertEqual(arm,self.app._fast_travel.arm)
         self.assertIs(ticket,self.capture.return_value)
         self.assertEqual(data["role"],"host")
         self.assertGreaterEqual(when,before)
@@ -482,6 +497,15 @@ class RuntimeTest(unittest.TestCase):
         self.assertTrue(self.wait("assist_exit").ok)
         self.assist.assert_called_once()
         self.capture.assert_called_once()
+
+    def test_exit_with_no_guest_menu_passes_physical_e_and_monitors_countdown(self):
+        self.host()
+        self.send("exit_key",True)
+        self.capture.return_value = SimpleNamespace(menus=())
+        self.assertEqual(self.app.intercept_exit(123),(False,""))
+        self.assertTrue(self.wait("assist_exit").ok)
+        self.assist.assert_called_once()
+        self.assertEqual(self.assist.call_args.args[-1],self.app._fast_travel.arm)
 
     def test_ordinary_interaction_and_invalid_exit_pass_through(self):
         self.host()

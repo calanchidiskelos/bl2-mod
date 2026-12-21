@@ -184,7 +184,7 @@ def _restore(s,ticket,changed):
     _check(not failed,"Ripristino del menu non verificato. Fate riaprire e chiudere il menu al compagno.")
 
 
-def _watch_travel(s,ticket,stop):
+def _watch_travel(s,ticket,stop,on_countdown=None):
     """Observe one confirmed exit. No more input or changes to menu flags."""
     _,pc,_,world,_ = ticket.identity
     start = time.monotonic()
@@ -210,6 +210,10 @@ def _watch_travel(s,ticket,stop):
         # In that case the active station must belong to the confirmed pair.
         if (countdown or post) and (initiator==pc or station):
             last_active = now
+            if (on_countdown and 1<=countdown<=5 and not post and station in ticket.station[4:6]
+                    and not stop.is_set()):
+                on_countdown(ticket)
+                on_countdown = None
         elif last_active is None:
             if now-start >= _START_WINDOW:
                 return "Nessun conto alla rovescia rilevato per questa uscita. Verifica il messaggio in BL2."
@@ -248,22 +252,29 @@ def capture_key(steam,controller):
         if not target or s._class(target)!="LevelTravelStation":
             return None
         ticket = _snapshot(s,steam)
-        if not ticket.menus or ticket.identity[1]!=controller or ticket.source!=target:
+        if ticket.identity[1]!=controller or ticket.source!=target:
             return None
         _layout(s,ticket.members[0][0])
         return ticket
 
 
-def intercepted(steam,ticket,stop,pressed_at):
-    """The host's physical E was consumed. Allow one use after release and a full recheck."""
-    _check(type(ticket) is Ticket and ticket.menus and steam.get("role")=="host",_HOST)
+def intercepted(steam,ticket,stop,pressed_at,on_countdown=None):
+    """Observe the original E or replace one consumed press when a guest is in a menu."""
+    _check(type(ticket) is Ticket and steam.get("role")=="host",_HOST)
     deadline = pressed_at+2.
+    if not ticket.menus:
+        # With everybody ready the game gets the physical key directly.
+        # No writes or simulated input, even if the native exit fails.
+        _check(pressed_at<=time.monotonic()<deadline and not stop.is_set())
+        with live._session(steam["folder"]) as s:
+            _check(s.pid==steam["pid"] and tp._world(s,shared=True)[0]==ticket.identity)
+            return _watch_travel(s,ticket,stop,on_countdown)
     while True:
         _check(not stop.is_set() and live.in_foreground(steam["pid"]),_STALE)
         _check(pressed_at<=time.monotonic()<deadline,
                "Spostamento scaduto. Premi e rilascia E restando fermo davanti all’uscita.")
         if not _use_down():
-            return _send_once(steam,ticket,stop,deadline)
+            return _send_once(steam,ticket,stop,deadline,on_countdown)
         if stop.wait(.016):
             return "Tentativo annullato."
 
@@ -307,7 +318,7 @@ def attempt_key(steam,stop,pressed_at):
     return _send_once(steam,ticket,stop,deadline)
 
 
-def _send_once(steam,ticket,stop,deadline):
+def _send_once(steam,ticket,stop,deadline,on_countdown=None):
     _check(not stop.is_set() and time.monotonic()<deadline and live.in_foreground(steam["pid"]))
     with live._session(steam["folder"],change=bool(ticket.menus)) as s:
         _check(_snapshot(s,steam)==ticket)
@@ -327,6 +338,6 @@ def _send_once(steam,ticket,stop,deadline):
                    and current.idle_station==ticket.idle_station and current.label==ticket.label)
             _check(not stop.is_set() and time.monotonic()<deadline)
             keys.press("use")
-            return _watch_travel(s,ticket,stop)
+            return _watch_travel(s,ticket,stop,on_countdown)
         finally:
             _restore(s,ticket,changed)

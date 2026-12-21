@@ -84,6 +84,16 @@ class Engine:
         return any(m.active for m in self._mods.values())
 
     @property
+    def collection_identity(self):
+        """Publish only a verified collector's character and committed zone."""
+        session,zone,choice = self._farm_session,self._zone,self._choice
+        collect = self._mods["collect"]
+        if (session and zone and choice and choice.collect and collect.active
+                and collect._player==session[2]):
+            return (*session[2],zone[0])
+        return None
+
+    @property
     def active(self):
         return self.gate_active or self.farm_active or self.missions_active
 

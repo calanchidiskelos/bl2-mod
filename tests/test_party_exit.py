@@ -255,7 +255,7 @@ class ExitTests(unittest.TestCase):
 
     def test_no_interception_on_unrelated_uses_or_unsafe_state(self):
         s = self.s
-        for field,value in ((s.guest+ex._MENU,0),(s.pc+0xCA4,0),(s.pc+0xCA4,s.other)):
+        for field,value in ((s.pc+0xCA4,0),(s.pc+0xCA4,s.other)):
             with patch.dict(s.memory,{field:value}):
                 self.assertIsNone(ex.capture_key(self.steam,s.pc))
         for field,value in ((s.guest+ex._MENU,3),(s.guest+0x3DC,0x30),
@@ -264,6 +264,26 @@ class ExitTests(unittest.TestCase):
                 ex.capture_key(self.steam,s.pc)
         self.assertFalse(s.writes)
         self.keys.press.assert_not_called()
+
+    def test_fast_timer_only_armed_once_during_verified_native_countdown(self):
+        s = self.s
+        s.memory[s.guest+ex._MENU] = 0
+        ticket = ex.capture_key(self.steam,s.pc)
+        arm = Mock()
+        s.memory.update({self.game+0x48C:4,self.game+0x4A0:ticket.station[5]})
+        ex.intercepted(self.steam,ticket,self.stop,self.timer,arm)
+        arm.assert_called_once_with(ticket)
+        self.keys.press.assert_not_called()
+        self.assertFalse(s.writes)
+
+    def test_no_acceleration_if_post_countdown_already_started(self):
+        ticket = ex.capture_key(self.steam,self.s.pc)
+        arm = Mock()
+        self.keys.press.side_effect = lambda key:self.s.memory.update(
+            {self.game+0x490:2,self.game+0x4A0:ticket.station[5]})
+        ex.intercepted(self.steam,ticket,self.stop,self.timer,arm)
+        self.keys.press.assert_called_once_with("use")
+        arm.assert_not_called()
 
     def test_refuse_guest_invalid_exit_and_busy_groups_even_after_confirmation(self):
         s=self.s

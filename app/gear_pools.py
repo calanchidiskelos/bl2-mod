@@ -47,7 +47,9 @@ _DUMPSTER = "gd_itempools.lootablepools.pool_dumpster_guns"
 _DUMPSTER_GUNS = (_PISTOLS,_SMG,_WEAPONS+"shotguns",_WEAPONS+"assaultrifles",_WEAPONS+"sniperrifles")
 _NEST = "gd_itempools.treasure_nestpools.pool_nest_items"
 _GEAR = "gd_itempools.generalitempools.pool_gunsandgear"
-_SOURCES = {*_LOCKERS,_DUMPSTER,_NEST,_GEAR}
+_GROUP_GEAR = _GEAR+"dropnumplayersplusone"
+_BLUE_GEAR = "gd_itempools.enemydroppools.pool_gunsandgear_04_rare"
+_SOURCES = {*_LOCKERS,_DUMPSTER,_NEST,_GEAR,_GROUP_GEAR,_BLUE_GEAR}
 _SHARES = {"03_rare":50, "04_rare":50, "04_veryrare":35, "05_veryrare":35,
            "05_veryrare_alien":35, "05_legendary":15, "06_legendary":15,
            "07_legendarypluspearl":15}
@@ -189,7 +191,8 @@ class _Pool:
 def _inspect(s, ptr, cls, rebalance=False, lockers=None):
     name = objects.path(s, ptr)
     if lockers is not None and name.casefold() in _SOURCES:
-        lockers[name.casefold()] = (s._uint(ptr+0x20), ptr)
+        key = name.casefold()
+        lockers[key] = (s._uint(ptr+0x20), ptr) if key not in lockers else (0,0)
         return None
     if not _PARENT.fullmatch(name):
         return None
@@ -287,6 +290,78 @@ def coverage(changes):
             len({c.pool.index for c in changes if c.row in c.pool.low and c.wanted == 0.}))
 
 
+_FAMILIES = tuple("gd_itempools."+name for name in (
+    "weaponpools.pool_weapons_all","shieldpools.pool_shields_all",
+    "grenademodpools.pool_grenademods_all","classmodpools.pool_classmod_all",
+    "artifactpools.pool_artifactsall"))
+
+
+@dataclass(frozen=True)
+class _Mix:
+    """Two existing accessory rows in one stock world draw. Never touch quantity."""
+    table: enemy_loot._Table
+    children: tuple
+    init: enemy_loot._Ref
+    coefficient: float
+
+    def slot(self,s,row):
+        self.table.verify(s)
+        _check(row in (3,4))
+        child = self.children[row]
+        child.verify(s,self.table.cls)
+        ptr,bal,base,att,init,scale,flags = self.table.row(s,row)
+        _check(ptr==child.ptr and (bal,base,att,init,flags)==(0,1.,0,self.init.ptr,1)
+               and s._object(self.init.index)==init and s._class(init)=="AttributeInitializationDefinition"
+               and enemy_loot._Ref.read(s,init)==self.init
+               and s._unpack("fIIf",init+0x44)==(self.coefficient,0,0,1.))
+        return self.table.header[0]+row*_STRIDE+_SCALE,scale
+
+
+def _accessories(s,cls,sources,filtered,guard):
+    """Require the map's own blue relic draw and a filtered class-mod selector."""
+    def table(key,count):
+        entry = sources.get(key)
+        _check(entry and entry[1] and entry[1] not in guard.blocked)
+        t = enemy_loot._Table.read(s,entry[1],cls)
+        _check(t.ref.index==entry[0] and t.ref.name==key and t.header[1]==count)
+        return t
+
+    changes,links = [],[]
+    try:
+        enemy_loot._layout(s,cls)
+        witness = table(_BLUE_GEAR,5)
+        rare = enemy_loot._child(s,witness,4,"gd_itempools.artifactpools.pool_artifacts_03_rare")
+        # A stock tier can also be used by a quest. Like enemy_loot._extra,
+        # read that tier only. Never change its quantity, flags or contents.
+        _check(not s._uint(rare.ptr+0x4C)&2)
+    except (KeyError,*live._ERRORS):
+        return (),()
+    for key,count,weight,coefficient,scales in (
+            (_GEAR,12,"2_uncommon",10.,(_f32(2.2),1.)),
+            (_GROUP_GEAR,5,"3_uncommoner",5.,(1.,1.))):
+        try:
+            t = table(key,count)
+            children = tuple(enemy_loot._child(s,t,i,name) for i,name in enumerate(_FAMILIES))
+            _check(children[3].ptr in filtered and not s._uint(children[4].ptr+0x4C)&2)
+            mod = filtered[children[3].ptr]
+            _check(tuple(r[4] for r in mod.children)==(
+                "01_common","02_uncommon","04_rare","05_veryrare","06_legendary"))
+            init = enemy_loot._Ref.read(s,t.row(s,3)[4])
+            _check(init.name=="gd_balance.weighting.weight_"+weight)
+            mix = _Mix(t,children,init,coefficient)
+            _check(tuple(mix.slot(s,i)[1] for i in (3,4))==scales)
+            # Only the existing relic row changes destination. The blue pool
+            # retains its own minimum stage, DLC rules and item definitions.
+            fields = t.row(s,4)[1:]
+            link = enemy_loot.Link(t,4,children[4],rare,witness,4,fields)
+            _check(link.current(s)==children[4].ptr)
+            links.append(replace(link,fields=(*fields[:4],4.,fields[5])))
+            changes.extend(_Change(mix,i,scale,4.) for i,scale in enumerate(scales,3))
+        except (KeyError,*live._ERRORS):
+            continue
+    return tuple(changes),tuple(links)
+
+
 def _containers_verified(s, changes, lockers, current, *, dumpster=False):
     # A mix-only adjustment does not prove that the filter ran. Require
     # ownership of low-tier edits AND no positive low rows on re-reading.
@@ -356,6 +431,7 @@ class GearPools:
         self._owner = self._folder = self._player = None
         self._guard = None
         self._changed = []
+        self._mix = []
         self._links = []
         self._original_pools = {}
         self._lockers = {}
@@ -370,12 +446,15 @@ class GearPools:
             verified = _containers_verified(s, self._changed, self._lockers, current)
             regular = {link.table.ref.name for link in self._links if link.regular}
             weapons = regular & enemy_loot.WEAPON_TABLES
-            bonus = {link.table.ref.ptr for link in self._links if not link.regular}
+            bonus = {link.table.ref.ptr for link in self._links if not link.regular
+                     and link.table.ref.name not in (_GEAR,_GROUP_GEAR)}
             parts.extend((f"Blu+ {filters}", f"Mix {balanced}", f"Armi {len(weapons)}/7",
                           f"Extra {len(bonus)}/3",
                           "Casse e armadietti ✓" if verified else "Casse e armadietti parziali"))
             if regular-weapons:
                 parts.append(f"Casse e granate · {len(regular-weapons)} tabelle")
+            if self._mix:
+                parts.append(f"Reliquie e mod di classe · {len(self._mix)//2} tabelle, livello richiesto invariato")
             if _DUMPSTER in self._lockers:
                 guns = _containers_verified(s,self._changed,self._lockers,current,dumpster=True)
                 parts.append("Armi nei cassonetti ✓" if guns else "Armi nei cassonetti parziali")
@@ -417,6 +496,10 @@ class GearPools:
     def _verify_links(self,s):
         for link in self._links:
             _check(link.table.ref.ptr not in self._guard.blocked and link.current(s)==link.target.ptr)
+        for change in self._mix:
+            # Link.current already verifies the redirected relic row at its new weight.
+            if change.row==3:
+                _check(change.pool.slot(s,3)[1]==change.wanted)
 
     def start(self, steam, quantity, blue):
         with self._lock:
@@ -434,8 +517,11 @@ class GearPools:
                     changes = plan(s, quantity, blue, lockers,guard)
                     filtered = {c.pool.ptr:c.pool for c in changes if c.row in c.pool.low}
                     links = enemy_loot.plan(s,_layout(s),guard,filtered) if blue and changes else ()
+                    mix = ()
                     if blue and filtered:
                         links += loot_filter.plan(s,_layout(s),guard,filtered)
+                        mix,extra = _accessories(s,_layout(s),lockers,filtered,guard)
+                        links += extra
                     _check(live.authority(s) == player)
                     count = live.party_size(s,player)
                     target = live.group_multiplier(quantity,count)
@@ -458,6 +544,8 @@ class GearPools:
                             change.pool.validate_children(s)
                             checked.add(change.pool.ptr)
                         change.switch(s, owned=self._changed, player=player)
+                    for change in mix:
+                        change.switch(s,owned=self._mix,player=player)
                     if links:
                         enemy_loot._layout(s,_layout(s))
                         self._apply_links(s,links,player)
@@ -535,6 +623,11 @@ class GearPools:
                     for link in reversed(self._links):
                         try:
                             link.switch(s,undo=True)
+                        except (KeyError,*live._ERRORS):
+                            status = _RESTART
+                    for change in reversed(self._mix):
+                        try:
+                            change.switch(s,True)
                         except (KeyError,*live._ERRORS):
                             status = _RESTART
                     for change in reversed(self._changed):

@@ -312,7 +312,14 @@ class Bridge:
         if now-self.last_poll<.045:
             return
         self.last_poll = now
+        travel_note = self.runtime.service_travel(self._pc)
+        if travel_note:
+            self.log.info("BL2 Mod | Viaggio con E | "+str(travel_note))
         self.runtime.service_quest(self._pc,self.sdk)
+        if not (self.controls.opened or self.menu.visible or self.target or self.pending):
+            note = self.runtime.service_loot(self._pc)
+            if note:
+                self.log.info("BL2 Mod | "+str(note))
         if self.pending:
             operation,self.pending = self.pending,None
             self._dispatch(*operation)

@@ -66,6 +66,21 @@ class EngineTests(unittest.TestCase):
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
                 engine.FarmSettings(**invalid)
 
+    def test_container_pickups_require_active_collector_for_same_character(self):
+        c = self.coordinator
+        self.assertIsNone(c.collection_identity)
+        self.farm(self.steam,self.choice)
+        self.mods["collect"]._player = (1,2,3)
+        self.assertEqual(c.collection_identity,(1,2,3,12))
+        self.mods["collect"]._player = (1,4,3)
+        self.assertIsNone(c.collection_identity)
+        self.mods["collect"]._player = (1,2,3)
+        self.mods["collect"].active = False
+        self.assertIsNone(c.collection_identity)
+        self.mods["collect"].active = True
+        self.farm(self.steam,None)
+        self.assertIsNone(c.collection_identity)
+
     def test_read_and_passive_poll_never_activate_anything(self):
         self.read.return_value = self.choice
         self.assertEqual(engine.read_farm(), self.choice)
