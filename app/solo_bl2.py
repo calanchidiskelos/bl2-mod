@@ -230,7 +230,7 @@ class _Session:
         _require(tuning.values() == raw, "Valori inattesi. Nessuna modifica applicata.")
         token = sha256(struct.pack("<8I3f",self.pid,self.base,pc,pawn,world,gaige,dt,values,*raw)).hexdigest()
         _require(authority(self) == (pc,pawn,world) and _gaige_owner(self,(pc,pawn,world)) == gaige,
-                 "Squadra cambiata. Aggiorna il pannello.")
+                 "Squadra cambiata. Riapri il menu con F8.")
         if gaige != pc:
             return State(tuning,"Host · Gaige nel gruppo. Valori per la prossima evocazione.",token), locations
         note = "Gaige collegata. Valori per la prossima evocazione."
@@ -262,7 +262,7 @@ class _Session:
     def _float_change(self,address,old,new):
         _require(self._put is not None and address%4==0)
         _require(self._read(address,4) == struct.pack("<f",old),
-                 "Valore cambiato durante la prova. Aggiorna il pannello.")
+                 "Valore cambiato durante la prova. Riapri il menu con F8.")
         n = ct.c_size_t()
         data = struct.pack("<f",new)
         _require(self._put(self.handle,address,data,4,ct.byref(n)) and n.value == 4,
@@ -275,7 +275,7 @@ class _Session:
     def set_robot(self,choice,digest):
         _require(type(choice) is Tuning)
         state,fields = self.robot()
-        _require(state.digest == digest,"La sessione è cambiata. Aggiorna il pannello.")
+        _require(state.digest == digest,"La sessione è cambiata. Riapri il menu con F8.")
         changes = []
         try:
             for field,old,new in zip(fields,state.tuning.values(),choice.values()):

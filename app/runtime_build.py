@@ -11,7 +11,7 @@ _HERE = Path(__file__).absolute().parent
 _CORE = frozenset("""
     auto_collect bl2_objects bl2_sdk deathtrap den_scale drop_chance enemy_loot engine
     gear_pools loot_filter lzo1x map_bl2 mission_auto mission_keys mission_loot mission_map
-    mission_offer mission_unknown mission_use mob_observer mod_config party_exit
+    mission_offer mission_remote mission_unknown mission_use mob_observer mod_config party_exit
     party_gate save_backup single_quest solo_bl2 steam_bl2 teleport travel_echo
     travel_floor travel_stations willow_console
 """.split())

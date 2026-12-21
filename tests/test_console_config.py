@@ -19,6 +19,25 @@ _STOCK = ('[Engine.PlayerInput]\r\nBindings=(Name="F5",Command="other")\r\n'
           '[Other]\r\nConsoleKey=Other\r\nHistory=altro\r\n'
           '[UnrealEd.EditorViewportInput]\r\nBindings=(Command="EDCALLBACK LEVELPROPS",Name=F6)\r\n')
 
+# Exact autocomplete entries from the previous in-game installer. Do not
+# derive the old file from production constants, which can change together.
+_PREVIOUS = (
+    ("stato", "Stato della sessione e delle mod"),
+    ("aiuto", "Mostra i comandi della console"),
+    ("farm on", "Attiva Nemici e bottino x3"),
+    ("farm off", "Disattiva Nemici e bottino"),
+    ("basta on", "Attiva Basta Uno per il gruppo"),
+    ("basta off", "Disattiva Basta Uno"),
+    ("loot", "Mostra dettagli e bottino"),
+    ("farm", "Mostra lo stato di Nemici e bottino"),
+    ("deathtrap", "Mostra lo stato di Deathtrap"),
+    ("teleport", "Apri le destinazioni del teletrasporto"),
+    ("missioni", "Apri le missioni secondarie"),
+    ("sblocco", "Apri i controlli di Noclip"),
+    ("sessione", "Apri la gestione della sessione"),
+    ("registro", "Apri il registro dei comandi"),
+)
+
 
 class ConsoleConfigTests(unittest.TestCase):
     def setUp(self):
@@ -200,11 +219,14 @@ class ConsoleConfigTests(unittest.TestCase):
                 self.assertTrue(cfg.migrate_native())
                 updated = self.path.read_bytes()
                 expected = old
-                self.assertEqual(dict(cfg.SUGGESTIONS).keys(),dict(cfg.NATIVE).keys())
-                for cmd,label in cfg.NATIVE:
+                self.assertEqual(len(cfg.SUGGESTIONS),len(cfg.NATIVE))
+                for cmd,old_label in cfg.SUGGESTIONS:
+                    new_cmd = cmd.replace("bl2 basta ","bl2 raduno ")
+                    label = dict(cfg.NATIVE)[new_cmd]
                     self.assertNotIn("F7",label)
                     self.assertIn("Invio",label)
-                    expected = expected.replace(dict(cfg.SUGGESTIONS)[cmd],label)
+                    expected = expected.replace(f'Command="{cmd}"',f'Command="{new_cmd}"')
+                    expected = expected.replace(old_label,label)
                 self.assertEqual(updated,bom+expected.encode(codec))
                 backups = {p.read_bytes() for p in self.backups.iterdir()}
                 self.assertTrue({original,before} <= backups)
@@ -217,6 +239,33 @@ class ConsoleConfigTests(unittest.TestCase):
                 self.assertEqual(self.path.read_bytes(),bom+restored.encode(codec))
                 self.assertFalse(cfg.migrate_native(remove=True))
 
+    def test_native_rename_preserves_custom_history_formatting_and_original_backup(self):
+        cfg.install()
+        def image(rows):
+            entries = "".join(f'  ManualAutoCompleteList = (Command = "{cmd}", Desc = "{desc}   ")\n'
+                              for cmd,desc in reversed(rows))
+            custom = _STOCK.replace("History=prova","History=bl2 basta on")
+            return custom.replace("ConsoleKey=Undefine",entries+"ConsoleKey=F6").encode()
+        source = image([("bl2 "+key,"BL2 Mod | Invio | "+hint) for key,hint in _PREVIOUS])
+        self.path.write_bytes(source)
+        self.assertTrue(cfg.migrate_native())
+        self.assertEqual(self.path.read_bytes(),image(cfg.NATIVE))
+        self.assertEqual({p.read_bytes() for p in self.backups.iterdir()},{_STOCK.encode(),source})
+        for action in ("on","off"):
+            self.assertIn("Raduno con un giocatore",dict(cfg.NATIVE)["bl2 raduno "+action])
+            self.assertNotIn("bl2 basta "+action,dict(cfg.NATIVE))
+        self.assertTrue(all(k.isascii() and v.isascii() for k,v in cfg.NATIVE))
+        with patch.object(cfg,"_replace") as write:
+            self.assertTrue(cfg.migrate_native())
+            write.assert_not_called()
+
+    def test_native_remove_also_recognizes_exact_previous_set(self):
+        old = cfg._plan(_STOCK.encode(),cfg.PREVIOUS_NATIVE)[1]
+        self.path.write_bytes(old)
+        self.assertTrue(cfg.migrate_native(remove=True))
+        self.assertEqual(self.path.read_bytes(),_STOCK.encode())
+        self.assertEqual([p.read_bytes() for p in self.backups.iterdir()],[old])
+
     def test_migration_skips_missing_or_foreign_settings_and_partial_edits(self):
         self.path.unlink()
         self.assertFalse(cfg.migrate_native())
@@ -224,8 +273,13 @@ class ConsoleConfigTests(unittest.TestCase):
         stock = _STOCK.encode()
         legacy = cfg._plan(stock)[1]
         native = cfg._plan(stock,cfg.NATIVE)[1]
+        previous = cfg._plan(stock,cfg.PREVIOUS_NATIVE)[1]
         for data in (stock, stock.replace(b"Undefine",b"F6"), b"broken",
                      legacy.replace(b"F7",b"F8",1), native.replace(b"Invio",b"F7",1),
+                     previous.replace(b"bl2 basta on",b"bl2 raduno on"),
+                     previous.replace(b"Attiva Basta Uno",b"Attiva altro"),
+                     previous.replace(cfg.PREVIOUS_NATIVE[0][1].encode(),cfg.NATIVE[0][1].encode()),
+                     previous.replace(_OTHER.encode(),_OTHER.replace("show fps","bl2 custom").encode()),
                      native.replace(b"ConsoleKey=F6",b"ConsoleKey=Tab"),
                      native.replace(b"BL2 Mod",b"Edited",1)):
             self.path.write_bytes(data)

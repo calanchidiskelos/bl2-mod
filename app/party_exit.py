@@ -15,7 +15,7 @@ import willow_console
 from deathtrap import PatchError
 
 
-_AIM = "Mira a un’uscita finché compare [E] Spostamento. Poi premi F8 e Aggiorna."
+_AIM = "Mira a un’uscita finché compare [E] Spostamento e riprova."
 _BUSY = "Gruppo occupato o non verificato. Attendi la fine di scambi, salvataggi e caricamenti."
 _HOST = "Solo l’host di un gruppo può usare questo comando."
 _STALE = "Uscita, partita o gruppo cambiati. Aggiorna e riprova."
@@ -36,6 +36,7 @@ class Ticket:
     station: tuple
     members: tuple
     menus: tuple
+    idle_station: int = 0
 
     @property
     def level(self):
@@ -83,10 +84,11 @@ def _team(s,identity):
                and not s._uint(pri+0x3D0)&0xFFFF and not s._uint(body+0x10A4)&0x70000,_BUSY)
         team.append((pri,s._uint(pri+0x20),owner,body))
         flag = s._read(pri+_MENU,1)[0]
-        _check(flag in (0,1),_BUSY)
+        # bGFxMenuOpen is a byte. A guest with stacked menus can report 2.
+        _check(flag in (0,1,2),_BUSY)
         if flag:
             _check(pri!=host,"Chiudi i tuoi menu e mira all’uscita.")
-            menus.append(pri)
+            menus.append((pri,flag))
     return tuple(team),tuple(menus)
 
 
@@ -94,6 +96,17 @@ def _travel_state(s,game):
     # Read both timers, TravelStationDef and TravelInstigator together.
     countdown,post,_,_,_,station,initiator = s._unpack("7I",game+0x48C)
     return countdown,post,station,initiator
+
+
+def _idle_station(s,game):
+    # BL2 can leave a LevelTravelStationDefinition behind after the player
+    # arrives. Check the two timers, behaviour, event interface and instigator
+    # in the same read. A station alone does not mean a countdown has started.
+    countdown,post,behavior,event,interface,station,initiator = s._unpack("7I",game+0x48C)
+    _check(not (countdown or post or behavior or event or interface or initiator),_BUSY)
+    if station:
+        tp._identity(s,station,"LevelTravelStationDefinition")
+    return station
 
 
 def _snapshot(s,steam):
@@ -104,7 +117,7 @@ def _snapshot(s,steam):
     identity,pos = tp._world(s,shared=True)
     (_,level,_,_),pc,_,world,_ = identity
     game = tp._identity(s,s._uint(world+0x398),"WillowCoopGameInfo")
-    _check(not any(_travel_state(s,game)),_BUSY)
+    idle = _idle_station(s,game)
     members,menus = _team(s,identity)
     target = s._uint(pc+0xCA4)
     _check(target and s._class(target)=="LevelTravelStation",_AIM)
@@ -114,10 +127,10 @@ def _snapshot(s,steam):
     station = stations._station(s,target,sector,world,levels,"exit")
     _check(station and station.label and station.label!="Uscita" and
            dist(pos,station.position)<=min(600,s._unpack("f",pc+0x7F8)[0]),_AIM)
-    ticket = Ticket(station.label,identity,game,station.key,members,menus)
+    ticket = Ticket(station.label,identity,game,station.key,members,menus,idle)
     mission_use._prompt(s,identity[1:4],ticket,level_exit=True)
     mission_use._bindings(s,pc)
-    _check(tp._world(s,shared=True)[0]==identity)
+    _check(tp._world(s,shared=True)[0]==identity and _idle_station(s,game)==idle)
     return ticket
 
 
@@ -165,7 +178,7 @@ def _restore(s,ticket,changed):
                    and s._uint(body+0x1B0)==owner and s._uint(body+0x3EC)==pri
                    and s._uint(pri+0xE0)==world and not s._uint(pri+0xB8)&16)
             if s._read(pri+_MENU,1)==b"\0" and s._uint(world+0x420)==ticket.level:
-                _flag(s,pri,0,1)
+                _flag(s,pri,0,dict(ticket.menus)[pri])
         except tp._ERRORS:
             failed = True
     _check(not failed,"Ripristino del menu non verificato. Fate riaprire e chiudere il menu al compagno.")
@@ -190,7 +203,9 @@ def _watch_travel(s,ticket,stop):
             return "BL2 segnala di nuovo un menu aperto. Nessun altro comando inviato."
         countdown,post,station,initiator = _travel_state(s,ticket.game)
         _check(not initiator or initiator==pc,"Un altro giocatore sta avviando il viaggio.")
-        _check(not station or station in ticket.station[4:6],"BL2 ha selezionato un’altra uscita.")
+        if station and station not in ticket.station[4:6]:
+            _check(station==ticket.idle_station and not (countdown or post or initiator),
+                   "BL2 ha selezionato un’altra uscita.")
         # Level exits can leave TravelInstigator empty for the entire countdown.
         # In that case the active station must belong to the confirmed pair.
         if (countdown or post) and (initiator==pc or station):
@@ -223,8 +238,38 @@ def _use_down():
     return bool(ct.WinDLL("user32").GetAsyncKeyState(0x45) & 0x8000)
 
 
+def capture_key(steam,controller):
+    """Pre-input check for the in-game hook. Ordinary uses of E must pass through."""
+    if steam.get("role")!="host" or not live.in_foreground(steam["pid"]):
+        return None
+    with live._session(steam["folder"],serialize=False) as s:
+        tp._identity(s,controller,"WillowPlayerController")
+        target = s._uint(controller+0xCA4)
+        if not target or s._class(target)!="LevelTravelStation":
+            return None
+        ticket = _snapshot(s,steam)
+        if not ticket.menus or ticket.identity[1]!=controller or ticket.source!=target:
+            return None
+        _layout(s,ticket.members[0][0])
+        return ticket
+
+
+def intercepted(steam,ticket,stop,pressed_at):
+    """The host's physical E was consumed. Allow one use after release and a full recheck."""
+    _check(type(ticket) is Ticket and ticket.menus and steam.get("role")=="host",_HOST)
+    deadline = pressed_at+2.
+    while True:
+        _check(not stop.is_set() and live.in_foreground(steam["pid"]),_STALE)
+        _check(pressed_at<=time.monotonic()<deadline,
+               "Spostamento scaduto. Premi e rilascia E restando fermo davanti all’uscita.")
+        if not _use_down():
+            return _send_once(steam,ticket,stop,deadline)
+        if stop.wait(.016):
+            return "Tentativo annullato."
+
+
 def attempt_key(steam,stop,pressed_at):
-    """Let BL2 process the physical E. Assist only the same blocked level exit."""
+    """Legacy desktop observer, which cannot consume E before BL2 receives it."""
     pid = steam.get("pid")
     if not pid or steam.get("role")!="host" or steam.get("build")!="9218157":
         return ""
@@ -248,7 +293,7 @@ def attempt_key(steam,stop,pressed_at):
                     return ""
                 released = not down
                 now = time.monotonic()
-                if now >= deadline or any(_travel_state(s,ticket.game)):
+                if now >= deadline or _idle_station(s,ticket.game)!=ticket.idle_station:
                     return ""
                 if released and now-pressed_at >= _NATIVE_WAIT:
                     break
@@ -270,15 +315,16 @@ def _send_once(steam,ticket,stop,deadline):
         keys = MissionKeys(s.pid)
         changed = []
         try:
-            for pri in ticket.menus:
+            for pri,depth in ticket.menus:
                 members,menus = _team(s,ticket.identity)
-                _check(members==ticket.members and menus==tuple(p for p in ticket.menus if p not in changed))
+                _check(members==ticket.members and menus==tuple(p for p in ticket.menus if p[0] not in changed))
                 keys.check()
                 _check(not stop.is_set() and time.monotonic()<deadline)
-                _flag(s,pri,1,0,changed)
+                _flag(s,pri,depth,0,changed)
             current = _snapshot(s,steam)
             _check(not current.menus and current.members==ticket.members and current.station==ticket.station
-                   and current.game==ticket.game and current.identity==ticket.identity and current.label==ticket.label)
+                   and current.game==ticket.game and current.identity==ticket.identity
+                   and current.idle_station==ticket.idle_station and current.label==ticket.label)
             _check(not stop.is_set() and time.monotonic()<deadline)
             keys.press("use")
             return _watch_travel(s,ticket,stop)

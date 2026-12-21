@@ -377,7 +377,7 @@ class Navigator:
                     echoes = []
                     points = _points(s,identity,origin,echoes)
                     _check(_world(s,preview=True,shared=True)[0] == identity and _selection(s,identity) == selection)
-                    text = "Scegli una categoria, poi un rombo o una riga dell’elenco." if points else _UNAVAILABLE
+                    text = "Scegli una destinazione dall’elenco." if points else _UNAVAILABLE
                     if selection[0] not in (0,identity[2]):
                         text = "Scendi dal veicolo e fermati per usare il teletrasporto."
                         view = View(text,origin,tuple(replace(p,allowed=False,reason=text) for p in points))

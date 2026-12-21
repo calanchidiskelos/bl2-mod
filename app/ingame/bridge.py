@@ -1,14 +1,15 @@
-"""BL2-native dialogs and key events. SDK objects never leave the game thread."""
+"""BL2 canvas and key events. SDK objects never leave the game thread."""
 from html import escape
 from time import monotonic
 
 from . import map_target
 from .menu import Page
 from .version import VERSION
+from .panel import Panel
+from .panel_input import PanelInput
 
 
-_BOX = "WillowGame.WillowGFxDialogBox:"
-_TIP = "<StringAliasMap:GFx_Accept> Seleziona     <StringAliasMap:GFx_Cancel> Indietro     F8 Chiudi"
+_VIEW = "WillowGame.WillowGameViewportClient:"
 
 
 def _literal(text):
@@ -21,8 +22,14 @@ class Bridge:
         self.hooks,self.commands,self.unreal,self.log = hooks,commands,unreal,log
         self.handlers = []
         self.registered = self.stopped = False
-        self.dialog = self.pending = self.target = self.destination = None
-        self.last_key = self.last_poll = 0.
+        self.panel,self.controls = Panel(),PanelInput()
+        self.page = self.waiting = None
+        self.last_frame = self.opened_at = 0.
+        self.preferred = 0
+        self.pending = self.target = self.destination = None
+        self.last_key = None
+        self.use_press = None
+        self.last_poll = 0.
         self.event = sdk.find_enum("EInputEvent")
         self.seq = 0
         self.errors = set()
@@ -39,7 +46,7 @@ class Bridge:
                 # Never echo typed text, game objects or profile data to the log.
                 if name not in self.errors:
                     self.errors.add(name)
-                    self.log.error(f"BL2 Mod | {name} | {type(exc).__name__}")
+                    self.log.error(f"BL2 Mod | {name} | {type(exc).__name__} | {str(exc)[:96]}")
                 self._dismiss()
         try:
             if self.hooks.add_hook(name,phase,ident,guarded):
@@ -54,14 +61,14 @@ class Bridge:
         return False
 
     def start(self):
-        self._bind(_BOX+"Accepted",self._accept)
-        self._bind(_BOX+"Cancelled",self._cancel)
-        self._bind(_BOX+"HandleInputKey",self._box_input)
+        self._bind(_VIEW+"PostRender",self._frame,post=True)
+        self._bind(_VIEW+"InputKey",self._viewport_input,required=False)
+        self._bind(_VIEW+"InputAxis",self._axis,required=False)
+        self._bind("WillowGame.WillowUIInteraction:InputAxis",self._axis,required=False)
         self._bind("WillowGame.WillowUIInteraction:InputKey",self._input)
         self._bind("WillowGame.FrontendGFxMovie:SharedHandleInputKey",self._frontend,required=False)
         self._bind("WillowGame.StatusMenuExGFxMovie:HandleMapInputKey",self._map_key,required=False)
         self._bind("Engine.PlayerController:PlayerTick",self._tick,post=True)
-        self._bind("Engine.GameViewportClient:PostRender",self._tick,post=True,required=False)
         if not self.commands.has_command("bl2"):
             self.registered = self.commands.add_command("bl2",self._command)
 
@@ -80,42 +87,55 @@ class Bridge:
         engine = self.sdk.find_object("WillowGameEngine","Transient.WillowGameEngine_0")
         return engine.GamePlayers[0].Actor
 
-    def _clear(self):
-        current,self.dialog = self.dialog,None
-        if current:
-            dialog = current()
-            if dialog is not None:
-                dialog.Close()
-
     def _dismiss(self):
         self.pending = self.target = self.destination = None
         self.menu.close()
-        self._clear()
+        self._render(None)
 
     def _render(self,page):
-        self._clear()
+        """Switch immutable page data. Never open or close a BL2 movie."""
+        self.waiting = None
         if page is None:
+            self.page = None
+            self.controls.close()
+            self.preferred = 0
             return
-        dialog = self._pc().GFxUIManager.ShowDialog()
-        if dialog is None:
-            self._dismiss()
+        if not self.controls.opened:
+            self.opened_at = monotonic()
+            self.last_frame = 0.
+            self.seq += 1
+        if getattr(page,"busy",False) is True:
+            # Keep rows stable while a short query or toggle runs. The bridge
+            # accepts no second action until its result replaces the wait state.
+            self.waiting = (page,monotonic())
+            if self.page is None:
+                self.controls.show(1)
             return
-        self.dialog = self.unreal.WeakPointer(dialog)
-        self.seq += 1
-        prefix = f"bl2mod_{self.seq}_"
-        dialog.SetText(_literal(page.title),_literal(page.message))
-        dialog.SetTooltips(_TIP)
-        dialog.SetPriority(254)
-        dialog.bNoCancel = False
-        for i,label in enumerate(page.buttons):
-            # An omitted row would shift CurrentSelection onto a different action.
-            if dialog.AppendButton(prefix+str(i),_literal(label),"") is False:
-                self._dismiss()
-                self.log.warning("BL2 Mod | pulsante non disponibile")
-                return
-        dialog.SetDefaultButton(prefix+"0",True)
-        dialog.ApplyLayout()
-        self.log.info(f"BL2 Mod {VERSION} | F8 | finestra {self.seq} | {len(page.buttons)} voci")
+        keep = (self.page is not None and self.page.title==page.title and
+                len(self.page.buttons)==len(page.buttons) and page.title=="BL2 Mod")
+        index = self.controls.index if keep else self.preferred if page.title=="BL2 Mod" else 0
+        self.preferred = 0
+        self.page = page
+        self.controls.show(len(page.buttons),index)
+
+    def _frame(self,obj,args):
+        # The worker is polled at most once per 45 ms. The Canvas is transient
+        # and must be painted on *every* frame including the frames in between.
+        self._tick(obj,args)
+        if not self.controls.opened:
+            return
+        now = monotonic()
+        first = not self.last_frame
+        self.last_frame = now
+        if self.waiting and now-self.waiting[1]>.32 and self.page is not self.waiting[0]:
+            self.page = self.waiting[0]
+            self.controls.show(1)
+        if self.page is not None:
+            self.panel.draw(args.Canvas,self.page,self.controls.index,self.controls.cursor)
+            if first or self.opened_at:
+                self.log.info(f"BL2 Mod {VERSION} | F8 | pannello {self.seq} | "
+                              f"{args.Canvas.SizeX} x {args.Canvas.SizeY}")
+                self.opened_at = 0.
 
     def _notice(self,msg):
         if not msg:
@@ -130,58 +150,94 @@ class Bridge:
         except Exception:
             pass
 
-    def _ours(self,obj):
-        return self.dialog is not None and self.dialog()==obj
-
-    def _accept(self,obj,args):
-        if self._ours(obj):
-            index = obj.CurrentSelection
-            self.dialog = None
-            self.pending = ("select",index)
-
-    def _cancel(self,obj,args):
-        if self._ours(obj):
-            self.dialog = None
-            self.pending = ("back",None)
-
     def _toggle(self):
         now = monotonic()
-        if now-self.last_key<.25:
+        if self.last_key is not None and now-self.last_key<.25:
             return
         self.last_key = now
-        if self.menu.visible or self.dialog or self.pending or self.target:
+        if self.menu.visible or self.controls.opened or self.pending or self.target:
             self._dismiss()
         else:
             self._render(self.menu.home())
 
-    def _input(self,obj,args):
-        if args.Event!=self.event.IE_Pressed:
-            return
-        if args.Key=="F8":
-            self._toggle()
+    def _key(self,key,event):
+        pressed = event==self.event.IE_Pressed
+        if key=="F8":
+            if pressed:
+                self._toggle()
+            elif event==self.event.IE_Released:
+                self.last_key = None
             return self.hooks.Block,True
-        if (args.Key=="E" and not self.dialog and not self.pending and not self.target
-                and not self.menu.visible and self.menu.state and self.menu.state.exit_key
-                and self.menu.state.role=="host"):
-            # Never interpret a letter typed into chat or a local menu as travel.
-            # The worker separately rechecks the console, role and exit prompt.
+        if not self.controls.opened:
+            handled,_ = self.controls.key(key,int(event))
+            if handled:
+                return self.hooks.Block,True
+            return
+        old = self.controls.index
+        handled,action = self.controls.key(key,int(event))
+        if not handled:
+            return
+        if self.waiting:
+            self.controls.index = old
+            if action in ("close","back") or (self.page is self.waiting[0]
+                                               and action in ("number","select")):
+                self._dismiss()
+        elif action=="close":
+            self._dismiss()
+        elif action=="back":
+            # A back press before the next game tick cancels an uncommitted click.
+            self.pending = ("back",0)
+        elif action in ("select","number") and not self.pending and self.page:
+            if action=="number":
+                # Shortcuts highlight confirmation choices without committing them.
+                if self.page.buttons[0]=="Annulla":
+                    return self.hooks.Block,True
+                action = "select"
+            self.pending = (action,self.controls.index)
+        return self.hooks.Block,True
+
+    def _viewport_input(self,obj,args):
+        return self._game_key(args.Key,args.EventType)
+
+    def _axis(self,obj,args):
+        if self.controls.opened and self.controls.axis(args.Key,args.Delta):
+            return self.hooks.Block,True
+
+    def _input(self,obj,args):
+        return self._game_key(args.Key,args.Event)
+
+    def _game_key(self,key,event):
+        # The viewport and UI interaction may see the same physical key.
+        if key=="E" and self.use_press is not None:
+            when,claimed = self.use_press
+            if event==self.event.IE_Released:
+                self.use_press = None
+            if event!=self.event.IE_Pressed or monotonic()-when<.05:
+                return (self.hooks.Block,True) if claimed else None
+            self.use_press = None
+        result = self._key(key,event)
+        if result is not None:
+            return result
+        if (key=="E" and event==self.event.IE_Pressed and not self.controls.opened
+                and not self.pending and not self.target and not self.menu.visible
+                and self.menu.state and self.menu.state.exit_key and self.menu.state.role=="host"):
             pc = self._pc()
             pri = getattr(pc,"PlayerReplicationInfo",None)
             if getattr(pc,"bIsTyping",True) or getattr(pri,"bGFxMenuOpen",1)!=0:
                 return
-            self.runtime.request("assist_exit")
+            claimed,reason = self.runtime.intercept_exit(pc._get_address())
+            self.use_press = monotonic(),claimed
+            if claimed:
+                self.log.info("BL2 Mod | Viaggio con E | uscita verificata")
+                return self.hooks.Block,True
+            if reason:
+                self.log.warning("BL2 Mod | Viaggio con E | "+reason)
 
     def _frontend(self,obj,args):
-        if args.ukey=="F8" and args.uevent==self.event.IE_Pressed:
-            self._toggle()
-            return self.hooks.Block,True
-
-    def _box_input(self,obj,args):
-        if self._ours(obj):
-            return self._frontend(obj,args)
+        return self._key(args.ukey,args.uevent)
 
     def _command(self,line,length):
-        if self.stopped or self.pending or self.dialog or self.menu.visible or self.target:
+        if self.stopped or self.pending or self.controls.opened or self.menu.visible or self.target:
             return
         if (isinstance(line,str) and line.isascii() and len(line)<=32 and line.isprintable()
                 and line.lstrip().lower().startswith("bl2 ")):
@@ -192,14 +248,14 @@ class Bridge:
         self._render(Page("Teletrasporto",msg,("Chiudi",)))
 
     def _map_key(self,movie,args):
-        if (args.ukey!="T" or args.uevent!=self.event.IE_Pressed or self.dialog
+        if (args.ukey!="T" or args.uevent!=self.event.IE_Pressed or self.controls.opened
                 or self.pending or self.target or self.menu.visible
                 or getattr(self._pc(),"bIsTyping",True)):
             return
         marker = map_target.capture(movie)
         if marker is None:
             self._map_message("Evidenzia un rombo o una stazione con il riquadro del nome visibile. "
-                              "Se il gioco non identifica l’icona usa F8.")
+                              "Puoi anche scegliere dall’elenco con F8, 4, 1.")
         elif self.runtime.request("travel"):
             self.target = (self.unreal.WeakPointer(movie),marker,monotonic())
         else:
@@ -221,7 +277,8 @@ class Bridge:
             return
         point = map_target.match(self.target[1],reply.travel)
         if point is None or not point.allowed:
-            self._map_message("Nessuna corrispondenza sicura per questa icona. Prova F8 → Teletrasporto.")
+            self._map_message("Nessuna corrispondenza sicura per questa icona. "
+                              "Chiudi il messaggio e usa F8, 4, 1 per vedere le destinazioni.")
             return
         self.destination = point
         self._render(Page("Teletrasporto",f"{point.label} · {point.distance} unità\n"
@@ -240,26 +297,33 @@ class Bridge:
         if action=="command":
             self._render(self.menu.command(value))
         elif self.menu.visible:
+            if action=="select" and self.page and self.page.title=="BL2 Mod":
+                self.preferred = value
             self._render(self.menu.back() if action=="back" else self.menu.select(value))
+        else:
+            self._dismiss()
 
     def _tick(self,obj,args):
-        # Native UI calls always run here or on another game event. Let BL2
-        # finish closing its previous dialog before dispatching its selection.
         now = monotonic()
+        if self.controls.opened and now-(self.last_frame or self.opened_at)>1.5:
+            # Lose focus if the viewport disappears, including during travel.
+            self.log.warning("BL2 Mod | F8 | viewport non disponibile")
+            self._dismiss()
         if now-self.last_poll<.045:
             return
         self.last_poll = now
+        self.runtime.service_quest(self._pc,self.sdk)
         if self.pending:
             operation,self.pending = self.pending,None
             self._dispatch(*operation)
-        if self.dialog and self.dialog() is None:
-            self._dismiss()
         for reply in self.runtime.drain():
+            if reply.action=="assist_exit":
+                self.log.info("BL2 Mod | Viaggio con E | "+reply.message)
             if self.target and reply.action=="travel" and self.destination is None:
                 self._map_preview(reply)
                 continue
             page = self.menu.refresh(reply)
             if page is not None:
                 self._render(page)
-            elif not self.menu.visible and not self.dialog and reply.action not in ("status","tick"):
+            elif not self.menu.visible and not self.controls.opened and reply.action not in ("status","tick"):
                 self._notice(reply.message)

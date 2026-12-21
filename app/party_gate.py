@@ -17,8 +17,8 @@ import steam_bl2
 
 _HOST = "Ospita una partita in cooperativa con almeno un altro giocatore."
 _LAYOUT = "Controllo di presenza non riconosciuto. Riprova dopo il caricamento."
-_OFF = "Basta Uno disattivata."
-_INCOMPLETE = "Ripristino di Basta Uno non confermato. Ricarica la mappa."
+_OFF = "Raduno con un giocatore disattivato."
+_INCOMPLETE = "Ripristino di Raduno con un giocatore non confermato. Ricarica la mappa."
 _ERRORS = live._ERRORS + (LookupError, TypeError, RuntimeError)
 _ALL = "SeqAct_AllPlayersInVolume"
 _IN = "SeqAct_IsInVolume"
@@ -110,7 +110,7 @@ def _array(s, field, low, high):
 
 
 def _host(s, *, allow_driver=False):
-    """Basta Uno requires an on-foot host. Shared observers can also identify the driver."""
+    """Raduno con un giocatore requires an on-foot host. Shared observers can also identify the driver."""
     # The local controller must own one active player on a listen server.
     local, _ = _array(s, s.engine + 0x48C, 1, 1)
     player = _obj(s, s._uint(local), "LocalPlayer")
@@ -203,7 +203,7 @@ class _Target:
                and s._read(address, 1)[0] == before)
         written = ct.c_size_t()
         _check(s._put(s.handle, address, bytes((before ^ mask,)), 1, ct.byref(written))
-               and written.value == 1, "Basta Uno non ha potuto aggiornare il controllo.")
+               and written.value == 1, "Raduno con un giocatore non ha potuto aggiornare il controllo.")
         if not restore:
             changes[self.path] = self
         _check(s._read(address, 1)[0] == before ^ mask and s._object(self.index) == self.obj)
@@ -267,7 +267,7 @@ class PartyGate:
                 owner, host = _process(s), _host(s)
                 if self.active:
                     _check(owner == self._owner and self._folder == folder and self._host == host,
-                           "Partita cambiata. Riattiva Basta Uno nella nuova zona.")
+                           "Partita cambiata. Riattiva Raduno con un giocatore nella nuova zona.")
                 candidates = {}
                 for kind in _FIELDS:
                     for obj in objects.instances(s, kind):
@@ -290,8 +290,8 @@ class PartyGate:
                         _check(_host(s) == host)
                         target.switch(s, False, self._changed, host)
                     _check(_host(s) == host)
-            return (f"Basta Uno attiva · controlli compatibili in zona {len(candidates)}"
-                    if candidates else "Basta Uno in attesa di un punto di raduno compatibile.")
+            return (f"Mod Raduno con un giocatore attiva. Punti compatibili nella zona · {len(candidates)}"
+                    if candidates else "Raduno con un giocatore in attesa di un punto di raduno compatibile.")
         except _ERRORS as exc:
             if self.stop() == _INCOMPLETE:
                 return _INCOMPLETE

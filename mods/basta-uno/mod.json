@@ -1,6 +1,6 @@
 {
   "id": "basta-uno",
-  "name": "Basta Uno",
+  "name": "Raduno con un giocatore",
   "version": "0.2.0",
   "kind": "party_gate",
   "description": "Un solo giocatore per tutti i punti di raduno compatibili.",

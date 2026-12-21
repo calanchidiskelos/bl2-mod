@@ -74,4 +74,4 @@ class LibraryTests(unittest.TestCase):
         self.write("other", None)
         packs, invalid = controls.discover(self.folder)
         self.assertEqual(invalid, 1)
-        self.assertEqual(packs[0].name, "Basta Uno")
+        self.assertEqual(packs[0].name, "Raduno con un giocatore")

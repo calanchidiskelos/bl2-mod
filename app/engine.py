@@ -153,7 +153,7 @@ class Engine:
                 live._require(s.pid == steam.get("pid"))
                 party_gate._host(s)
         except live._ERRORS + (LookupError,TypeError):
-            raise PatchError("Solo l’host con almeno un compagno può usare Basta Uno.") from None
+            raise PatchError("Solo l’host con almeno un compagno può usare Raduno con un giocatore.") from None
 
     def farm(self, steam, choice):
         with self._lock:
@@ -176,7 +176,7 @@ class Engine:
                 raise PatchError("Scegli un aumento o attiva il filtro o la raccolta.")
             with live._session(steam.get("folder")) as session:
                 if session.pid != steam.get("pid"):
-                    raise PatchError("Partita cambiata. Premi F5.")
+                    raise PatchError("Partita cambiata. Riapri il menu con F8.")
                 player = live.authority(session)
                 zone = self._loaded_zone(session,player)
                 stamp = auto_collect._process(session)
@@ -511,9 +511,9 @@ class EnginePanel:
     def request_gate(self):
         enable = not self.engine.gate_active
         prompt = ("Se ospiti la partita, basterà un giocatore nei punti di raduno riconosciuti. "
-                  "I compagni rimasti indietro potrebbero trovare una porta chiusa. Attivare Basta Uno?"
+                  "I compagni rimasti indietro potrebbero trovare una porta chiusa. Attivare Raduno con un giocatore?"
                   if enable else "")
-        self._action("Basta Uno", prompt, self.engine.gate, enable)
+        self._action("Raduno con un giocatore", prompt, self.engine.gate, enable)
 
     def request_travel(self, point):
         if self.page != 8 or not self.travel:

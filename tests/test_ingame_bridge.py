@@ -1,4 +1,4 @@
-"""Replay native events against a private package with no game or SDK imports."""
+"""Exercise canvas navigation with real key handling and no game or SDK imports."""
 from collections import namedtuple
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
@@ -9,23 +9,27 @@ from unittest.mock import Mock, call, patch
 from weakref import ref
 
 
-Page = namedtuple("Page", "title message buttons")
+Page = namedtuple("Page", "title message buttons busy", defaults=(False,))
+VIEWPORT = "WillowGame.WillowGameViewportClient:"
+INTERACTION = "WillowGame.WillowUIInteraction:"
 
 
 def load_bridge():
     root = "_bridge_test"
     package = ModuleType(root)
-    package.__path__ = []
+    path = Path(__file__).resolve().parents[1] / "app" / "ingame" / "bridge.py"
+    package.__path__ = [str(path.parent)]  # Load the actual, engine-independent PanelInput.
     package.map_target = Mock(spec=["capture", "match"])
     menu = ModuleType(root + ".menu")
     menu.Page = Page
+    panel = ModuleType(root + ".panel")
+    panel.Panel = Mock
     version = ModuleType(root + ".version")
     version.VERSION = "test"
-    path = Path(__file__).resolve().parents[1] / "app" / "ingame" / "bridge.py"
     spec = spec_from_file_location(root + ".bridge", path)
     module = module_from_spec(spec)
-    with patch.dict(sys.modules, {root: package, menu.__name__: menu, version.__name__: version,
-                                  spec.name: module}):
+    with patch.dict(sys.modules, {root: package, menu.__name__: menu, panel.__name__: panel,
+                                  version.__name__: version, spec.name: module}):
         spec.loader.exec_module(module)
     return module
 
@@ -38,21 +42,19 @@ class BridgeTests(unittest.TestCase):
         module.monotonic = lambda: self.now
         self.runtime = Mock()
         self.runtime.request.return_value = True
+        self.runtime.intercept_exit.return_value = False,""
         self.runtime.drain.return_value = ()
         self.menu = Mock(visible=False, state=None)
         self.menu.refresh.return_value = None
         self.menu.close.side_effect = lambda: setattr(self.menu, "visible", False)
         self.menu.home.side_effect = self.home
         self.menu.select.return_value = Page("Seconda", "", ("Indietro",))
-        self.menu.back.return_value = None
+        self.menu.back.side_effect = self.menu.close
         self.log = Mock()
         self.sdk = Mock()
-        self.sdk.find_enum.return_value = Record(IE_Pressed=0)
+        self.sdk.find_enum.return_value = Record(IE_Pressed=0, IE_Released=1, IE_Repeat=2)
         self.manager = Mock()
-        # The native manager owns its dialogs while Bridge keeps weak refs.
-        self.dialogs = []
-        self.manager.ShowDialog.side_effect = self.new_dialog
-        self.pc = Record(GFxUIManager=self.manager, bIsTyping=False,
+        self.pc = Record(GFxUIManager=self.manager, bIsTyping=False, _get_address=lambda:123,
                          PlayerReplicationInfo=Record(bGFxMenuOpen=0))
         self.sdk.find_object.return_value = Record(GamePlayers=[Record(Actor=self.pc)])
         self.hooks = Mock()
@@ -63,81 +65,213 @@ class BridgeTests(unittest.TestCase):
         self.ui = module.Bridge(self.runtime, self.menu, self.sdk, self.hooks, self.commands,
                                 Record(WeakPointer=ref), self.log)
         self.ui.start()
-        self.events = {name.split(":")[-1]: handler
-                       for (name, phase, ident, handler), _ in self.hooks.add_hook.call_args_list}
+        self.events = {}
+        for (name, phase, ident, handler), _ in self.hooks.add_hook.call_args_list:
+            self.assertNotIn("WillowGFxDialogBox", name)
+            self.events[name] = handler
+            if not name.startswith(VIEWPORT):
+                self.events[name.split(":")[-1]] = handler
         self.movie = Mock()
+        self.canvas = Record(SizeX=1600, SizeY=900)
 
     def tearDown(self):
         self.ui.shutdown()
         self.log.error.assert_not_called()
+        self.manager.ShowDialog.assert_not_called()
 
     def home(self):
         self.menu.visible = True
         return Page("BL2 Mod", "Una <zona>\n& un’uscita", ("Stato", "Mappa"))
 
-    def new_dialog(self):
-        self.dialogs.append(Mock())
-        return self.dialogs[-1]
-
     def fire(self, event, obj=None, **args):
-        return self.events[event](obj, Record(**args), None, None)
+        return self.events[event](obj, Record(ControllerId=0, **args), None, None)
+
+    def key(self, key, event=0):
+        return self.fire(VIEWPORT + "InputKey", Key=key, EventType=event)
+
+    def press(self, key):
+        result = self.key(key)
+        self.key(key, 1)
+        return result
+
+    def draw(self):
+        self.fire(VIEWPORT + "PostRender", Canvas=self.canvas)
 
     def tick(self, *replies):
         self.runtime.drain.return_value = replies
         self.now += .1
         self.fire("PlayerTick")
 
-    def test_f8_opens_once_and_foreign_dialog_events_do_nothing(self):
-        self.fire("InputKey", Key="F8", Event=1)
+    def test_f8_opens_once_across_input_layers_and_closes_without_native_dialog(self):
+        self.fire(INTERACTION + "InputKey", Key="F8", Event=1)
         self.menu.home.assert_not_called()
-        blocked = self.fire("InputKey", Key="F8", Event=0)
+        blocked = self.fire(INTERACTION + "InputKey", Key="F8", Event=0)
         self.assertEqual(blocked, (self.hooks.Block, True))
         self.fire("SharedHandleInputKey", ukey="F8", uevent=0)
+        self.fire("InputKey", Key="F8", Event=1)
         self.menu.home.assert_called_once_with()
-        dialog = self.ui.dialog()
-        dialog.SetText.assert_called_once_with("BL2 Mod", "Una &lt;zona&gt;<br>&amp; un’uscita")
-        self.assertEqual(dialog.AppendButton.call_count, 2)
+        self.assertEqual(self.ui.page.buttons, ("Stato", "Mappa"))
+        self.assertTrue(self.ui.controls.opened)
+        self.assertEqual(self.ui.controls.index, 0)
         self.now += .5
-        foreign = Mock(CurrentSelection=0)
-        self.assertIsNone(self.fire("HandleInputKey", foreign, ukey="F8", uevent=0))
-        self.fire("Accepted", foreign)
-        self.fire("Cancelled", foreign)
+        self.press("F8")
         self.tick()
-        self.assertIs(self.ui.dialog(), dialog)
+        self.assertIsNone(self.ui.page)
+        self.assertFalse(self.ui.controls.opened)
         self.menu.select.assert_not_called()
         self.menu.back.assert_not_called()
         self.runtime.request.assert_not_called()
-        self.fire("HandleInputKey", dialog, ukey="F8", uevent=0)
-        dialog.Close.assert_called_once_with()
-        self.assertIsNone(self.ui.dialog)
+
+    def test_post_render_draws_every_frame_even_when_poll_is_throttled(self):
+        self.draw()
+        self.ui.panel.draw.assert_not_called()
+        self.press("F8")
+        self.tick()
+        page = self.ui.page
+        self.assertIsNotNone(page)
+        for _ in range(3):
+            self.now += .005
+            self.draw()
+        self.assertEqual(self.ui.panel.draw.call_args_list, [call(self.canvas, page, 0, None)] * 3)
+        self.now += .5
+        self.press("F8")
+        self.draw()
+        self.assertEqual(self.ui.panel.draw.call_count, 3)
+
+    def test_keyboard_selection_and_mouse_motion_reach_renderer(self):
+        self.assertIsNone(self.fire(VIEWPORT + "InputAxis", Key="MouseX", Delta=6.))
+        self.press("F8")
+        self.press("Down")
+        self.assertEqual(self.ui.controls.index, 1)
+        handled = self.fire(VIEWPORT + "InputAxis", Key="MouseX", Delta=6.)
+        self.assertEqual(handled, (self.hooks.Block, True))
+        self.draw()
+        cursor = self.ui.panel.draw.call_args.args[3]
+        self.assertIsNotNone(cursor)
+        self.assertEqual(self.ui.panel.draw.call_args.args[2], 1)
+        self.menu.select.assert_not_called()
+
+    def test_numeric_shortcut_opens_regular_row_on_next_tick(self):
+        self.press("F8")
+        self.ui.controls.index = 1
+        self.assertEqual(self.press("One"), (self.hooks.Block, True))
+        self.assertEqual(self.ui.controls.index, 0)
+        self.menu.select.assert_not_called()
+        self.tick()
+        self.menu.select.assert_called_once_with(0)
+
+    def test_confirmation_number_only_highlights_until_space(self):
+        self.menu.select.return_value = Page("Attivare?", "", ("Annulla", "Conferma"))
+        self.press("F8")
+        self.press("Enter")
+        self.tick()
+        self.menu.select.reset_mock()
+        self.press("Two")
+        self.tick()
+        self.assertEqual(self.ui.controls.index, 1)
+        self.menu.select.assert_not_called()
+        self.press("SpaceBar")
+        self.tick()
+        self.menu.select.assert_called_once_with(1)
+
+    def test_only_releases_claimed_by_panel_are_blocked_after_close(self):
+        self.assertIsNone(self.key("W"))
+        self.press("F8")
+        self.assertIsNone(self.key("W", 1))
+        self.assertEqual(self.key("Down"), (self.hooks.Block, True))
+        self.now += .5
+        self.press("F8")
+        self.assertFalse(self.ui.controls.opened)
+        self.assertEqual(self.key("Down", 1), (self.hooks.Block, True))
+        self.assertIsNone(self.key("Down", 1))
+
+    def test_alt_held_before_opening_still_allows_task_switching(self):
+        self.assertIsNone(self.key("LeftAlt"))
+        self.press("F8")
+        self.assertIsNone(self.press("Tab"))
+        self.assertIsNone(self.key("LeftAlt", 1))
+        self.assertEqual(self.press("Tab"), (self.hooks.Block, True))
+        self.menu.select.assert_not_called()
+
+    def test_viewport_loss_discards_pending_selection_and_releases_input(self):
+        self.press("F8")
+        self.draw()
+        self.press("Enter")
+        self.now += 2.
+        self.tick()
+        self.menu.select.assert_not_called()
+        self.assertFalse(self.ui.controls.opened)
+        self.assertIsNone(self.ui.page)
+        self.assertIsNone(self.press("Enter"))
+
+    def test_short_wait_retains_current_rows_without_accepting_duplicate_input(self):
+        self.press("F8")
+        first = self.ui.page
+        self.menu.select.return_value = Page("Attendi", "", ("Chiudi",), True)
+        self.press("Enter")
+        self.tick()
+        self.press("Enter")
+        self.draw()
+        self.assertIs(self.ui.page, first)
+        self.assertIs(self.ui.panel.draw.call_args.args[1], first)
+        self.menu.refresh.return_value = Page("Mappa", "", ("Indietro",))
+        self.tick(Record(action="travel", message="OK"))
+        self.menu.select.assert_called_once_with(0)
+        self.assertEqual(self.ui.page.title, "Mappa")
+
+    def test_slow_query_shows_wait_page_can_be_cancelled(self):
+        self.menu.home.side_effect = None
+        self.menu.home.return_value = Page("Attendi", "", ("Chiudi",), True)
+        self.press("F8")
+        self.draw()
+        self.ui.panel.draw.assert_not_called()
+        self.now += .4
+        self.draw()
+        self.assertEqual(self.ui.page.title, "Attendi")
+        self.press("Enter")
+        self.tick()
+        self.assertFalse(self.ui.controls.opened)
+        self.assertIsNone(self.ui.page)
+        self.menu.select.assert_not_called()
+
+    def test_second_f8_after_release_cancels_pending_action_immediately(self):
+        self.press("F8")
+        self.press("One")
+        self.press("F8")
+        self.tick()
+        self.assertFalse(self.ui.controls.opened)
+        self.menu.select.assert_not_called()
 
     def test_transition_waits_for_tick_and_ignores_duplicate_callback(self):
         self.fire("SharedHandleInputKey", ukey="F8", uevent=0)
-        first = self.ui.dialog()
-        first.CurrentSelection = 1
-        self.fire("Accepted", first)
-        self.fire("Cancelled", first)
+        self.fire("SharedHandleInputKey", ukey="F8", uevent=1)
+        self.ui.controls.index = 1
+        self.key("Enter")
+        self.key("Enter", 2)
+        self.key("Enter", 1)
+        self.press("Enter")
         self.menu.select.assert_not_called()
-        self.manager.ShowDialog.assert_called_once_with()
         self.tick()
         self.menu.select.assert_called_once_with(1)
-        second = self.ui.dialog()
-        self.assertIsNot(first, second)
-        self.fire("Cancelled", second)
+        self.assertEqual(self.ui.page.title, "Seconda")
+        self.assertEqual(self.ui.controls.index, 0)
+        self.press("Escape")
         self.menu.back.assert_not_called()
         self.tick()
         self.menu.back.assert_called_once_with()
-        self.assertIsNone(self.ui.dialog)
+        self.assertIsNone(self.ui.page)
+        self.assertFalse(self.ui.controls.opened)
 
     def test_worker_updates_visible_page_on_tick_only(self):
-        self.fire("InputKey", Key="F8", Event=0)
-        first = self.ui.dialog()
+        self.press("F8")
+        first = self.ui.page
         self.menu.refresh.return_value = Page("Stato", "Host", ("Chiudi",))
         reply = Record(action="status", message="Host")
         self.tick(reply)
         self.menu.refresh.assert_called_once_with(reply)
-        first.Close.assert_called_once_with()
-        self.ui.dialog().SetText.assert_called_once_with("Stato", "Host")
+        self.assertIsNot(first, self.ui.page)
+        self.assertEqual(self.ui.page.title, "Stato")
+        self.assertTrue(self.ui.controls.opened)
         self.runtime.request.assert_not_called()
 
     def test_exit_assist_requires_opt_in_and_does_not_consume_e(self):
@@ -150,7 +284,26 @@ class BridgeTests(unittest.TestCase):
         self.assertIsNone(self.fire("InputKey", Key="E", Event=0))
         self.fire("InputKey", Key="F8", Event=0)
         self.fire("InputKey", Key="E", Event=0)
-        self.runtime.request.assert_called_once_with("assist_exit")
+        self.runtime.intercept_exit.assert_called_once_with(123)
+        self.runtime.request.assert_not_called()
+
+    def test_consumed_e_reaches_worker_once_for_both_input_layers(self):
+        self.menu.state = Record(exit_key=True, role="host")
+        self.runtime.intercept_exit.return_value = True,""
+        for result in (self.key("E"),self.fire("InputKey",Key="E",Event=0),
+                       self.key("E",2),self.key("E",1)):
+            self.assertEqual(result,(self.hooks.Block,True))
+        self.runtime.intercept_exit.assert_called_once_with(123)
+        self.runtime.intercept_exit.return_value = False,""
+        self.assertIsNone(self.press("E"))
+        self.assertEqual(self.runtime.intercept_exit.call_count,2)
+
+    def test_ui_can_consume_verified_exit_without_viewport_event(self):
+        self.menu.state = Record(exit_key=True, role="host")
+        self.runtime.intercept_exit.return_value = True,""
+        for event in (0,1):
+            self.assertEqual(self.fire("InputKey",Key="E",Event=event),(self.hooks.Block,True))
+        self.runtime.intercept_exit.assert_called_once_with(123)
 
     def test_exit_assist_ignores_chat_guests_open_menus_and_missing_state(self):
         self.menu.state = Record(exit_key=True, role="guest")
@@ -167,6 +320,7 @@ class BridgeTests(unittest.TestCase):
         self.pc.bIsTyping = False
         self.pc.PlayerReplicationInfo = None
         self.fire("InputKey", Key="E", Event=0)
+        self.runtime.intercept_exit.assert_not_called()
         self.runtime.request.assert_not_called()
 
     def test_chat_and_typing_do_not_trigger_map_shortcut_or_console(self):
@@ -207,16 +361,17 @@ class BridgeTests(unittest.TestCase):
         reply = self.map_key()
         self.tick(reply)
         self.map.match.assert_called_once_with("rombo", reply.travel)
-        dialog = self.ui.dialog()
-        options = [args for args, _ in dialog.AppendButton.call_args_list]
-        self.assertEqual([opt[1] for opt in options], ["Annulla", "Teletrasportami"])
-        dialog.SetDefaultButton.assert_called_once_with(options[0][0], True)
-        return dialog
+        self.assertEqual(self.ui.page.buttons, ("Annulla", "Teletrasportami"))
+        self.assertTrue(self.ui.controls.opened)
+        self.assertEqual(self.ui.controls.index, 0)
+
+    def confirm(self):
+        self.ui.controls.index = 1
+        self.press("Enter")
 
     def test_map_confirmation_recaptures_selection_and_preserves_exact_point(self):
-        dialog = self.preview()
-        dialog.CurrentSelection = 1
-        self.fire("Accepted", dialog)
+        self.preview()
+        self.confirm()
         self.runtime.request.assert_called_once_with("travel")
         self.tick()
         self.assertEqual(self.map.capture.call_args_list, [call(self.movie)] * 3)
@@ -224,42 +379,65 @@ class BridgeTests(unittest.TestCase):
         self.assertIs(self.runtime.request.call_args.args[1], self.point)
         self.assertIsNone(self.ui.target)
         self.assertIsNone(self.ui.destination)
+        self.assertIsNone(self.ui.page)
+        self.assertFalse(self.ui.controls.opened)
 
     def test_escape_from_preview_does_not_jump(self):
-        self.fire("Cancelled", self.preview())
+        self.preview()
+        self.press("Escape")
+        self.tick()
+        self.runtime.request.assert_called_once_with("travel")
+        self.assertIsNone(self.ui.target)
+
+    def test_escape_supersedes_confirmation_before_the_next_tick(self):
+        self.preview()
+        self.confirm()
+        self.press("Escape")
         self.tick()
         self.runtime.request.assert_called_once_with("travel")
         self.assertIsNone(self.ui.target)
 
     def test_default_button_does_not_jump(self):
-        dialog = self.preview()
-        dialog.CurrentSelection = 0
-        self.fire("Accepted", dialog)
+        self.preview()
+        self.press("Enter")
         self.tick()
         self.runtime.request.assert_called_once_with("travel")
+
+    def test_numeric_shortcut_highlights_destination_without_confirming_it(self):
+        self.preview()
+        self.press("Two")
+        self.tick()
+        self.assertEqual(self.ui.controls.index, 1)
+        self.runtime.request.assert_called_once_with("travel")
+        self.press("Enter")
+        self.tick()
+        self.runtime.request.assert_called_with("jump", self.point)
 
     def test_changed_marker_before_results_dismisses_preview(self):
         reply = self.map_key()
         self.map.capture.return_value = "uscita"
         self.tick(reply)
-        self.manager.ShowDialog.assert_not_called()
+        self.assertIsNone(self.ui.page)
         self.map.match.assert_not_called()
         self.assertIsNone(self.ui.target)
 
     def test_changed_marker_after_confirmation_blocks_jump(self):
-        dialog = self.preview()
-        dialog.CurrentSelection = 1
-        self.fire("Accepted", dialog)
+        self.preview()
+        self.confirm()
         self.map.capture.return_value = None
         self.tick()
         self.runtime.request.assert_called_once_with("travel")
         self.assertIsNone(self.ui.target)
 
     def test_expired_preview_blocks_jump(self):
-        dialog = self.preview()
-        self.now += 16.
-        dialog.CurrentSelection = 1
-        self.fire("Accepted", dialog)
+        self.preview()
+        # Keep the viewport active so this tests the target age, not loss of focus.
+        self.runtime.drain.return_value = ()
+        for _ in range(16):
+            self.now += 1.
+            self.draw()
+        self.assertTrue(self.ui.controls.opened)
+        self.confirm()
         self.tick()
         self.runtime.request.assert_called_once_with("travel")
 
@@ -267,38 +445,31 @@ class BridgeTests(unittest.TestCase):
         reply = self.map_key()
         self.point.allowed = False
         self.tick(reply)
-        dialog = self.ui.dialog()
-        self.assertEqual(dialog.AppendButton.call_count, 1)
-        self.assertEqual(dialog.AppendButton.call_args.args[1], "Chiudi")
+        self.assertEqual(self.ui.page.buttons, ("Chiudi",))
+        self.press("Enter")
+        self.tick()
+        self.assertIsNone(self.ui.page)
+        self.assertFalse(self.ui.controls.opened)
         self.assertIsNone(self.ui.target)
         self.runtime.request.assert_called_once_with("travel")
 
-    def test_dialog_unavailable_clears_destination_and_allows_next_t(self):
-        reply = self.map_key()
-        self.manager.ShowDialog.side_effect = None
-        self.manager.ShowDialog.return_value = None
-        self.tick(reply)
+    def test_close_clears_destination_and_allows_next_t(self):
+        self.preview()
+        self.press("F8")
+        self.tick()
         self.assertIsNone(self.ui.target)
         self.assertIsNone(self.ui.destination)
-        self.assertIsNone(self.ui.dialog)
+        self.assertIsNone(self.ui.page)
         self.fire("HandleMapInputKey", self.movie, ukey="T", uevent=0)
         self.assertEqual(self.runtime.request.call_args_list, [call("travel")] * 2)
 
-    def test_missing_button_never_leaves_a_partial_confirmation(self):
-        reply = self.map_key()
-        dialog = self.new_dialog()
-        dialog.AppendButton.side_effect = [True, False]
-        self.manager.ShowDialog.side_effect = None
-        self.manager.ShowDialog.return_value = dialog
-        self.tick(reply)
-        dialog.Close.assert_called_once_with()
-        dialog.ApplyLayout.assert_not_called()
-        self.assertIsNone(self.ui.target)
-        self.assertIsNone(self.ui.destination)
-        self.assertIsNone(self.ui.dialog)
-        dialog.CurrentSelection = 1
-        self.fire("Accepted", dialog)
+    def test_closed_panel_passes_through_enter_and_does_not_repeat_last_action(self):
+        self.preview()
+        self.press("Escape")
         self.tick()
+        self.assertIsNone(self.press("Enter"))
+        self.tick()
+        self.menu.select.assert_not_called()
         self.runtime.request.assert_called_once_with("travel")
 
     def test_shutdown_unregisters_its_callbacks_once_and_ignores_late_events(self):

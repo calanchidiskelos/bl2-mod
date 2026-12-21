@@ -87,7 +87,14 @@ class RuntimeTest(unittest.TestCase):
         self.narrow = fake(rt.live,"narrow_for_escape")
         self.preview = fake(rt.party_exit,"inspect",("Uscita",object()))
         self.travel = fake(rt.party_exit,"attempt","Viaggio")
-        self.assist = fake(rt.party_exit,"attempt_key","Uscita assistita")
+        self.capture = fake(rt.party_exit,"capture_key",object())
+        self.assist = fake(rt.party_exit,"intercepted","Uscita assistita")
+        self.backup = fake(rt.engine,"_backup","synthetic backup")
+        self.remote = rt.mission_remote
+        fake(self.remote,"prepare")
+        fake(self.remote,"accept")
+        fake(self.remote,"confirmed",False)
+        self.remote.prepare.side_effect = rt.PatchError("Offerta non disponibile.")
         self.core = Core()
         self.app = rt.Runtime(self.probe,core=self.core)
         self.addCleanup(self.app.close,2)
@@ -223,6 +230,167 @@ class RuntimeTest(unittest.TestCase):
         self.assertTrue(self.send("missions",True).missions)
         self.assertFalse(self.send("missions",False).missions)
         self.assertEqual(self.core.changes,[("choose",quest),("missions",True),("missions",False)])
+        self.remote.accept.assert_not_called()
+
+    def remote_offer(self):
+        quest = rt.bl2_sdk.Quest("a","A","Bacheca",2500,False,42,False)
+        self.menu.return_value = rt.bl2_sdk.Menu((quest,),"Offerte")
+        self.ticket = self.remote.Ticket(quest,("map",1,2,3,4),5,"WillowInteractiveObject",
+                                         6,(11,13,14,16,42))
+        self.remote.prepare.side_effect = None
+        self.remote.prepare.return_value = self.ticket
+        self.remote.accept.return_value = None
+        self.remote.confirmed.return_value = True
+        self.get_pc = Mock(return_value=object())
+        self.sdk = object()
+        return quest
+
+    def service_offer(self):
+        until = monotonic()+2
+        while monotonic()<until:
+            self.app.service_quest(self.get_pc,self.sdk)
+            if self.remote.accept.called:
+                return
+            sleep(.002)
+        self.fail("Nessuna richiesta di accettazione sul thread principale.")
+
+    def test_remote_requires_exact_offer_and_role_before_preparing(self):
+        quest = self.remote_offer()
+        self.assertFalse(self.send("choose",quest).ok)
+        stored = self.send("quests").quests.quests[0]
+        self.app.service_quest(self.get_pc,self.sdk)
+        self.assertFalse(self.send("choose",replace(stored)).ok)
+        self.host()
+        stored = self.send("quests").quests.quests[0]
+        self.info.return_value = ("guest","Maya")
+        self.assertFalse(self.send("choose",stored).ok)
+        self.app.service_quest(self.get_pc,self.sdk)
+        self.remote.prepare.assert_not_called()
+        self.backup.assert_not_called()
+        self.get_pc.assert_not_called()
+        self.remote.accept.assert_not_called()
+        self.remote.confirmed.assert_not_called()
+        self.assertEqual(self.core.changes,[])
+
+    def test_remote_main_thread_accepts_once_then_worker_checks_journal(self):
+        self.host()
+        quest = self.remote_offer()
+        events = []
+        backed_up = Event()
+        def prepare(data,selection):
+            events.append(("prepare",get_ident()))
+            return self.ticket
+        def backup():
+            events.append(("backup",get_ident()))
+            backed_up.set()
+            return "synthetic backup"
+        def accept(data,ticket,pc,sdk):
+            events.append(("accept",get_ident()))
+        def confirm(data,ticket):
+            events.append(("confirm",get_ident()))
+            return self.remote.confirmed.call_count>=2
+        self.remote.prepare.side_effect = prepare
+        self.backup.side_effect = backup
+        self.remote.accept.side_effect = accept
+        self.remote.confirmed.side_effect = confirm
+        stored = self.send("quests").quests.quests[0]
+        self.assertIs(stored,quest)
+        self.backup.assert_not_called()
+        self.assertTrue(self.app.request("choose",stored))
+        self.assertTrue(backed_up.wait(2))
+        self.remote.accept.assert_not_called()
+        self.remote.confirmed.assert_not_called()
+        self.assertFalse(self.app.request("choose",stored))
+        self.service_offer()
+        self.app.service_quest(self.get_pc,self.sdk)
+        result = self.wait("choose")
+        self.assertTrue(result.ok,result.message)
+        self.app.service_quest(self.get_pc,self.sdk)
+        self.assertEqual([name for name,_ in events],["prepare","backup","accept","confirm","confirm"])
+        self.assertEqual(events[2][1],get_ident())
+        self.assertEqual({tid for name,tid in events if name!="accept"},self.core.threads)
+        self.assertNotIn(get_ident(),self.core.threads)
+        self.assertIs(self.remote.prepare.call_args.args[1],quest)
+        self.get_pc.assert_called_once_with()
+        self.remote.accept.assert_called_once()
+        data,ticket,pc,sdk = self.remote.accept.call_args.args
+        self.assertEqual(data["role"],"host")
+        self.assertIs(ticket,self.ticket)
+        self.assertIs(pc,self.get_pc.return_value)
+        self.assertIs(sdk,self.sdk)
+        self.assertIs(self.remote.confirmed.call_args.args[1],self.ticket)
+        self.assertEqual(self.core.changes,[])
+        self.assertFalse(self.send("choose",stored).ok)
+        self.remote.accept.assert_called_once()
+
+    def test_remote_backup_failure_blocks_handoff(self):
+        self.remote_offer()
+        self.backup.side_effect = OSError("Backup non disponibile.")
+        stored = self.send("quests").quests.quests[0]
+        self.assertFalse(self.send("choose",stored).ok)
+        self.app.service_quest(self.get_pc,self.sdk)
+        self.remote.prepare.assert_called_once()
+        self.backup.assert_called_once_with()
+        self.get_pc.assert_not_called()
+        self.remote.accept.assert_not_called()
+        self.remote.confirmed.assert_not_called()
+
+    def test_remote_does_not_run_while_dialog_automation_is_active(self):
+        self.remote_offer()
+        self.assertTrue(self.send("missions",True).missions)
+        stored = self.send("quests").quests.quests[0]
+        self.assertFalse(self.send("choose",stored).ok)
+        self.app.service_quest(self.get_pc,self.sdk)
+        self.remote.prepare.assert_not_called()
+        self.backup.assert_not_called()
+        self.remote.accept.assert_not_called()
+
+    def test_remote_not_confirmed_before_deadline_reports_failure_without_replaying(self):
+        self.remote_offer()
+        stored = self.send("quests").quests.quests[0]
+        elapsed = 0.
+        def missing(data,ticket):
+            nonlocal elapsed
+            elapsed = 10.
+            return False
+        self.remote.confirmed.side_effect = missing
+        with patch.object(rt,"monotonic",side_effect=lambda: monotonic()+elapsed):
+            self.assertTrue(self.app.request("choose",stored))
+            self.service_offer()
+            result = self.wait("choose")
+        self.assertFalse(result.ok)
+        self.assertIn("diario",result.message.lower())
+        self.app.service_quest(self.get_pc,self.sdk)
+        self.remote.confirmed.assert_called_once()
+        self.remote.accept.assert_called_once()
+
+    def test_remote_global_stop_discards_unserviced_handoff(self):
+        self.remote_offer()
+        prepared = Event()
+        self.backup.side_effect = lambda: prepared.set() or "synthetic backup"
+        stored = self.send("quests").quests.quests[0]
+        self.assertTrue(self.app.request("choose",stored))
+        self.assertTrue(prepared.wait(2))
+        self.assertTrue(self.app.request("stop"))
+        self.app.service_quest(self.get_pc,self.sdk)
+        self.assertTrue(self.wait("stop").ok)
+        self.app.service_quest(self.get_pc,self.sdk)
+        self.get_pc.assert_not_called()
+        self.remote.accept.assert_not_called()
+        self.remote.confirmed.assert_not_called()
+        self.assertEqual(self.core.changes,[])
+
+    def test_remote_rejection_is_reported_without_retry_or_dialog(self):
+        self.remote_offer()
+        self.remote.accept.side_effect = rt.PatchError("Offerta cambiata.")
+        stored = self.send("quests").quests.quests[0]
+        self.assertTrue(self.app.request("choose",stored))
+        self.service_offer()
+        self.assertFalse(self.wait("choose").ok)
+        self.app.service_quest(self.get_pc,self.sdk)
+        self.remote.accept.assert_called_once()
+        self.remote.confirmed.assert_not_called()
+        self.assertEqual(self.core.changes,[])
 
     def test_ghost_keeps_monitoring_on_same_thread_and_allows_stop(self):
         def flight(folder,stop,pid,on_active):
@@ -284,19 +452,47 @@ class RuntimeTest(unittest.TestCase):
 
     def test_e_requires_separate_opt_in_and_verified_host(self):
         self.host()
-        self.assertFalse(self.app.request("assist_exit"))
+        self.assertFalse(self.app.intercept_exit(123)[0])
         self.assertTrue(self.send("exit_key",True).exit_key)
         before = monotonic()
-        self.assertTrue(self.send("assist_exit").ok)
+        self.assertFalse(self.app.request("assist_exit"))
+        self.assertTrue(self.app.intercept_exit(123)[0])
+        self.assertTrue(self.wait("assist_exit").ok)
         self.assist.assert_called_once()
-        data,_,when = self.assist.call_args.args
+        data,ticket,_,when = self.assist.call_args.args
+        self.assertIs(ticket,self.capture.return_value)
         self.assertEqual(data["role"],"host")
         self.assertGreaterEqual(when,before)
         self.info.return_value = ("guest","Maya")
         self.assertFalse(self.send("status").exit_key)
-        self.assertFalse(self.app.request("assist_exit"))
+        self.assertFalse(self.app.intercept_exit(123)[0])
+        self.capture.assert_called_once()
         self.assertFalse(self.send("exit_key",True).ok)
         self.assist.assert_called_once()
+
+    def test_no_second_attempt_when_game_receives_the_assisted_use(self):
+        self.host()
+        self.send("missions",True)
+        self.send("exit_key",True)
+        def reenter(*args):
+            self.assertEqual(self.app.intercept_exit(123),(False,""))
+            return "OK"
+        self.assist.side_effect = reenter
+        self.assertEqual(self.app.intercept_exit(123),(True,""))
+        self.assertTrue(self.wait("assist_exit").ok)
+        self.assist.assert_called_once()
+        self.capture.assert_called_once()
+
+    def test_ordinary_interaction_and_invalid_exit_pass_through(self):
+        self.host()
+        self.send("exit_key",True)
+        self.capture.return_value = None
+        self.assertEqual(self.app.intercept_exit(123),(False,""))
+        self.capture.side_effect = rt.PatchError("Scambio")
+        self.assertEqual(self.app.intercept_exit(123),(False,"Scambio"))
+        self.core.single_active = True
+        self.assertEqual(self.app.intercept_exit(123),(False,""))
+        self.assist.assert_not_called()
 
     def test_failed_probe_revokes_exit_ticket_and_key_opt_in(self):
         self.host()
@@ -308,7 +504,7 @@ class RuntimeTest(unittest.TestCase):
         self.assertFalse(status.ok or status.exit_key)
         self.assertNotIn("private",status.message)
         self.probe.side_effect = None
-        self.assertFalse(self.app.request("assist_exit"))
+        self.assertFalse(self.app.intercept_exit(123)[0])
         self.assertFalse(self.send("confirm_exit",ticket).ok)
         self.travel.assert_not_called()
 

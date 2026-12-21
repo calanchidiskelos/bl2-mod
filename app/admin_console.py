@@ -40,7 +40,7 @@ def _read(steam):
             live._require(zone,"Attendi il caricamento della mappa e torna a piedi.")
             count = live.party_size(s,player)
             if key.startswith("basta ") and count < 2:
-                raise PatchError("Basta Uno richiede un host e almeno un compagno.")
+                raise PatchError("Raduno con un giocatore richiede un host e almeno un compagno.")
             token = (auto_collect._process(s),player,zone,count)
             live._require(willow_console.command(s,_VALID)==line)
         live._require(live.in_foreground(pid))
@@ -53,7 +53,7 @@ def _state(d):
     def flag(value):
         return "ON" if value else "OFF"
     return (f"{role}  ·  Steam {d.steam.get('build')}\n"
-            f"Nemici e bottino {flag(d.engine.farm_active)}  ·  Basta Uno {flag(d.engine.gate_active)}\n"
+            f"Nemici e bottino {flag(d.engine.farm_active)}  ·  Raduno con un giocatore {flag(d.engine.gate_active)}\n"
             f"Automazione missioni {flag(d.engine.missions_active)}  ·  bl2 aiuto")
 
 
@@ -67,9 +67,9 @@ def _preview(key,choice,count):
         if flags:
             text += "\n" + "  ·  ".join(flags)
     elif key=="basta on":
-        text = "Basta Uno può lasciare i compagni dietro una porta chiusa."
+        text = "Raduno con un giocatore può lasciare i compagni dietro una porta chiusa."
     else:
-        text = "Disattiva " + ("Nemici e bottino" if key=="farm off" else "Basta Uno")
+        text = "Disattiva " + ("Nemici e bottino" if key=="farm off" else "Raduno con un giocatore")
     if count>1:
         text += f"\nEffetto sul gruppo di {count} giocatori."
     return text+"\nPremi ancora F7 entro 6 s per confermare."

@@ -1,4 +1,4 @@
-# BL2 Mod 0.7.0
+# BL2 Mod 0.7.1
 
 Menu interno sperimentale per **Borderlands 2 su Steam, Windows, build 9218157**. Il desktop serve per installare, verificare, aggiornare e rimuovere i file. Durante la partita basta avviare il gioco da Steam.
 
@@ -6,17 +6,17 @@ Menu interno sperimentale per **Borderlands 2 su Steam, Windows, build 9218157**
 
 1. Chiudi BL2 e le eventuali finestre delle versioni precedenti. Estrai la cartella e apri **Avvia BL2 Mod.cmd**. L’installatore usa Python 3.12–3.14 a 64 bit con Tk. In alternativa esegui `python -I -B -X utf8 app`.
 2. Al primo avvio, se richiesto, seleziona l’archivio originale di Willow2 3.8 presente sul PC. Il programma ne verifica l’impronta ed estrae solo i componenti del runtime indicati in `loader_files.py`. L’archivio di terzi va conservato per eventuali reinstallazioni. Non è distribuito con BL2 Mod.
-3. Premi **Installa** o **Aggiorna**. Una volta verificata l’installazione chiudi l’installatore. Avvia il gioco da Steam e premi **F8**. Usa i pulsanti del gioco e premi Esc per tornare indietro. F8 chiude il menu.
+3. Premi **Installa** o **Aggiorna**. Una volta verificata l’installazione chiudi l’installatore. Avvia il gioco da Steam e premi **F8** per aprire il pannello interno di BL2 Mod. Il gioco continua mentre il pannello è aperto. Fermati in un punto sicuro.
 4. Per aggiornare o rimuovere BL2 Mod, chiudi BL2 e riapri l’installatore. Il comando `"Avvia BL2 Mod.cmd" --check` esegue soltanto la verifica. In caso di conflitto il programma conserva i file non riconosciuti.
 
 Il caricatore locale, UnrealSDK e Python vengono caricati nel processo del gioco. BL2 Mod fornisce il codice di avvio e il menu. Il gestore Willow2 e le altre mod dell’archivio rimangono esclusi. L’installazione usa i percorsi `Binaries\Win32`, `Binaries\Win32\Plugins` e `sdk_mods`. L’eseguibile e i pacchetti originali di BL2 restano invariati. Durante la partita le mod attive possono cambiare dati in memoria e influire sui progressi salvati dal gioco.
 
 ## Interruttori F8
 
-Le mod partono **OFF**. La scritta ON/OFF indica lo stato corrente. Seleziona una voce per cambiarlo. In cooperativa solo l’host può attivare le modifiche. Prima di attivarle avvisa la squadra.
+Le mod partono **OFF**. Premi il numero accanto a una voce per attivarla, disattivarla o aprirla. Puoi anche usare le frecce e **Invio** oppure muovere il puntatore del pannello e fare clic. Per le azioni con conferma, il numero seleziona la risposta e **Invio** la conferma. **Esc** torna indietro e **F8** chiude il pannello. In cooperativa solo l’host può attivare le modifiche. Prima di attivarle avvisa la squadra.
 
 - **Nemici e bottino ×3** unisce aumento dei nemici comuni, varianti, estrazioni di equipaggiamento, filtro casuale dal blu in su e raccolta automatica delle risorse compatibili al contatto. Il profilo è fisso. Le vecchie preferenze del programma desktop vengono ignorate.
-- **Basta Uno** consente a un giocatore di soddisfare i controlli di raduno riconosciuti. Richiede un host e almeno un compagno. Alcune porte ed eventi dipendono anche da altri requisiti di missione.
+- **Raduno con un giocatore** consente a un giocatore di soddisfare i controlli di raduno riconosciuti. Richiede un host e almeno un compagno. Alcune porte ed eventi dipendono anche da altri requisiti di missione.
 - **Deathtrap** porta a ×100 salute e danni dalla prossima evocazione. La velocità rimane normale. Serve Gaige nella squadra e il file originale di Deathtrap.
 
 | Giocatori | Nemici nei gruppi compatibili | Estrazioni per tabella compatibile |
@@ -28,20 +28,22 @@ Le mod partono **OFF**. La scritta ON/OFF indica lo stato corrente. Seleziona un
 
 La mod applica il moltiplicatore agli incontri comuni riconosciuti, anche misti con Badass. Esclude boss, unici e incontri di missione riconosciuti. Il gioco può limitare i nemici simultanei, gli spazi delle casse e le rarità disponibili al livello corrente. Aumentare sia i nemici sia le estrazioni può generare molto bottino e ridurre le prestazioni.
 
-Le tabelle condivise modificate dall’host si applicano anche se il colpo finale è di un compagno. Il filtro copre i nuovi rilasci dalle tabelle riconosciute di nemici, casse, armadietti, cassonetti e mucchi di rifiuti. Protegge ricompense e rilasci di missione individuati. Gli oggetti lasciati dai giocatori, le armi già equipaggiate dai nemici e le tabelle sconosciute possono conservare la rarità originale. Non viene eliminato l’equipaggiamento già a terra o nello zaino. Per verificare la copertura apri **Altri comandi → Stato e registro → Dettagli e bottino**.
+Le tabelle condivise modificate dall’host si applicano anche se il colpo finale è di un compagno. Il filtro copre i nuovi rilasci dalle tabelle riconosciute di nemici, casse, armadietti, cassonetti e mucchi di rifiuti. Protegge ricompense e rilasci di missione individuati. Gli oggetti lasciati dai giocatori, le armi già equipaggiate dai nemici e le tabelle sconosciute possono conservare la rarità originale. Non viene eliminato l’equipaggiamento già a terra o nello zaino. Per verificare la copertura apri **Missioni e gestione mod → Stato delle mod e registro → Resoconto di nemici e bottino**.
 
 ## Spostamenti
 
-- Nella mappa del gioco evidenzia un rombo, un obiettivo di zona, una stazione, un’uscita o un Catch-A-Ride. Con il nome visibile premi **T** e conferma entro 15 secondi mantenendo la selezione. Deve esserci una sola corrispondenza con un punto di arrivo verificato.
-- Da **F8 → Spostamenti → Teletrasporto** puoi anche scegliere dall’elenco, cercare le registrazioni ECHO o tornare alla partenza se disponibile. In cooperativa si sposta solo l’host. Il teletrasporto può saltare eventi o portarti vicino a ostacoli.
-- **Sblocco** offre Noclip fino alla disattivazione o al cambio di personaggio e un passaggio stretto temporaneo. Premi F8 su terreno libero per fermare Noclip.
-- **Sessione e cambio mappa** gestisce le uscite e l’opzione **Viaggio con E**. Il cambio di mappa sposta tutto il gruppo e può interrompere un menu aperto da un compagno. La precedente automazione desktop per passare offline resta fuori dal menu interno.
+- **F8 → 4 → 1** apre Teletrasporto anche con la mappa chiusa. Scegli un **Rombo** o **Rombo zona** della missione seguita e conferma. Le righe con un trattino spiegano perché manca un arrivo verificato. Se cambi obiettivo usa **Aggiorna**. L’elenco include anche uscite, stazioni, Catch-A-Ride, registrazioni ECHO e ritorno alla partenza quando disponibili. In cooperativa si sposta solo l’host. Il teletrasporto può saltare eventi o portarti vicino a ostacoli.
+- Nella mappa di BL2 evidenzia un rombo, un obiettivo di zona, una stazione, un’uscita o un Catch-A-Ride. Con il nome visibile premi **T** e conferma entro 15 secondi mantenendo la selezione. Deve esserci una sola corrispondenza con un punto di arrivo verificato.
+- **F8 → 4 → 2** offre Noclip fino alla disattivazione o al cambio di personaggio e un passaggio stretto per 8 secondi. Premi F8 su terreno libero per fermare Noclip.
+- **F8 → 4 → 3** apre **Cambio mappa in gruppo**. Con **Viaggio con E** su ON, chiudi i tuoi menu, mira a un’uscita con **[E] Spostamento**, premi e rilascia E una volta e mantieni la mira. Se un compagno ha un menu aperto, la mod verifica l’uscita e prova un solo viaggio. Lo spostamento riguarda l’intera squadra e può interrompere i menu dei compagni. Attendi la fine di scambi e salvataggi. Questa opzione riguarda le uscite tra zone, non la scelta da un elenco di viaggio rapido.
 
-## Altri comandi
+## Missioni e gestione mod
 
-**Missioni secondarie** riunisce l’elenco, le voci ignote con il diario aperto e l’accettazione in dialogo. Per accettare serve una proposta aperta. **Disattiva tutto** interrompe le mod senza annullare missioni già accettate o oggetti raccolti. Prima di alcune operazioni viene creata una copia locale dell’ultimo salvataggio su disco in `%LOCALAPPDATA%\BL2 Mod\Backup\Salvataggi`.
+- **F8 → 5 → 1 → 1** elenca le offerte riconosciute nella zona attuale. Per accettarne una restando fermo lascia **Accetta in dialogo** su OFF, seleziona la voce **A distanza** e conferma. La mod verifica la bacheca o il personaggio, controlla i requisiti e chiede a BL2 di accettare la singola missione. Il diario deve confermare l’esito. Se manca la conferma, controlla il diario prima di riprovare. La funzione è sperimentale e può avviare eventi per il gruppo.
+- **Ignote nel diario** legge gli indizi con il diario aperto. **Accetta in dialogo** permette di accettare in sequenza le secondarie che BL2 mostra durante un’interazione.
+- **Disattiva tutto** interrompe le mod senza annullare le missioni già accettate o gli oggetti raccolti. Prima di alcune operazioni, inclusa l’accettazione a distanza, viene creata una copia locale dell’ultimo salvataggio su disco in `%LOCALAPPDATA%\BL2 Mod\Backup\Salvataggi`.
 
-Se usavi la configurazione F6 originale di BL2 Mod, l’installatore salva una copia di `WillowInput.ini` in `%LOCALAPPDATA%\BL2 Mod\Backup\Console` e aggiorna i suggerimenti per usare **Invio** nella console al posto di F7. Le configurazioni sconosciute restano invariate. F8 funziona indipendentemente da F6. Usa `bl2 aiuto` per l’elenco dei comandi e `bl2 loot` per il rapporto sul filtro. Evita la chat per questi comandi.
+Se usavi la configurazione F6 originale di BL2 Mod, l’installatore salva una copia di `WillowInput.ini` in `%LOCALAPPDATA%\BL2 Mod\Backup\Console` e aggiorna i suggerimenti della console. Le configurazioni personalizzate restano invariate. F8 funziona indipendentemente da F6. In console usa `bl2 aiuto` per l’elenco dei comandi, `bl2 raduno on` o `bl2 raduno off` per il raduno e `bl2 loot` per il rapporto sul filtro. Premi **Invio**. Evita la chat per questi comandi.
 
 ## Sviluppo
 

@@ -1,4 +1,4 @@
-"""Serialized BL2 work for an in-game UI. Only request, drain and close cross threads.
+"""Serialized BL2 work for the internal menu.
 
 The worker starts idle. The packaged core binds its probe and sessions to this
 game process. No game UI objects or native handles are passed across the queue.
@@ -13,6 +13,7 @@ from time import monotonic
 import bl2_sdk
 import deathtrap
 import engine
+import mission_remote
 import party_exit
 import solo_bl2 as live
 import steam_bl2
@@ -41,13 +42,22 @@ class Reply:
 
 
 _PLAIN = {"status", "travel", "quests", "back", "ghost", "narrow", "stop_escape",
-          "exit", "assist_exit", "stop"}
+          "exit", "stop"}
 _INPUTS = {"farm": (engine.FarmSettings,type(None)), "robot": (deathtrap.Tuning,type(None)),
            "gate": (bool,), "missions": (bool,), "exit_key": (bool,),
            "jump": (teleport.Point,), "choose": (bl2_sdk.Quest,), "confirm_exit": (str,)}
 _HOST = "Solo l’host con almeno un compagno può usare questa funzione."
 _STALE = "La selezione è cambiata. Aggiorna l’elenco e scegli di nuovo."
 _EXIT_TIME = 15.
+
+
+@dataclass
+class _Acceptance:
+    data: dict
+    ticket: object
+    deadline: float
+    completed: Event
+    error: str = ""
 
 
 def _check(condition, detail=_STALE):
@@ -101,6 +111,7 @@ class Runtime:
         self._exit_key = False
         self._counter = 0
         self._ticket = self._travel = self._quests = None
+        self._remote = None
         self._robot = self._restore_robot = None
         self._next_tick = 0.
         self._last = self._result = None
@@ -123,7 +134,7 @@ class Runtime:
             if action=="stop":
                 self._stopping = True
                 self._interrupt.set()
-            elif self._busy or (action=="assist_exit" and not self._exit_key):
+            elif self._busy:
                 return False
             else:
                 self._busy = action
@@ -131,11 +142,87 @@ class Runtime:
             self._queue.put((action,value,monotonic()))
             return True
 
+    def intercept_exit(self,controller):
+        """Only consume a verified host exit blocked by a guest menu.
+
+        This pre-input callback never waits behind the worker's map scan. The
+        worker revalidates the whole ticket after E is released. Its own use of
+        the exit passes through here untouched while the slot is occupied.
+        """
+        def available():
+            return (self._exit_key and self._role=="host"
+                    and not (self._busy or self._closing or self._stopping)
+                    and not self._core.single_active)
+        with self._lock:
+            if not available():
+                return False,""
+        pressed = monotonic()
+        try:
+            data = dict(self._probe())
+            if data.get("pid")!=os.getpid():
+                return False,""
+            data["role"] = self._role  # capture_key independently verifies the live host.
+            ticket = party_exit.capture_key(data,controller)
+        except Exception as exc:
+            return False,_message(exc)
+        if not ticket:
+            return False,""
+        with self._lock:
+            if not available():
+                return False,""
+            self._busy = "assist_exit"
+            self._interrupt.clear()
+            self._queue.put(("assist_exit",ticket,pressed))
+            return True,""
+
     def drain(self):
         with self._lock:
             result = tuple(self._replies)
             self._replies.clear()
             return result
+
+    def service_quest(self,get_pc,sdk):
+        """Claim at most one confirmed offer on the engine thread."""
+        if self._remote is None:
+            return
+        with self._lock:
+            job,self._remote = self._remote,None
+        if job is None:
+            return
+        try:
+            _check(not self._interrupt.is_set() and monotonic()<job.deadline,
+                   "Richiesta scaduta. Riapri le proposte.")
+            mission_remote.accept(job.data,job.ticket,get_pc(),sdk)
+        except Exception as error:
+            job.error = _message(error)
+        finally:
+            job.completed.set()
+
+    def _accept_remote(self,data,quest):
+        _check(not self._core.missions_active,"Disattiva prima l’accettazione in dialogo.")
+        ticket = mission_remote.prepare(data,quest)
+        engine._backup()
+        job = _Acceptance(data,ticket,monotonic()+2.,Event())
+        with self._lock:
+            _check(not self._interrupt.is_set() and not self._closing)
+            self._remote = job
+        try:
+            while not job.completed.wait(.05):
+                _check(not self._interrupt.is_set() and monotonic()<job.deadline,
+                       "Richiesta interrotta. Verifica il diario prima di riprovare.")
+            _check(not job.error,job.error)
+        finally:
+            with self._lock:
+                if self._remote is job:
+                    self._remote = None
+        # An accept call returns no result. Only the journal can confirm it.
+        end = monotonic()+2.
+        while not self._interrupt.is_set() and monotonic()<end:
+            if mission_remote.confirmed(data,ticket):
+                self._emit("choose","Missione accettata. "+quest.title)
+                return
+            self._interrupt.wait(.1)
+        raise PatchError("Il diario non conferma l’accettazione. Controllalo prima di riprovare.")
 
     def close(self,timeout=None):
         """Signal teardown immediately. False means restoration is still running."""
@@ -168,15 +255,16 @@ class Runtime:
             self._result = reply
 
     def _context(self):
-        self._role,self._character = "waiting",""
+        role,character = "waiting",""
         try:
             data = dict(self._probe())
             _check(data.get("status")=="running" and data.get("build")=="9218157"
                    and data.get("folder") and data.get("pid")==os.getpid(),
                    "La sessione locale di Borderlands 2 non è disponibile.")
-            self._role,self._character = bl2_sdk.session_info(data)
-            data.update(role=self._role,character=self._character)
+            role,character = bl2_sdk.session_info(data)
+            data.update(role=role,character=character)
         finally:
+            self._role,self._character = role,character
             # A failed probe must not leave the previous host's opt-in or
             # selectable rows visible as valid for a future session.
             if self._role!="host":
@@ -296,9 +384,6 @@ class Runtime:
             self._emit(action,{"host":"Host","guest":"Ospite","solo":"In singolo"}.get(
                 self._role,"Menu o caricamento"))
             return
-        if action=="assist_exit" and (c.missions_active or not self._exit_key):
-            return
-
         # Stopping a previously authorized change remains possible after a
         # role change. Each core restorer only touches its own original state.
         if action=="missions" and value is False and c.single_active:
@@ -335,7 +420,8 @@ class Runtime:
         elif action=="choose":
             menu,self._quests = self._quests,None
             _check(menu and any(q is value for q in menu.quests))
-            _check(value.dialog,"Apri la proposta e aggiorna le missioni.")
+            if not value.dialog:
+                return self._accept_remote(data,value)
             report = c.choose_one(data,value)
             self._emit(action,report.message,report=report)
         elif action in ("ghost","narrow"):
@@ -352,14 +438,14 @@ class Runtime:
         elif action=="exit_key":
             self._exit_key = value
             self._emit(action,"Spostamento con E "+("attivo." if value else "disattivato."))
+        elif action=="assist_exit":
+            # The same worker polls dialog automation. An idle ON switch can
+            # coexist with travel. A selected mission or open dialog cannot.
+            _check(self._exit_key and not c.single_active,_STALE)
+            self._emit(action,party_exit.intercepted(data,value,self._interrupt,pressed))
         else:
-            _check(not c.missions_active,"Concludi l’accettazione delle missioni.")
-            if action=="assist_exit":
-                _check(self._exit_key,_HOST)
-                message = party_exit.attempt_key(data,self._interrupt,pressed)
-                if message:
-                    self._emit(action,message)
-            elif action=="exit":
+            _check(not c.single_active,"Concludi l’accettazione della missione.")
+            if action=="exit":
                 message,ticket = party_exit.inspect(data)
                 _check(ticket is not None,message)
                 self._counter += 1

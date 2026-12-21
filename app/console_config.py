@@ -11,7 +11,7 @@ import re
 import tempfile
 from threading import RLock
 
-from console_hints import NATIVE, SUGGESTIONS
+from console_hints import NATIVE, PREVIOUS_NATIVE, RENAMED, SUGGESTIONS
 from deathtrap import PatchError
 import map_bl2
 import save_backup
@@ -47,7 +47,7 @@ def _decode(data):
 
 
 def _plan(data, hints=SUGGESTIONS, *, migrate=False):
-    """Return state and its inverse image, or rewrite only recognized F7 descriptions."""
+    """Return state and its inverse image, or migrate one complete recognized set."""
     bom,codec,text = _decode(data)
     if "\0" in text:
         raise ValueError
@@ -87,9 +87,12 @@ def _plan(data, hints=SUGGESTIONS, *, migrate=False):
                 return "conflict",None
             entries[entry[1]] = i
             if migrate:
-                # Preserve spacing, line position and the original line ending.
+                # Edit only the two quoted values. Preserve padding in Desc,
+                # spacing outside the quotes, row order and line endings.
+                cmd = RENAMED.get(entry[1],entry[1])
                 pos = entry.start(2)
-                lines[i] = raw[:pos]+changes[entry[1]]+raw[pos+len(expected[entry[1]]):]
+                lines[i] = (raw[:entry.start(1)]+cmd+raw[entry.end(1):pos]
+                            +changes[cmd]+raw[pos+len(expected[entry[1]]):])
     if not key:
         return "unavailable",None
     i,match = key
@@ -221,12 +224,18 @@ def migrate_native(remove=False):
             stamp,before = save_backup._read(path,_LIMIT)
             state,after = _plan(before,NATIVE)
             if remove:
+                if state!="ready":
+                    state,after = _plan(before,PREVIOUS_NATIVE)
                 if state!="ready" or _plan(after,NATIVE)[0]!="missing":
                     return False
             elif state=="ready":
                 return True
             else:
-                legacy,after = _plan(before,migrate=True)
+                # Match a whole version at a time. Never combine partial
+                # matches from different releases or edit a user's aliases.
+                legacy,after = _plan(before,PREVIOUS_NATIVE,migrate=True)
+                if legacy!="ready":
+                    legacy,after = _plan(before,SUGGESTIONS,migrate=True)
                 if legacy!="ready" or _plan(after,NATIVE)[0]!="ready":
                     return False
             _backup(before)

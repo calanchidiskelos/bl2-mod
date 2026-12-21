@@ -12,7 +12,7 @@ class GatePanel:
     def gate_view(self):
         x, end = 232, self.w-28
         width = end-x
-        self.txt(x, 201, "Basta Uno", 25, TEXT, "h")
+        self.txt(x, 201, "Raduno con un giocatore", 25, TEXT, "h")
         self.tag(x+142, 201, "Host in cooperativa", "grey")
         self.button(end-112, 183, 112, "Guida", lambda: self.nav(1), "soft", "info")
         enabled = self.engine.gate_active
@@ -38,7 +38,7 @@ class GatePanel:
 
     def gate_guide(self):
         x, end = 232, self.w-28
-        self.txt(x,201,"Guida a Basta Uno",24,TEXT,"h")
+        self.txt(x,201,"Guida a Raduno con un giocatore",24,TEXT,"h")
         self.button(end-170,183,170,"Torna ai controlli",lambda:self.nav(0),"soft","back")
         rows = (("party","Partita ospitata","L’interruttore richiede una partita locale da host con almeno "
                  "un altro giocatore attivo. Puoi usarlo insieme a Nemici e bottino."),

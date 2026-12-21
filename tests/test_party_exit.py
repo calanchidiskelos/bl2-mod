@@ -199,7 +199,7 @@ class ExitTests(unittest.TestCase):
             return unpack("IIIII" if fmt=="IIIB3xI" else fmt,addr)
         self.enterContext(patch.object(s,"_unpack",side_effect=read))
         ticket = self.preview()
-        self.assertEqual(ticket.menus,(s.guest,))
+        self.assertEqual(ticket.menus,((s.guest,1),))
         self.assertTrue(self.prompt.call_args.kwargs["level_exit"])
         with self.assertRaises(PatchError):
             self.real_prompt(s,ticket.identity[1:4],ticket)
@@ -220,6 +220,50 @@ class ExitTests(unittest.TestCase):
         self.keys.press.assert_called_once_with("use")
         self.assertEqual(s.writes,[0,1])
         self.assertEqual(s.memory,original)
+
+    def test_sanctuary_idle_arrival_station_and_nested_guest_menu(self):
+        s = self.s
+        s.memory[self.game+0x4A0] = s._uint(self.station+0x424)
+        s.memory[s.guest+ex._MENU] = 2
+        before = s.memory.copy()
+        ticket = ex.capture_key(self.steam,s.pc)
+        self.assertEqual(ticket,self.preview())
+        self.assertEqual(ticket.menus,((s.guest,2),))
+        self.assertFalse(s.writes)
+        self.down.side_effect = [True,False]
+        self.keys.press.side_effect = lambda key:self.assertEqual(s.writes,[0])
+        ex.intercepted(self.steam,ticket,self.stop,self.timer)
+        self.assertEqual(s.writes,[0,2])
+        self.keys.press.assert_called_once_with("use")
+        self.assertEqual(s.memory,before)
+
+    def test_new_travel_or_change_of_menu_after_preflight_never_replayed(self):
+        s = self.s
+        ticket = ex.capture_key(self.steam,s.pc)
+        for field,value in ((s.guest+ex._MENU,2),(s.guest+ex._MENU,0),
+                            (s.pc+0xCA4,0),(self.game+0x4A0,s._uint(self.station+0x424)),
+                            (self.game+0x490,1),(self.game+0x494,1),(self.game+0x498,1),
+                            (self.game+0x49C,1),(self.game+0x4A4,s.ally)):
+            with self.subTest(field=field),patch.dict(s.memory,{field:value}):
+                with self.assertRaises(PatchError):
+                    ex.intercepted(self.steam,ticket,self.stop,self.timer)
+        self.down.return_value = True
+        with self.assertRaisesRegex(PatchError,"scaduto"):
+            ex.intercepted(self.steam,ticket,self.stop,self.timer)
+        self.assertFalse(s.writes)
+        self.keys.press.assert_not_called()
+
+    def test_no_interception_on_unrelated_uses_or_unsafe_state(self):
+        s = self.s
+        for field,value in ((s.guest+ex._MENU,0),(s.pc+0xCA4,0),(s.pc+0xCA4,s.other)):
+            with patch.dict(s.memory,{field:value}):
+                self.assertIsNone(ex.capture_key(self.steam,s.pc))
+        for field,value in ((s.guest+ex._MENU,3),(s.guest+0x3DC,0x30),
+                            (self.game+0x4A0,s.pc),(s.ally+0x15F0,1)):
+            with patch.dict(s.memory,{field:value}),self.assertRaises(PatchError):
+                ex.capture_key(self.steam,s.pc)
+        self.assertFalse(s.writes)
+        self.keys.press.assert_not_called()
 
     def test_refuse_guest_invalid_exit_and_busy_groups_even_after_confirmation(self):
         s=self.s

@@ -71,7 +71,7 @@ def _rows(s, identity, origin):
 
 def context(s,steam):
     _ensure(steam.get("pid") == s.pid and steam.get("build") == "9218157"
-            and steam.get("status") == "running","Partita cambiata. Premi F5.")
+            and steam.get("status") == "running","Partita cambiata. Riapri il menu con F8.")
     return tp._world(s,shared=True)
 
 

@@ -78,20 +78,20 @@ class NativeMenuTests(unittest.TestCase):
                 self.assertNotIn("Conferma",page.buttons)
                 self.request.assert_not_called()
             self.start(role)
-            for name in ("Nemici e bottino","Basta Uno","Deathtrap"):
+            for name in ("Nemici e bottino","Raduno con un giocatore","Deathtrap"):
                 page = self.click(name)
                 self.assertEqual(page.title,"Non disponibile")
                 self.request.assert_not_called()
                 self.click("Indietro")
         self.assertIn("host",self.start("solo",line="bl2 basta on").message)
         self.start("solo")
-        self.assertIn("host",self.click("Basta Uno").message)
+        self.assertIn("host",self.click("Raduno con un giocatore").message)
         self.request.assert_not_called()
 
     def test_farm_single_button_fixed_preset_shows_actual_state(self):
         page = self.start("solo")
-        self.assertEqual(page.buttons[:3],("Nemici e bottino ×3  ·  OFF","Basta Uno  ·  OFF",
-                                           "Deathtrap  ·  OFF"))
+        self.assertEqual(page.buttons[:3],("Nemici e bottino ×3  ·  OFF","Raduno con un giocatore  ·  OFF",
+                                           "Deathtrap ×100  ·  OFF"))
         self.click("Nemici e bottino")
         self.request.assert_called_once_with("farm",ui.FarmSettings(3,3,True,True,True))
         self.assertEqual(self.m.awaiting,"farm")
@@ -131,14 +131,14 @@ class NativeMenuTests(unittest.TestCase):
     def test_group_gate_single_button_and_global_reset_with_confirmation(self):
         page = self.start()
         self.assertIn("squadra",page.message)
-        self.click("Basta Uno")
+        self.click("Raduno con un giocatore")
         self.request.assert_called_once_with("gate",True)
         page = self.display(self.answer("gate",gate=True))
         self.assertTrue(page.buttons[1].endswith("ON"))
-        self.click("Basta Uno")
+        self.click("Raduno con un giocatore")
         self.request.assert_called_with("gate",False)
         self.display(self.answer("gate",gate=False))
-        self.click("Altri","Disattiva tutto")
+        self.click("Missioni e gestione","Disattiva tutto")
         self.request.assert_called_with("gate",False)
         self.click("Conferma")
         self.request.assert_called_with("stop",None)
@@ -146,29 +146,29 @@ class NativeMenuTests(unittest.TestCase):
     def test_robot_switch_uses_actual_preset_and_returns_to_main(self):
         for current in (None,ui.Tuning(),ui.Tuning(100,100,15)):
             page = self.start(robot=current)
-            self.assertEqual(page.buttons[2],"Deathtrap  ·  OFF")
+            self.assertEqual(page.buttons[2],"Deathtrap ×100  ·  OFF")
             self.click("Deathtrap")
             self.request.assert_called_once_with("robot",ui.Tuning(100,100,10))
             page = self.display(self.answer("robot",robot=ui.Tuning(100,100,10)))
-            self.assertEqual(page.buttons[2],"Deathtrap  ·  ON")
+            self.assertEqual(page.buttons[2],"Deathtrap ×100  ·  ON")
             self.click("Deathtrap")
             self.request.assert_called_with("robot",None)
             page = self.display(self.answer("robot",robot=ui.Tuning()))
-            self.assertEqual(page.buttons[2],"Deathtrap  ·  OFF")
+            self.assertEqual(page.buttons[2],"Deathtrap ×100  ·  OFF")
 
     def test_related_commands_share_movement_and_mission_pages(self):
         self.start()
         page = self.click("Spostamenti")
-        self.assertEqual(page.buttons,("Teletrasporto","Sblocco","Sessione e cambio mappa"))
-        for name in ("Sblocco","Sessione"):
+        self.assertEqual(page.buttons,("Teletrasporto","Noclip e sblocco","Cambio mappa in gruppo"))
+        for name in ("Noclip e sblocco","Cambio mappa"):
             self.click(name)
             self.assertEqual(self.m.back().title,"Spostamenti")
         self.click("Teletrasporto")
         self.display(self.answer("travel",travel=View("Nessuna destinazione")))
         self.assertEqual(self.m.back().title,"Spostamenti")
         self.assertEqual(self.m.back().title,"BL2 Mod")
-        self.assertEqual(self.click("Altri","Missioni").title,"Missioni secondarie")
-        self.assertEqual(self.m.back().title,"Altri comandi")
+        self.assertEqual(self.click("Missioni e gestione","Missioni").title,"Missioni secondarie")
+        self.assertEqual(self.m.back().title,"Missioni e gestione mod")
         self.request.assert_called_once_with("travel",None)
 
     def test_zone_echo_and_paging_keep_exact_destinations(self):
@@ -181,15 +181,51 @@ class NativeMenuTests(unittest.TestCase):
         self.display(self.answer("travel",travel=view))
         self.click("Registrazioni","—","Indietro")
         self.m.back()
-        self.click("Obiettivi","Successiva")
+        self.click("Altri rombi","Successiva")
         self.assertEqual(len(self.m.page.buttons),5)
-        self.click("Successiva","Zona  ·  Area 7","Annulla","Zona  ·  Area 7")
+        self.click("Successiva","Rombo zona  ·  Area 7","Annulla","Rombo zona  ·  Area 7")
         self.assertIsNone(self.click("Conferma"))
         self.assertFalse(self.m.visible)
         self.assertEqual(self.request.call_args.args[0],"jump")
         self.assertIs(self.request.call_args.args[1],points[-1])
 
-    def test_unknowns_and_distant_offers_are_informational(self):
+    def test_sanctuary_diamond_is_direct_without_a_map_or_category(self):
+        point = Point("p",(5,5,5),"Rimuovi il nucleo energetico","Punto fisso",100,
+                      True,"Arrivo a circa 311 unità",(6,5,5))
+        station = replace(point,key="f",category="fast",label="Sanctuary")
+        echo = replace(point,key="e",category="echo",label="ECHO")
+        other = replace(point,key="bad",label="Inaccessibile",distance=10,allowed=False,
+                        landing=(),reason="Nessun arrivo")
+        self.start()
+        self.m.select(3)
+        self.m.select(0)
+        self.request.assert_called_once_with("travel",None)
+        page = self.display(self.answer("travel",travel=View("Zona",points=(other,station,echo,point),
+                                                           can_return=True)))
+        self.assertTrue(page.buttons[0].startswith("Rombo  ·  Rimuovi il nucleo"))
+        self.assertIn("311",page.tips[0])
+        self.assertIn("Aggiorna",page.buttons)
+        self.assertIn("Torna alla partenza",page.buttons)
+        self.click("Altre destinazioni","Uscite e stazioni","Sanctuary","Annulla")
+        self.m.back()
+        self.m.back()
+        self.assertEqual(self.click("—").message,"Nessun arrivo")
+        self.click("Indietro","Rombo","Conferma")
+        self.request.assert_called_with("jump",point)
+
+    def test_no_diamond_can_refresh_after_change_of_mission(self):
+        station = Point("s",(5,5,5),"Stazione","Fast",80,True,"Arrivo",(7,5,5),"fast")
+        self.start(line="bl2 teleport")
+        page = self.display(self.answer("travel",travel=View("Zona",points=(station,))))
+        self.assertIn("Nessun rombo",page.message)
+        self.click("Aggiorna")
+        point = replace(station,key="1",category="objective",radius=350,label="Hammerlock")
+        page = self.display(self.answer("travel",travel=View("Zona",points=(point,))))
+        self.assertIn("Rombo zona",page.buttons[0])
+        self.click("Rombo zona","Conferma")
+        self.request.assert_called_with("jump",point)
+
+    def test_unknowns_are_informational_and_distant_offers_need_confirmation(self):
         q = Quest("A","Secondaria","Bacheca",200,False)
         other = replace(q,key="B",title="Proposta",dialog=True)
         offers = Offers((q,other),"Zona",(Unknown(1,"Ignoto","Berg"),),"Ignote")
@@ -201,18 +237,31 @@ class NativeMenuTests(unittest.TestCase):
         self.m.back()
         self.click("Proposte")
         self.display(self.answer("quests",quests=offers))
-        self.click("Secondaria","Indietro","Accetta")
+        page = self.click("A distanza")
+        self.assertIn("Resti fermo",page.message)
+        self.assertEqual(page.buttons,("Annulla","Conferma"))
+        self.click("Annulla","Accetta")
         self.assertEqual(self.request.call_args_list,[call("quests",None)]*2)
         self.assertIsNone(self.click("Conferma"))
         self.assertIs(self.request.call_args.args[1],other)
+
+    def test_distant_quest_submits_only_the_selected_row(self):
+        q = Quest("a","Assassina gli assassini","Bacheca",3910,False,99)
+        self.start(line="bl2 missioni")
+        self.click("Proposte")
+        self.display(self.answer("quests",quests=Offers((q,),"Zona")))
+        self.click("A distanza","Conferma")
+        self.request.assert_called_with("choose",q)
+        self.assertTrue(self.m.page.busy)
+        self.assertIn("accettata", self.answer("choose",message="Missione accettata.").message)
         self.assertEqual(self.request.call_args.args[0],"choose")
 
     def test_dialog_automation_closes_menu_on_activation(self):
         self.start(line="bl2 missioni")
-        self.assertIsNone(self.click("Accetta in","Conferma"))
+        self.assertIsNone(self.click("Accetta in"))
         self.request.assert_called_once_with("missions",True)
         self.start(line="bl2 missioni",missions=True)
-        self.click("Accetta in dialogo  ·  ON","Conferma")
+        self.click("Accetta in dialogo  ·  ON")
         self.request.assert_called_once_with("missions",False)
 
     def test_host_exit_preview_and_shortcut_are_separate(self):
@@ -223,15 +272,15 @@ class NativeMenuTests(unittest.TestCase):
         self.assertIsNone(self.click("Conferma"))
         self.assertEqual(self.request.call_args_list,[call("exit",None),call("confirm_exit","new")])
         self.start(line="bl2 sessione")
-        self.click("Viaggio con E  ·  OFF","Conferma")
+        self.click("Viaggio con E  ·  OFF")
         self.request.assert_called_once_with("exit_key",True)
 
     def test_f8_can_stop_noclip_even_while_runtime_is_busy(self):
         self.start(line="bl2 sblocco")
-        self.assertIsNone(self.click("Noclip","Conferma"))
+        self.assertIsNone(self.click("Noclip"))
         self.assertIsNone(self.answer("ghost",escape="ghost"))
         self.display(self.m.home())
-        self.click("Disattiva","Conferma")
+        self.click("Noclip  ·  ON")
         self.assertEqual(self.request.call_args_list,[call("ghost",None),call("stop_escape",None)])
         self.display(self.answer("stop_escape"))
         self.assertFalse(self.m.awaiting)

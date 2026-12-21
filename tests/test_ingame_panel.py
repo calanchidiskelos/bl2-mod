@@ -1,0 +1,231 @@
+"""Exercise BL2 Mod's renderer without starting the game or loading the SDK."""
+from dataclasses import dataclass, replace
+from importlib.util import module_from_spec, spec_from_file_location
+from pathlib import Path
+import sys
+from types import ModuleType, SimpleNamespace
+import unittest
+from unittest.mock import patch
+from weakref import ref
+
+
+@dataclass(frozen=True)
+class Page:
+    title: str
+    message: str
+    buttons: tuple[str, ...]
+    tips: tuple[str, ...] = ()
+    busy: bool = False
+
+
+def load_panel():
+    root = "_panel_test"
+    package = ModuleType(root)
+    version = ModuleType(root+".version")
+    version.VERSION = "1.2.3"
+    path = Path(__file__).resolve().parents[1]/"app"/"ingame"/"panel.py"
+    spec = spec_from_file_location(root+".panel",path)
+    module = module_from_spec(spec)
+    with patch.dict(sys.modules,{root:package,version.__name__:version,spec.name:module}):
+        spec.loader.exec_module(module)
+    return module
+
+
+@dataclass(frozen=True)
+class Draw:
+    x: int
+    y: int
+    w: float
+    h: float
+    rgba: tuple[int, ...]
+    text: str = ""
+
+
+class Font:
+    height = 18
+
+    def measure(self,text):
+        return sum(5 if ch in " iIl" else 10 for ch in text),self.height
+
+
+class Canvas:
+    def __init__(self,width=1600,height=900):
+        self.SizeX,self.SizeY = width,height
+        self.Font = Font()
+        self.bCenter = True
+        self.CurX,self.CurY,self.CurZ,self.CurYL = 19.,27.,.25,8.
+        self.DrawColor = SimpleNamespace(R=1,G=2,B=3,A=4)
+        self.DefaultTexture = object()
+        self.measures = 0
+        self.calls = []
+
+    @property
+    def rgba(self):
+        c = self.DrawColor
+        return c.R,c.G,c.B,c.A
+
+    @property
+    def state(self):
+        return self.Font,self.bCenter,self.CurX,self.CurY,self.CurZ,self.CurYL,self.rgba
+
+    def SetDrawColor(self,r,g,b,a):
+        # UE3 exposes a mutable view, so saving just DrawColor is insufficient.
+        c = self.DrawColor
+        c.R,c.G,c.B,c.A = r,g,b,a
+
+    def SetPos(self,x,y,z):
+        self.CurX,self.CurY,self.CurZ = x,y,z
+        self.CurYL = 0
+
+    def TextSize(self,text):
+        self.measures += 1
+        return self.Font.measure(text)
+
+    def DrawRect(self,w,h,texture):
+        assert texture is self.DefaultTexture
+        self.calls.append(Draw(self.CurX,self.CurY,w,h,self.rgba))
+
+    def DrawTextClipped(self,text,hotkey,sx,sy):
+        assert not hotkey and not self.bCenter and sx==sy
+        w,h = self.Font.measure(text)
+        self.calls.append(Draw(self.CurX,self.CurY,w*sx,h*sy,self.rgba,text))
+        self.CurX += w*sx
+        self.CurYL = h*sy
+
+
+class PanelTests(unittest.TestCase):
+    def setUp(self):
+        self.module = load_panel()
+        self.panel = self.module.Panel()
+        self.face = Font()
+        sdk = ModuleType("unrealsdk")
+        sdk.unreal = SimpleNamespace(WeakPointer=ref)
+        sdk.find_object = lambda *_:SimpleNamespace(MediumFont=self.face)
+        self.enterContext(patch.dict(sys.modules,{"unrealsdk":sdk}))
+        self.page = Page("BL2 Mod","Giocatore singolo\nSeleziona una voce.",
+                         ("Nemici e bottino  ·  ON","Raduno con un giocatore  ·  OFF",
+                          "Deathtrap","Teletrasporto","Missioni secondarie"),
+                         ("Raccolta automatica","Avvisa il gruppo","Solo con Gaige",
+                          "Scegli una destinazione","Controlla il diario"))
+
+    def test_sdk_void_return_slot_and_reloaded_font(self):
+        c = Canvas()
+        def sdk_measure(text):
+            return (Ellipsis,*c.Font.measure(text))
+        with patch.object(c,"TextSize",side_effect=sdk_measure) as measure:
+            self.panel.draw(c,self.page,0,None)
+            self.assertIn("ON",[d.text for d in c.calls])
+            before = measure.call_count
+            self.face = Font()
+            self.face.height = 24
+            self.panel.draw(c,self.page,0,None)
+            self.assertGreater(measure.call_count,before)
+
+    def test_scaled_geometry_and_pointer_match_across_viewports(self):
+        for w,h in ((800,600),(1600,900),(1920,1080),(3440,1440),(5120,2160)):
+            with self.subTest(width=w,height=h):
+                c = Canvas(w,h)
+                state = c.state
+                self.panel.draw(c,self.page,3,(380,142+3*62+27))
+                self.assertEqual(c.state,state)
+                scale = min(w/840,h/648,1.8)
+                left,top = (w-760*scale)/2,(h-560*scale)/2
+                main = max((d for d in c.calls if not d.text and d.rgba[3]==255),
+                           key=lambda d:d.w*d.h)
+                self.assertEqual((main.x,main.y,main.w,main.h),
+                                 tuple(map(round,(left,top,760*scale,560*scale))))
+                for d in c.calls:
+                    self.assertGreater(min(d.w,d.h),0)
+                    self.assertGreaterEqual(min(d.x,d.y),0)
+                    self.assertLessEqual(d.x+d.w,w)
+                    self.assertLessEqual(d.y+d.h,h)
+                    if d.text:
+                        self.assertGreaterEqual(d.x,main.x)
+                        self.assertGreaterEqual(d.y,main.y)
+                        self.assertLessEqual(d.x+d.w,main.x+main.w+1)
+                        self.assertLessEqual(d.y+d.h,main.y+main.h+1)
+                labels = {d.text:d for d in c.calls if d.text}
+                for text in ("BL2 MOD","v1.2.3","ON","OFF","1","5","Scegli una destinazione"):
+                    self.assertIn(text,labels)
+                self.assertNotIn("Solo con Gaige",labels)
+                selected = labels["Teletrasporto"]
+                for pointer in c.calls[-2:]:
+                    self.assertEqual(pointer.w,pointer.h)
+                    self.assertEqual(pointer.x+pointer.w/2,w/2)
+                    self.assertAlmostEqual(pointer.y+pointer.h/2,selected.y+selected.h/2,delta=1)
+
+    def test_repeated_frame_redraws_every_operation_and_moves_cursor_without_remeasuring(self):
+        c = Canvas()
+        self.panel.draw(c,self.page,0,None)
+        first = c.calls[:]
+        measured = c.measures
+        self.assertTrue(first)
+        self.assertGreater(measured,0)
+        self.panel.draw(c,self.page,0,None)
+        self.assertEqual(c.calls,first+first)
+        c.calls.clear()
+        self.panel.draw(c,replace(self.page),0,(17,39))
+        self.assertEqual(c.calls[:-2],first)
+        old = c.calls[-1]
+        c.calls.clear()
+        self.panel.draw(c,self.page,0,(717,489))
+        self.assertEqual(c.calls[:-2],first)
+        self.assertGreater(c.calls[-1].x,old.x)
+        self.assertGreater(c.calls[-1].y,old.y)
+        self.assertEqual(c.measures,measured)
+        self.panel.draw(c,self.page,1,None)
+        self.assertGreater(c.measures,measured)
+        self.assertIn("Avvisa il gruppo",[d.text for d in c.calls])
+        measured = c.measures
+        self.panel.draw(c,replace(self.page,title="Dettagli"),1,None)
+        self.assertGreater(c.measures,measured)
+        self.assertIn("Dettagli",[d.text for d in c.calls])
+
+    def test_cached_geometry_does_not_hold_or_reuse_previous_canvas(self):
+        previous = Canvas()
+        self.panel.draw(previous,self.page,0,None)
+        weak = ref(previous)
+        del previous
+        self.assertIsNone(weak())
+        fresh = Canvas()
+        self.panel.draw(fresh,self.page,0,None)
+        self.assertTrue(fresh.calls)
+        self.assertEqual(fresh.measures,0)
+
+    def test_font_fallback_and_console_glyph_replacements_on_every_text_path(self):
+        c = Canvas()
+        page = Page("Obiettivi → mappa","×3 · «Armi» ✓\nL’uscita…",
+                    ("← Indietro",),("A–B — C • D\u00a0E\u202fF",))
+        with patch.dict(sys.modules,{"unrealsdk":None}):
+            self.panel.draw(c,page,0,None)
+        labels = [d.text for d in c.calls if d.text]
+        for expected in ("Obiettivi -> mappa",'x3 / "Armi" OK',"L'uscita...",
+                         "<- Indietro","A-B - C / D E F"):
+            self.assertIn(expected,labels)
+
+    def test_restore_even_when_measuring_drawing_or_printing_fails(self):
+        for method in ("TextSize","DrawRect","DrawTextClipped"):
+            with self.subTest(method=method):
+                c = Canvas()
+                state = c.state
+                panel = self.module.Panel()
+                with patch.object(c,method,side_effect=RuntimeError("test")):
+                    with self.assertRaises(RuntimeError):
+                        panel.draw(c,self.page,2,None)
+                self.assertEqual(c.state,state)
+                c.calls.clear()
+                panel.draw(c,self.page,2,None)
+                self.assertIn("Deathtrap",[d.text for d in c.calls])
+                self.assertEqual(c.state,state)
+
+    def test_unavailable_viewport_or_invalid_measurement(self):
+        c = Canvas(0,0)
+        state = c.state
+        self.panel.draw(c,self.page,0,None)
+        self.assertFalse(c.calls)
+        self.assertEqual(c.measures,0)
+        c.SizeX,c.SizeY = 800,600
+        with patch.object(c,"TextSize",return_value=(0,float("nan"))):
+            with self.assertRaises(ValueError):
+                self.panel.draw(c,self.page,0,None)
+        self.assertEqual(c.state,state)
