@@ -1,0 +1,310 @@
+"""Synthetic mission journal, loaded actors and touch sequences through Navigator."""
+import struct
+import unittest
+from unittest.mock import patch
+
+from test_teleport import Fixture, PatchError, tp
+
+
+class Route(Fixture):
+    origin = (100.,100.,200.)
+    target = (5100.,100.,200.)
+    floor = (5180.,100.,100.)
+    direct = (5180.,100.,200.)
+    entry = (3020.,100.,200.)
+    cursor = 0x40000
+
+    def __init__(self):
+        super().__init__()
+        self.stage = self.obj("MissionObjectiveSetDefinition",self.mission)
+        self.other = self.obj("MissionObjectiveDefinition",self.mission)
+        self.other_mission = self.obj("MissionDefinition")
+        self.mem[self.objective+0x28] = self.mission
+        self.journal = self.allocate()
+        self.mem[self.tracker+0x194] = (self.journal,1,1)
+        self.mem[self.journal] = struct.pack("<IB15xI16x",self.mission,1,self.stage)
+        self.active = self.pointers(self.stage+0x3C,self.objective)
+        self.sequence = self.obj("Sequence",self.level)
+        self.volume,self.brush,self.event,self.condition,self.action = self.trigger(3400.)
+        self.pointers(self.level+0x3C,self.volume)
+
+    def allocate(self):
+        self.cursor += 0x1000
+        return self.cursor
+
+    def obj(self,kind,outer=0):
+        obj = self.allocate()
+        index = len(self.ids)+1
+        self.classes[obj],self.ids[index] = kind,obj
+        self.mem[obj+0x20],self.mem[obj+0x28] = index,outer
+        return obj
+
+    def pointers(self,address,*refs):
+        ptr = self.allocate()
+        self.mem[address],self.mem[ptr] = (ptr,len(refs),len(refs)),refs
+        return ptr
+
+    def connect(self,source,destination):
+        out,links = self.allocate(),self.allocate()
+        self.mem[source+0x58] = (out,2,2)
+        self.mem[out] = (links,1,1)
+        self.mem[links] = (destination,0)
+
+    def trigger(self,x):
+        volume = self.obj("TriggerVolume",self.level)
+        brush = self.obj("BrushComponent",volume)
+        event = self.obj("SeqEvent_Touch",self.sequence)
+        condition = self.obj("SequenceEventEnableByMission",event)
+        action = self.obj("WillowSeqAct_MissionCustomEvent",self.sequence)
+        self.mem.update({
+            volume+0xE0:self.world, volume+0x158:brush, volume+0x60:(x,100.,200.),
+            brush+0x60:(x,100.,200.), brush+0x6C:(180.,260.,260.),
+            event+0x98:volume, event+0xA4:0, event+0xB0:11, event+0xC0:condition,
+            condition+0x40:self.mission, condition+0x44:2, condition+0x48:1,
+            condition+0x4C:self.objective, condition+0x50:2, condition+0x54:(0,0,0),
+            action+0xA4:self.mission,
+        })
+        self.pointers(volume+0x16C,event)
+        self.connect(event,action)
+        return volume,brush,event,condition,action
+
+
+class MissionRouteTests(unittest.TestCase):
+    def setUp(self):
+        self.s = Route()
+        self.nav = tp.Navigator()
+        self.steam = {"pid":43,"folder":"fixture","build":"9218157","status":"running"}
+        self.enterContext(patch.object(tp.live,"_session",side_effect=self.s.session))
+        self.enterContext(patch.object(tp,"_process",side_effect=lambda s:s.stamp))
+        self.approaches = self.enterContext(patch.object(tp.travel_floor,"approaches",
+                                                        return_value=[self.s.entry]))
+
+    def point(self):
+        point, = self.nav.inspect(self.steam).points
+        self.assertTrue(point.allowed)
+        self.assertEqual(point.position,self.s.target)
+        return point
+
+    def ordinary(self):
+        point = self.point()
+        self.assertEqual((point.notice,point.landing),("",self.s.direct))
+        return point
+
+    def test_one_live_crossing_moves_only_to_approach_and_preserves_return(self):
+        s = self.s
+        point = self.point()
+        self.assertEqual((point.notice,point.landing),("Passaggio di missione",s.entry))
+        self.assertEqual(point.objective,s.objective)
+        self.assertTrue(point.reason)
+        self.assertFalse(s.writes)
+        self.nav.move(self.steam,point)
+        self.assertEqual(s.writes,[s.entry])
+        self.assertEqual(s.mem[s.event+0xA4],0)
+        s.mem[s.event+0xA4] = 1
+        self.assertTrue(self.nav.inspect(self.steam).can_return)
+        self.ordinary()
+        self.nav.move(self.steam,None)
+        self.assertEqual(s.writes,[s.entry,s.origin])
+
+    def test_area_uses_same_objective_via_a_dialog_link(self):
+        s = self.s
+        s.marker(0,(0.,0.,0.),objective=0)
+        s.mem[s.gri+0x27C] = (*s.target,650,s.objective)
+        dialog = s.obj("GearboxSeqAct_TriggerDialog",s.sequence)
+        s.connect(s.event,dialog)
+        s.connect(dialog,s.action)
+        point = self.point()
+        self.assertEqual((point.radius,point.objective),(650,s.objective))
+        self.assertEqual((point.notice,point.landing),("Passaggio di missione",s.entry))
+        self.assertFalse(s.writes)
+
+    def test_only_the_known_gather_check_for_this_volume_is_a_mission_step(self):
+        s = self.s
+        prefix = "PandoraPark_Dynamic.TheWorld:PersistentLevel."
+        paths = {s.action:prefix+"Main_Sequence.Episode10.SeqAct_IsInVolume_0",
+                 s.volume:prefix+"TriggerVolume_1"}
+        s.classes[s.action] = "SeqAct_IsInVolume"
+        with patch.object(tp.travel_route.bl2_objects,"path",side_effect=lambda _,o:paths[o]):
+            self.assertEqual(self.point().notice,"Passaggio di missione")
+            paths[s.volume] = prefix+"TriggerVolume_2"
+            self.ordinary()
+        self.assertFalse(s.writes)
+
+    def test_adjacent_diamond_and_echo_keep_their_own_destination(self):
+        s = self.s
+        s.pointers(s.mission+0xE0,s.objective,s.other)
+        s.pointers(s.stage+0x3C,s.objective,s.other)
+        s.mem[s.other+0x48] = (0,0,0)
+        s.marker(1,(5200.,150.,200.),objective=s.other)
+        echo = tp.travel_stations.Station((s.world,s.level),(5200.,50.,200.),"ECHO","echo",())
+        with patch.object(tp.travel_echo,"recordings",return_value=(echo,)):
+            linked,other,recording = self.nav.inspect(self.steam).points
+        self.assertEqual((linked.notice,linked.landing),("Passaggio di missione",s.entry))
+        self.assertEqual((other.objective,other.notice,other.landing),(s.other,"",s.direct))
+        self.assertEqual((recording.category,recording.notice,recording.landing),("echo","",s.direct))
+        self.assertFalse(s.writes)
+
+    def test_dialog_only_and_nearby_approach_warn_without_moving(self):
+        s = self.s
+        dialog = s.obj("GearboxSeqAct_TriggerDialog",s.sequence)
+        s.connect(s.event,dialog)
+        s.mem[dialog+0x58] = (0,0,0)
+        warning = self.point()
+        self.assertEqual((warning.notice,warning.landing),("Verifica il percorso",s.direct))
+        self.approaches.assert_not_called()
+        s.connect(dialog,s.action)
+        s.mem[s.pawn+0x60] = (s.entry[0]-100.,100.,200.)
+        near = self.point()
+        self.assertEqual((near.notice,near.landing),("Verifica il percorso",s.direct))
+        self.approaches.assert_called_once()
+        self.assertFalse(s.writes)
+
+    def test_same_map_streamed_trigger_and_floor_only(self):
+        s = self.s
+        stream = s.obj("LevelStreaming",s.world)
+        sector = s.obj("Level")
+        s.pointers(s.world+0x314,stream)
+        s.mem[stream+0x44] = sector
+        s.mem[s.volume+0x28] = sector
+        s.pointers(sector+0x3C,s.volume)
+        names = {s.level:s._path(s.level),sector:"Ice_Dynamic.TheWorld.PersistentLevel"}
+        s._path = names.__getitem__
+        self.approaches.side_effect = lambda _,world,level,*args:[s.entry if level==sector else ()]
+        point = self.point()
+        self.assertEqual((point.notice,point.landing),("Passaggio di missione",s.entry))
+        self.assertEqual([call.args[2] for call in self.approaches.call_args_list],[s.level,sector])
+        names[sector] = "Other_Dynamic.TheWorld.PersistentLevel"
+        self.ordinary()
+        self.assertFalse(s.writes)
+
+    def test_cylinder_requires_a_crossing_more_than_400_units_before_landing(self):
+        s = self.s
+        s.classes[s.volume] = "WillowTrigger"
+        s.classes[s.brush] = "CylinderComponent"
+        s.mem[s.brush+0x210] = (260.,180.)
+        s.mem[s.volume+0x60] = (s.direct[0]-400.+180.,100.,200.)
+        self.ordinary()
+        self.approaches.assert_not_called()
+        s.mem[s.volume+0x60] = (3400.,100.,200.)
+        self.assertEqual(self.point().landing,s.entry)
+        self.assertFalse(s.writes)
+
+    def test_no_safe_approach_or_two_crossings_warn_but_keep_the_original_landing(self):
+        s = self.s
+        with patch.dict(s.mem,{s.event+0xA4:1}):
+            ordinary = self.ordinary()
+        self.approaches.return_value = [()]
+        unsafe = self.point()
+        self.approaches.return_value = [s.entry,(3750.,100.,200.)]
+        second,*_ = s.trigger(4100.)
+        s.pointers(s.level+0x3C,s.volume,second)
+        ambiguous = self.point()
+        for point in (unsafe,ambiguous):
+            self.assertEqual((point.notice,point.landing),("Verifica il percorso",s.direct))
+            self.assertNotEqual(point.key,ordinary.key)
+            self.assertNotEqual(point.reason,ordinary.reason)
+        self.assertFalse(s.writes)
+
+    def test_only_the_enabled_uncrossed_event_for_this_stage_and_objective_counts(self):
+        s = self.s
+        out = s.mem[s.event+0x58][0]
+        link = s.mem[out][0]
+        for address,changed in (
+                (s.stage+0x28,s.other_mission),(s.active,(s.other,)),
+                (s.journal,struct.pack("<IB15xI16x",s.mission,3,s.stage)),
+                (s.event+0xB0,10),(s.event+0xA4,1),(s.event+0x98,s.actor),
+                (s.event+0xE8,4),(out+24,2),(link,(s.action,1)),
+                (s.condition+0x44,1),(s.condition+0x48,0),(s.condition+0x50,1),
+                (s.condition+0x40,s.other_mission),(s.condition+0x4C,s.other),
+                (s.action+0xA4,s.other_mission),(s.action+0x28,s.level),
+                (s.brush+0x28,s.actor),(s.volume+0xE0,s.level),
+                (s.brush+0x60,(3400.,100.,5000.)),(s.brush+0x60,(3400.,4600.,200.))):
+            with self.subTest(address=hex(address),changed=changed),patch.dict(s.mem,{address:changed}):
+                self.ordinary()
+        self.approaches.assert_not_called()
+        self.assertFalse(s.writes)
+
+    def test_stage_restrictions_and_change_during_floor_scan(self):
+        s = self.s
+        other = s.obj("MissionObjectiveSetDefinition",s.mission)
+        restriction = s.pointers(s.condition+0x54,other)
+        self.ordinary()
+        s.mem[restriction] = (s.stage,)
+        self.assertEqual(self.point().landing,s.entry)
+
+        def advance(*args):
+            s.mem[s.journal] = struct.pack("<IB15xI16x",s.mission,1,other)
+            return [s.entry]
+
+        self.approaches.side_effect = advance
+        self.assertFalse(self.nav.inspect(self.steam).points)
+        self.assertFalse(s.writes)
+
+    def test_bad_journal_or_link_does_not_hide_the_original_diamond(self):
+        s = self.s
+        out = s.mem[s.event+0x58][0]
+        for address,value in ((s.tracker+0x194,(s.journal,2,1)),(s.stage+0x3C,(s.active,2,1)),
+                              (out,(0,1,1)),(s.brush+0x6C,(180.,float("nan"),260.))):
+            with self.subTest(address=hex(address)),patch.dict(s.mem,{address:value}):
+                self.ordinary()
+        read = s._read
+        with patch.object(s,"_read",side_effect=lambda addr,size:
+                          b"short" if addr==s.journal else read(addr,size)):
+            self.ordinary()
+        with patch.dict(s.ids,{s.mem[s.event+0x20]:s.action}):
+            self.ordinary()
+        self.assertFalse(s.writes)
+
+    def test_watch_drops_the_detour_after_the_event_even_if_the_diamond_is_unchanged(self):
+        s = self.s
+        point = self.point()
+        self.assertEqual(point.notice,"Passaggio di missione")
+        s.mem[s.event+0xA4] = 1
+        updated, = self.nav.watch(self.steam).points
+        self.assertEqual((updated.notice,updated.landing),("",s.direct))
+        self.assertNotEqual(updated.key,point.key)
+        with self.assertRaises(PatchError):
+            self.nav.move(self.steam,point)
+        self.assertNotIn(True,s.opens)
+        self.assertFalse(s.writes)
+
+    def test_new_warning_rejects_stale_direct_jump_just_before_write(self):
+        s = self.s
+        s.mem[s.event+0xA4] = 1
+        before = self.ordinary()
+        self.approaches.return_value = [()]
+        s.before_write = lambda: s.mem.update({s.event+0xA4:0})
+        with self.assertRaises(PatchError):
+            self.nav.move(self.steam,before)
+        self.assertIn(True,s.opens)
+        self.assertFalse(s.writes)
+        after = self.point()
+        self.assertEqual((after.notice,after.landing),("Verifica il percorso",before.landing))
+        self.assertNotEqual(after.key,before.key)
+
+    def test_direct_jump_expires_when_the_stage_changes_with_the_same_marker(self):
+        s = self.s
+        s.mem[s.event+0xA4] = 1
+        before = self.ordinary()
+        other = s.obj("MissionObjectiveSetDefinition",s.mission)
+        s.pointers(other+0x3C,s.objective)
+        s.mem[s.journal] = struct.pack("<IB15xI16x",s.mission,1,other)
+        with self.assertRaises(PatchError):
+            self.nav.move(self.steam,before)
+        self.assertFalse(s.writes)
+        self.assertNotEqual(self.ordinary().key,before.key)
+
+    def test_unconditional_touch_requires_an_explicit_update_to_the_exact_objective(self):
+        s = self.s
+        s.mem[s.event+0xC0] = 0
+        self.ordinary()
+        apply = s.obj("SeqAct_ApplyBehavior",s.sequence)
+        update = s.obj("Behavior_UpdateMissionObjective",apply)
+        s.pointers(apply+0xA4,update)
+        s.connect(s.event,apply)
+        s.mem[update+0x4C] = s.other
+        self.ordinary()
+        s.mem[update+0x4C] = s.objective
+        point = self.point()
+        self.assertEqual((point.notice,point.landing),("Passaggio di missione",s.entry))
+        self.assertFalse(s.writes)

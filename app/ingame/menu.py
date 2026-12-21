@@ -24,8 +24,7 @@ _SOLO = "Entra in una mappa a piedi, in singolo o da host."
 _GROUP = "La modifica riguarda tutta la squadra."
 _FARM = FarmSettings(enemies=3, loot=3, randomize=True, variants=True, collect=True)
 _ROBOT = Tuning(100,100,10)
-_STOPS = (("Uscite e stazioni", {"exit","fast"}), ("Catch-A-Ride", {"ride"}),
-          ("Registrazioni ECHO", {"echo"}))
+_STOPS = (("Uscite e stazioni", {"exit","fast"}), ("Catch-A-Ride", {"ride"}))
 _HELP = ("bl2 stato   ·   bl2 loot   ·   bl2 registro\n"
          "bl2 farm   ·   bl2 farm on/off   ·   bl2 raduno on/off\n"
          "bl2 deathtrap   ·   bl2 teleport   ·   bl2 missioni\n"
@@ -35,6 +34,34 @@ _HELP = ("bl2 stato   ·   bl2 loot   ·   bl2 registro\n"
 def _short(text, size=48):
     line = " ".join(text.split())
     return line if len(line)<=size else line[:size-1].rstrip()+"…"
+
+
+def _travel_mode(point):
+    notice = getattr(point,"notice","")
+    if not notice:
+        return "",""
+    if notice=="Passaggio di missione":
+        return "Tappa","Tappa intermedia"
+    return "Avviso","Salto diretto"
+
+
+def _travel_label(point,prefix):
+    badge,_ = _travel_mode(point)
+    name = _short(point.label,28 if badge else 38)
+    if badge:
+        name += "  ·  "+badge
+    return f"{prefix}{name}  ·  {point.distance}"
+
+
+def travel_notice(point):
+    """Use the same arrival and instructions for F7, F8 and the map preview."""
+    if getattr(point,"kind","")=="Passaggio di Tannis":
+        return point.kind,f"Tappa prima della porta  ·  {point.distance} unità\n"+point.reason
+    _,route = _travel_mode(point)
+    if route:
+        line = f"{route}  ·  {_short(point.label,38)}  ·  {point.distance} unità"
+        return point.notice,line+"\n"+point.reason
+    return None
 
 
 def _flag(on):
@@ -184,8 +211,8 @@ class Menu:
             ("Spostamenti",self._movement),("Missioni e gestione mod",self._more)],
             shortcuts=s.role in ("solo","host") and not (s.farm_warning or (gate_notice and not s.gate)),tips=(
                 s.farm_warning or "Nemici comuni e risorse da ×3 a ×6. Munizioni casuali extra e bottino Blu+ dove disponibile. Raccolta a 360° anche nelle casse aperte.",
-                (s.gate_note if s.gate else "") or "Attiva prima di entrare nella zona di raduno. Basta un giocatore. Se sei già dentro, "
-                "può servire uscire e rientrare. Chi resta fuori può trovare la porta chiusa.",
+                (s.gate_note if s.gate else "") or "Basta un giocatore. Se sei già dentro, BL2 ricontrolla la presenza nelle zone compatibili. "
+                "Chi resta fuori può trovare la porta chiusa.",
                 "Moltiplica per 100 salute e danni di Deathtrap dalla prossima evocazione. Serve Gaige in squadra.",
                 "Raggiungi un obiettivo, liberati dagli ostacoli o cambia mappa con il gruppo.",
                 "Gestisci le missioni secondarie, consulta il registro o spegni tutte le mod."))
@@ -275,9 +302,9 @@ class Menu:
         if enable==self.state.gate:
             return self._notice("Raduno con un giocatore","Lo stato richiesto è già impostato.",self._main)
         return self._confirm("gate",enable,"Attivare Raduno con un giocatore?" if enable else "Disattivare Raduno con un giocatore?",
-            "Attiva prima di entrare nel punto di raduno. Se sei già dentro, esci e rientra. "
+            "Basta un giocatore. Se sei già dentro, riprendi il gioco per ripetere il controllo dove disponibile. "
             "Chi resta indietro può trovare la porta chiusa."
-            if enable else "Ripristina i raduni di gruppo.",self._main)
+            if enable else "Ripristina i raduni di gruppo. Le fasi già avviate restano attive.",self._main)
 
     def _farm_switch(self,enable):
         if enable==self.state.farm:
@@ -362,17 +389,16 @@ class Menu:
             rows = []
             for point in valid:
                 kind = "Zona" if point.radius else "Rombo"
-                label = f"{kind}  ·  {_short(point.label,38)}  ·  {point.distance}"
+                label = _travel_label(point,kind+"  ·  ")
                 rows.append((label,partial(self._jump,point,back,quick=True)))
             return self._list("Teletrasporto rapido",
                 "Scegli il rombo. Esc annulla.",rows,back)
         return self._destinations(view,back)
 
     def _jump(self,point,back,*,quick=False):
-        # A detour needs consent even when F7 has exactly one valid diamond.
-        if point.kind=="Passaggio di Tannis":
-            return self._confirm("jump",point,point.kind,
-                f"Tappa prima della porta  ·  {point.distance} unità\n"+point.reason,back)
+        notice = travel_notice(point)
+        if notice:
+            return self._confirm("jump",point,*notice,back)
         if quick:
             return self._instant("jump",point,back,leave=True)
         return self._confirm("jump",point,"Teletrasporto",_short(point.label,65)+
@@ -391,29 +417,45 @@ class Menu:
         # Show actual mission destinations first, even with no map screen open.
         diamonds = sorted((p for p in view.points if p.category=="objective"),
                           key=lambda p:(not p.allowed,p.distance))
+        echoes = sorted((p for p in view.points if p.category=="echo"),
+                        key=lambda p:(not p.allowed,p.distance))
         groups = []
         for title,categories in _STOPS:
             points = [p for p in view.points if p.category in categories]
             if points:
                 groups.append((title,points))
-        rows = []
+        # Reserve one row each for ECHOs and refresh. Keep the first diamond
+        # visible even when the return button and other categories are present.
+        slots = 3-bool(groups)-bool(view.can_return)
+        if len(diamonds)>slots:
+            slots = max(1,slots-1)
+        shown,rest = diamonds[:slots],diamonds[slots:]
+        rows = [self._point_row(p,again) for p in shown]
+        tips = [p.reason for p in shown]
+        if rest:
+            if groups and view.can_return:
+                groups.insert(0,("Altri rombi",rest))
+            else:
+                rows.append((f"Altri rombi  ·  {len(rest)}",partial(self._points,"Altri rombi",rest,again)))
+                tips.append("")
+        refresh = partial(self._travel,back)
+        rows.append((f"Registrazioni ECHO  ·  {len(echoes)}",partial(self._echoes,echoes,again,refresh)))
+        tips.append("Scegli una registrazione ECHO. La raccolta resta manuale." if echoes else
+                    "Nessuna registrazione ECHO attiva rilevata. Esplora la zona e premi Aggiorna.")
         if groups:
             if len(groups)==1:
                 title,points = groups[0]
                 rows.append((f"{title}  ·  {len(points)}",partial(self._points,title,points,again)))
+                tips.append("")
             else:
                 rows.append(("Altre destinazioni",partial(self._stops,groups,again)))
+                tips.append(", ".join(t for t,_ in groups))
         if view.can_return:
             rows.append(("Torna alla partenza",partial(self._confirm,"back",None,"Tornare alla partenza?",
                          "Sposta solo il tuo personaggio.",again)))
-        rows.append(("Aggiorna",partial(self._travel,back)))
-        slots = 5-len(rows)
-        if len(diamonds)>slots:
-            slots -= 1
-            rest = diamonds[slots:]
-            rows.insert(0,(f"Altri rombi  ·  {len(rest)}",partial(self._points,"Altri rombi",rest,again)))
-        shown = diamonds[:slots]
-        rows = [self._point_row(p,again) for p in shown]+rows
+            tips.append("")
+        rows.append(("Aggiorna",refresh))
+        tips.append("Cerca di nuovo rombi, registrazioni ECHO e altre destinazioni nella mappa attuale.")
         message = "Seleziona un rombo qui oppure premi T sul suo nome nella mappa di BL2."
         if not view.points or not any(p.allowed for p in view.points):
             message = _short(view.status,168)
@@ -421,10 +463,15 @@ class Menu:
             message = "Nessun rombo in questa zona. Segui una missione nel diario e premi Aggiorna."
         if any(not p.allowed for p in shown):
             message += "\nIl trattino indica un arrivo non verificato."
-        return self._page("Teletrasporto",message,rows,back,
-                          tips=[p.reason for p in shown]+[
-                              ", ".join(t for t,_ in groups) if label=="Altre destinazioni" else ""
-                              for label,_ in rows[len(shown):]])
+        return self._page("Teletrasporto",message,rows,back,tips=tips)
+
+    def _echoes(self,points,back,refresh):
+        if points:
+            return self._points("Registrazioni ECHO",points,back)
+        return self._page("Registrazioni ECHO",
+            "Nessuna registrazione ECHO attiva rilevata nelle zone caricate. "
+            "Avvicinati alla zona da esplorare e premi Aggiorna.",[
+            ("Aggiorna",refresh),("Indietro",back)],back)
 
     def _stops(self,groups,back):
         again = partial(self._stops,groups,back)
@@ -434,7 +481,7 @@ class Menu:
 
     def _point_row(self,p,previous):
         prefix = ("Rombo zona" if p.radius else "Rombo")+"  ·  " if p.category=="objective" else ""
-        line = prefix+_short(p.label,38)+f"  ·  {p.distance}"
+        line = _travel_label(p,prefix)
         if p.allowed:
             action = partial(self._jump,p,previous)
         else:

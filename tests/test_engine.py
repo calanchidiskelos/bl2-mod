@@ -47,7 +47,7 @@ class EngineTests(unittest.TestCase):
                 m.active = True
                 return label+" on"
 
-            def stop():
+            def stop(**options):
                 m.active = False
                 return engine.gear_pools._STOP if label=="loot" else label+" off"
             m.start.side_effect = start
@@ -259,6 +259,7 @@ class EngineTests(unittest.TestCase):
         self.travel.move.assert_not_called()
         self.assertEqual(c.poll(self.steam).gate,"gate tick")
         c.gate(self.steam,False)
+        self.gate.stop.assert_called_once_with(manual=True)
         self.farm(self.steam,self.choice)
         with self.assertRaises(PatchError):
             c.gate(self.steam,True)

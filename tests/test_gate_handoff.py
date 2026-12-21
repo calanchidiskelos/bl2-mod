@@ -23,7 +23,7 @@ def bandit_arena(s):
                      node+0x84: 3, node+0xBC: 0x81})
     for owner, other, ptr in ((region, s.pawn, 0x1A000), (s.pawn, region, 0x1B000)):
         s.memory.update({owner+0xF0: ptr, owner+0xF4: 1, owner+0xF8: 1, ptr: other})
-    return (s.world, s.gri, s.pc, s.pri), level, s.pawn, node, region, 3
+    return (s.world, s.gri, s.pc, s.pri), level, s.pawn, node, region, 3, gate.BANDIT_GATE, True
 
 
 class BanditEntryTests(unittest.TestCase):
@@ -31,7 +31,7 @@ class BanditEntryTests(unittest.TestCase):
         hosts.HostTests.setUp(self)
         self.addCleanup(self.mod.stop)
         self.entry = bandit_arena(self.s)
-        _, self.level, self.pawn, self.node, self.region, _ = self.entry
+        _, self.level, self.pawn, self.node, self.region, *_ = self.entry
         self.flag = self.node + 0xBC
 
     def test_manual_start_captures_only_the_failed_presence_check(self):
@@ -57,6 +57,65 @@ class BanditEntryTests(unittest.TestCase):
         self.assertIsNone(self.mod.arena_entry)
         self.mod.start(self.steam)
         self.assertEqual(self.mod.arena_entry, self.entry)
+
+    def test_explicit_off_after_verified_restore_only(self):
+        self.mod.start(self.steam)
+        self.s.memory[self.flag] |= 2
+        self.assertEqual(self.mod.stop(manual=True),gate._OFF)
+        self.assertFalse(self.mod.active)
+        self.assertEqual(self.mod.arena_entry,(*self.entry[:-1],False))
+        self.assertEqual(self.s.writes,[(self.flag,0x80),(self.flag,0x83)])
+        self.mod.stop(manual=True)
+        self.assertIsNone(self.mod.arena_entry)
+
+    def test_automatic_stop_negative_check_host_change_and_failed_restore_skip_recheck(self):
+        for case in ("stop","negative","guest","failed","already restored"):
+            with self.subTest(case=case),patch.dict(self.s.memory),patch.object(self.s,"reject",None):
+                self.mod.start(self.steam)
+                if case!="negative":
+                    self.s.memory[self.flag] |= 2
+                if case=="guest":
+                    self.s.memory[self.s.world+0x370] = 3
+                elif case=="failed":
+                    self.s.reject = self.flag
+                elif case=="already restored":
+                    self.s.memory[self.flag] |= 1
+                status = self.mod.stop(manual=case!="stop")
+                self.assertEqual(status,gate._INCOMPLETE if case=="failed" else gate._OFF)
+                self.assertIsNone(self.mod.arena_entry)
+
+    def test_pandora_park_episode_ten_direct_touch(self):
+        s = self.s
+        path = "PandoraPark_Dynamic.TheWorld:PersistentLevel.Main_Sequence.Episode10.SeqAct_IsInVolume_0"
+        level = s.add("Level","PandoraPark_P.TheWorld.PersistentLevel")
+        layer = s.add("Level","PandoraPark_Dynamic.TheWorld:PersistentLevel")
+        node = s.node(path)
+        region = s.paths[gate._GATES[path][3]]
+        s.flags.append(node+0xBC)
+        s.memory.update({s.world+0x420:level,s.stream+0x44:layer,node+0x84:5,node+0xBC:1,
+                         region+0xF0:0x1A000,region+0xF4:1,region+0xF8:1,0x1B000:region})
+        self.mod.start(self.steam)
+        self.assertEqual(self.mod.arena_entry,(self.entry[0],level,s.pawn,node,region,5,path,True))
+        s.memory[node+0xBC] |= 2
+        self.mod.stop(manual=True)
+        self.assertEqual(self.mod.arena_entry,(self.entry[0],level,s.pawn,node,region,5,path,False))
+
+    def test_on_and_off_handoff_with_one_to_three_teammates(self):
+        s = self.s
+        for size in (2,3,4):
+            with self.subTest(players=size):
+                if size>2:
+                    pri = s.add("WillowPlayerReplicationInfo")
+                    s.memory[0x12000+4*(size-1)] = pri
+                    s.memory[pri+0xE0] = s.world
+                s.memory[s.gri+0x1C8] = size
+                s.memory[self.flag] = 0x81
+                self.mod.start(self.steam)
+                self.assertEqual(self.mod.arena_entry,self.entry)
+                s.memory[self.flag] |= 2
+                self.assertEqual(self.mod.stop(manual=True),gate._OFF)
+                self.assertEqual(self.mod.arena_entry,(*self.entry[:-1],False))
+                self.assertEqual(s.memory[self.flag],0x83)
 
     def test_wrong_map_unattempted_passed_or_outside_never_request_recheck(self):
         s = self.s
@@ -160,6 +219,35 @@ class GateHandoffTests(unittest.TestCase):
         self.enable()
         self.assertFalse(self.send("gate", False).gate)
         self.assert_discarded()
+
+    def test_manual_off_overwrites_pending_on_without_replaying_it(self):
+        self.enable()
+        self.core.arena_entry = (*self.core.arena_entry[:-1],False)
+        self.assertFalse(self.send("gate",False).gate)
+        self.assertTrue(self.service())
+        self.assertIsNone(self.service())
+        self.recheck.assert_called_once_with(self.get_pc.return_value,self.sdk,
+                                            rt.arena_gather.Ticket(*self.core.arena_entry))
+
+    def test_wait_during_pause_and_claim_only_once_on_resume(self):
+        self.enable()
+        with patch.object(rt.arena_gather,"waiting",side_effect=[True,True,False]):
+            self.assertIsNone(self.service())
+            with patch.object(rt,"monotonic",return_value=monotonic()+8):
+                self.assertIsNone(self.service())
+                self.recheck.assert_not_called()
+                self.assertTrue(self.service())
+                self.assertIsNone(self.service())
+        self.recheck.assert_called_once()
+
+    def test_long_pause_expires_even_if_still_paused(self):
+        self.enable()
+        with patch.object(rt.arena_gather,"waiting",return_value=True):
+            self.assertIsNone(self.service())
+            with patch.object(rt,"monotonic",return_value=monotonic()+31):
+                self.assertIn("Pausa",self.service())
+            self.assertIsNone(self.service())
+        self.recheck.assert_not_called()
 
     def test_global_stop_blocks_handoff_immediately_and_after_completion(self):
         self.enable()

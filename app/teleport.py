@@ -9,6 +9,7 @@ from threading import RLock
 import travel_floor
 import travel_echo
 import travel_stations
+import travel_route
 import solo_bl2 as live
 from auto_collect import _process
 from deathtrap import PatchError
@@ -38,6 +39,8 @@ class Point:
     landing: tuple = field(repr=False)
     category: str = "objective"
     radius: int = 0
+    notice: str = ""
+    objective: int = field(default=0,repr=False)
 
 
 @dataclass(frozen=True)
@@ -153,16 +156,14 @@ def _landing(destination, nodes):
 
 
 def _objective_set(s, tracker, mission):
-    """ActiveObjectiveSet, in the same 40-byte journal entries as mission_offer."""
-    header = s._unpack("III",tracker+0x194)
-    ptr,n,cap = header
-    _check(ptr and 1 <= n <= cap <= 8192)
-    matches = [(status,stage) for ref,status,stage in struct.iter_unpack(
-        "<IB15xI16x",s._read(ptr,n*40)) if ref==mission]
-    _check(len(matches)==1 and matches[0][0]==1)
-    stage = _identity(s,matches[0][1],"MissionObjectiveSetDefinition")
-    _check(s._uint(stage+0x28)==mission and s._unpack("III",tracker+0x194)==header)
-    return s._name(stage)
+    return s._name(travel_route.current_stage(s,tracker,mission))
+
+
+def _stage_key(s, tracker, mission):
+    try:
+        return travel_route.current_stage(s,tracker,mission)
+    except _ERRORS:
+        return 0
 
 
 def _tannis_entry(s, identity, actor):
@@ -228,6 +229,7 @@ def _mission(s, identity, origin, nodes):
     ptr,n,cap = s._unpack("III",mission+0xE0)
     _check(ptr and 1 <= n <= cap <= 512, _UNAVAILABLE)
     definitions = set(s._unpack(f"{n}I",ptr))
+    stage = _stage_key(s,tracker,mission)
     results = []
     for index in range(6):
         try:
@@ -251,10 +253,11 @@ def _mission(s, identity, origin, nodes):
                     valid = False
             if not _vector(pos):
                 continue
-            key = sha256(repr((identity,mission,index,objective,actor)).encode()).hexdigest()
+            key = sha256(repr((identity,mission,stage,index,objective,actor)).encode()).hexdigest()
             landing = _landing(pos,nodes) if valid else ()
             length = round(dist(origin,pos))
-            point = Point(key,pos,_text(s,objective),kind,length,bool(landing),"",landing)
+            point = Point(key,pos,_text(s,objective),kind,length,bool(landing),"",landing,
+                          objective=objective)
             if (valid and actor and identity[0][3]==_PRESERVE
                     and s._path(objective)==_EPISODE+".FindHoldingCells"
                     and s._path(actor)==_DYNAMIC+".WillowInteractiveObject"
@@ -275,12 +278,12 @@ def _mission(s, identity, origin, nodes):
                     or not 1 <= radius <= 100000):
                 continue
             _identity(s,objective,"MissionObjectiveDefinition")
-            key = sha256(repr((identity,mission,"area",index,objective,radius)).encode()).hexdigest()
+            key = sha256(repr((identity,mission,stage,"area",index,objective,radius)).encode()).hexdigest()
             landing = _landing(pos,nodes)
             if landing and dist(landing,pos)>radius:
                 landing = ()
             results.append((Point(key,pos,_text(s,objective),"Zona di ricerca",round(dist(origin,pos)),
-                                  bool(landing),"",landing,radius=radius), min(radius,1600)))
+                                  bool(landing),"",landing,radius=radius,objective=objective), min(radius,1600)))
         except _ERRORS:
             continue
     _check(s._uint(tracker+0x1DC) == mission and s._uint(gri+0x354) == tracker)
@@ -299,7 +302,9 @@ def _points(s, identity, origin, echoes=None):
         points = []
     kinds = {"exit":"Uscita a piedi","fast":"Viaggio rapido","ride":"Terminale veicoli",
              "echo":"Registrazione"}
-    local = travel_stations.stations(s,world,level) + travel_echo.recordings(s,world,level)
+    triggers = []
+    local = (travel_stations.stations(s,world,level,triggers=triggers)
+             + travel_echo.recordings(s,world,level))
     for st in local:
         if echoes is not None and st.category == "echo":
             echoes.append(st.key)
@@ -343,7 +348,8 @@ def _points(s, identity, origin, echoes=None):
         if p.radius:
             return f"Arrivo a {gap} unità dal centro · Raggio della zona {p.radius}"
         return f"Arrivo a circa {gap} unità dalla destinazione"
-    return tuple(replace(p,reason=describe(p)) for p,_ in points)
+    ready = tuple(replace(p,reason=describe(p)) for p,_ in points)
+    return travel_route.review(s,identity,origin,ready,triggers,_size)
 
 
 def _anchor(s, ref, world=None):
@@ -382,7 +388,7 @@ def _selection(s, identity):
     areas = tuple((i,pos,radius,objective,_anchor(s,objective))
                   for i,(pos,radius,objective) in enumerate(struct.iter_unpack("<12sII",raw[144:]))
                   if objective and objective in definitions)
-    return vehicle,tracker,mission,definitions,markers,areas
+    return vehicle,tracker,mission,definitions,markers,areas,_stage_key(s,tracker,mission)
 
 
 def _echoes_present(s, echoes):
@@ -451,9 +457,9 @@ class Navigator:
                         self._return = None
                     selection = _selection(s,identity)
                     key = steam["folder"],identity,selection
-                    # The same diamond remains active after the Tannis dialog.
+                    # The same diamond can remain active after crossing a trigger.
                     if (reuse and previous and previous[0] == key
-                            and not any(p.kind==_TANNIS for p in previous[2].points)
+                            and not any(p.kind==_TANNIS or p.notice for p in previous[2].points)
                             and _echoes_present(s,previous[1])):
                         self._preview = previous
                         return previous[2]

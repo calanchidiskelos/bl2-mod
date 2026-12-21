@@ -81,6 +81,82 @@ def arrivals(mesh, targets=((LEFT, 150.), (RIGHT, 150.)), height=75., radius=30.
     return floor.arrivals(mesh, WORLD, LEVEL, height, radius, targets)
 
 
+def approach(center=(400.,100.,140.), extent=(100.,100.,160.),
+             origin=(-3000.,100.,140.), goal=(5000.,100.,140.)):
+    return center,extent,origin,goal
+
+
+class ApproachTests(unittest.TestCase):
+    def scan(self, mesh, *targets):
+        return floor.approaches(mesh,WORLD,LEVEL,75.,30.,targets)
+
+    def test_enters_from_each_side_and_inside_goal_with_one_read_per_mesh(self):
+        m = Mesh()
+        before = bytes(m.memory)
+        east = approach(center=(-100.,300.,140.),origin=(900.,300.,140.),goal=(-900.,300.,140.))
+        south = approach(center=(100.,400.,140.),origin=(100.,-900.,140.),goal=(100.,900.,140.))
+        north = approach(center=(200.,100.,140.),origin=(200.,900.,140.),goal=(200.,100.,140.))
+        self.assertEqual(self.scan(m,approach(),east,south,north),[START,END,START,END])
+        self.assertEqual(m.reads.count((FACES,28)),1)
+        self.assertEqual(bytes(m.memory),before)
+
+    def test_full_body_clearance_path_order_and_bounded_walk(self):
+        for candidate in ((241.,100.,140.),(350.,100.,140.),(620.,100.,140.),
+                          (-351.,100.,140.),(100.,100.,226.),(100.,100.,54.),
+                          (100.,350.,140.),(100.,100.,float("inf"))):
+            with self.subTest(candidate=candidate),patch.object(
+                    floor,"_candidates",return_value=[candidate]):
+                self.assertEqual(self.scan(Mesh(),approach()),[()])
+        with patch.object(floor,"_candidates",return_value=[START]):
+            self.assertEqual(self.scan(Mesh(),approach(origin=(110.,100.,140.)),
+                                       approach(origin=(99.,100.,140.))),[(),START])
+
+    def test_reject_invalid_geometry_tangent_miss_or_already_inside_before_scan(self):
+        m = Mesh()
+        cases = (approach(extent=(100.,0.,160.)),approach(extent=(9000.,100.,160.)),
+                 approach(goal=(299.,100.,140.)),approach(origin=(300.,100.,140.)),
+                 approach(origin=(400.,100.,140.)),approach(goal=(float("nan"),100.,140.)),
+                 approach(origin=(100.,200.,140.),goal=(800.,200.,140.)),
+                 approach(center=(400.,-900.,140.)),approach(goal=(-3000.,100.,140.)))
+        self.assertEqual(self.scan(m,*cases),[()]*len(cases))
+        self.assertFalse(m.reads)
+        with self.assertRaises(PatchError):
+            self.scan(m,*([approach()]*33))
+
+    def test_prefer_aligned_approach_and_skip_lateral_path_that_misses_trigger(self):
+        with patch.object(floor,"_candidates",return_value=[(180.,200.,140.),START]):
+            self.assertEqual(self.scan(Mesh(),approach()),[START])
+        with patch.object(floor,"_candidates",return_value=[(180.,201.,140.)]):
+            self.assertEqual(self.scan(Mesh(),approach(extent=(100.,60.,160.))),[()])
+
+    def test_tilted_ground_and_floor_mismatch_in_high_volume(self):
+        m = Mesh()
+        for i,(x,y,z) in enumerate(POINTS):
+            m.set(VERTICES+12*i,"fff",x,y,z+.25*x)
+        self.assertEqual(self.scan(m,approach()),[(100.,100.,165.)])
+        high = approach(extent=(100.,100.,1000.),origin=(-3000.,100.,700.),goal=(5000.,100.,700.))
+        self.assertEqual(self.scan(m,high),[()])
+
+    def test_two_meshes_choose_better_route_and_revalidate_earlier_surface(self):
+        m = Mesh()
+        m.add_second_surface()
+        target = approach(center=(900.,100.,140.))
+        self.assertEqual(self.scan(m,target),[(700.,100.,140.)])
+        read = m._read
+        def mutate(addr,size):
+            if addr==FACES+EXTRA_DATA:
+                m.set(MESH+0x18C,"I",77)
+            return read(addr,size)
+        with patch.object(m,"_read",side_effect=mutate),self.assertRaises(PatchError):
+            self.scan(m,target)
+
+    def test_no_landing_on_disconnected_or_dynamic_mesh(self):
+        for field in (MESH+0x1F4,FACES+14+12):
+            m = Mesh()
+            m.set(field,"I",1)
+            self.assertEqual(self.scan(m,approach()),[()])
+
+
 class SnapshotTests(unittest.TestCase):
     def test_packed_faces_and_independent_results_for_two_markers(self):
         m = Mesh()

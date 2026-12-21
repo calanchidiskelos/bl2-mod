@@ -126,27 +126,106 @@ def _candidates(data, height, radius, inset=False, targets=()):
                 yield (ground[0],ground[1],ground[2]+height+15)
 
 
-def arrivals(s, world, level, height, radius, targets, *, inset=False):
-    """Return one nearby candidate per (marker, max distance), or an empty tuple."""
-    result = [()] * len(targets)
+def _landings(s, world, level, height, radius, targets, inset):
+    """Always exhaust this iterator to recheck the complete mesh snapshot."""
     _require(35 <= height <= 140 and 20 <= radius <= 70)
     meshes = _static(s,world,level)
     headers = [_layout(s,m) for m,_ in meshes]
-    best = [float("inf")] * len(targets)
     for (m,_),header in zip(meshes,headers):
         data = _snapshot(s,m,header)
-        for landing in _candidates(data,height,radius,inset,targets):
-            for i,(goal,limit) in enumerate(targets):
-                dz = abs(landing[2]-goal[2])
-                if dz > 300 or abs(landing[0]-goal[0]) > limit:
-                    continue
-                # Keep away from the NPC or interactive device at the marker.
-                gap = hypot(landing[0]-goal[0],landing[1]-goal[1])
-                length = dist(goal,landing)
-                cost = length + dz
-                if (gap >= 3*radius and length <= min(limit,_MAX_RANGE)
-                        and (cost,landing) < (best[i],result[i])):
-                    result[i],best[i] = landing,cost
+        yield from _candidates(data,height,radius,inset,targets)
     # Streaming can replace an earlier mesh while a later part is scanned.
     _require(_static(s,world,level) == meshes and [_layout(s,m) for m,_ in meshes] == headers)
+
+
+def arrivals(s, world, level, height, radius, targets, *, inset=False):
+    """Return one nearby candidate per (marker, max distance), or an empty tuple."""
+    result = [()] * len(targets)
+    best = [float("inf")] * len(targets)
+    for landing in _landings(s,world,level,height,radius,targets,inset):
+        for i,(goal,limit) in enumerate(targets):
+            dz = abs(landing[2]-goal[2])
+            if dz > 300 or abs(landing[0]-goal[0]) > limit:
+                continue
+            # Keep away from the NPC or interactive device at the marker.
+            gap = hypot(landing[0]-goal[0],landing[1]-goal[1])
+            length = dist(goal,landing)
+            cost = length + dz
+            if (gap >= 3*radius and length <= min(limit,_MAX_RANGE)
+                    and (cost,landing) < (best[i],result[i])):
+                result[i],best[i] = landing,cost
+    return result
+
+
+def _entry(center, extent, start, goal):
+    """First crossing of the XY bounds on the segment, excluding tangents."""
+    near, far = 0., 1.
+    for axis in (0,1):
+        offset = center[axis]-start[axis]
+        delta = goal[axis]-start[axis]
+        if not delta:
+            if abs(offset) >= extent[axis]:
+                return None
+            continue
+        a,b = (offset-extent[axis])/delta, (offset+extent[axis])/delta
+        near, far = max(near,min(a,b)), min(far,max(a,b))
+    if 0 < near < far:
+        return tuple(x+near*(y-x) for x,y in zip(start,goal))
+
+
+_WALK = 650.
+
+
+def approaches(s, world, level, height, radius, targets):
+    """Find a walking start for each (center, half extents, player, goal).
+
+    The goal may be inside the trigger or beyond it. Check the near boundary
+    because the volume's pivot can be on the other side of a building.
+    This tests static ground and bounding boxes only, never activates events.
+    """
+    _require(len(targets) <= 32 and 35 <= height <= 140 and 20 <= radius <= 70)
+    result = [()] * len(targets)
+    routes = []
+    for i,(center,extent,origin,goal) in enumerate(targets):
+        if (not all(len(v)==3 and all(isfinite(x) and abs(x)<1_000_000 for x in v)
+                    for v in (center,extent,origin,goal))
+                or not all(0 < x <= 8192 for x in extent) or extent[2]>4096):
+            continue
+        entry = _entry(center,extent,origin,goal)
+        if not entry:
+            continue
+        dx,dy = entry[0]-origin[0],entry[1]-origin[1]
+        length = hypot(dx,dy)
+        if length > radius+30:
+            routes.append((i,entry,dx/length,dy/length,length))
+    if not routes:
+        return result
+    nearby = [(route[1],_WALK) for route in routes]
+    best = [float("inf")] * len(targets)
+    for landing in _landings(s,world,level,height,radius,nearby,True):
+        x,y,z = landing
+        for i,entry,ux,uy,length in routes:
+            dx,dy = entry[0]-x,entry[1]-y
+            if abs(dx)>_WALK or abs(dy)>_WALK:
+                continue
+            back = dx*ux+dy*uy
+            side = abs(dx*uy-dy*ux)
+            dz = abs(z-entry[2])
+            center,extent,_,goal = targets[i]
+            # Before the first crossing, ahead of the player, with room for
+            # the full collision cylinder to settle without touching the event.
+            if (not radius+30 <= back < length or side>min(back,300) or dz>300
+                    or abs(z-center[2])+height>extent[2]
+                    or max(abs(x-center[0])-extent[0],abs(y-center[1])-extent[1]) < radius+30):
+                continue
+            # A lateral offset near a corner can turn a crossing into a miss.
+            walk = hypot(dx,dy)
+            if walk>_WALK:
+                continue
+            crossing = _entry(center,extent,landing,goal)
+            if not crossing or dist(landing,crossing)>_WALK:
+                continue
+            cost = walk+side+dz
+            if (cost,landing) < (best[i],result[i]):
+                result[i],best[i] = landing,cost
     return result

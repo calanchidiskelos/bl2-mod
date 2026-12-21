@@ -3,7 +3,7 @@ from html import escape
 from time import monotonic
 
 from . import map_target, system_pointer
-from .menu import Page
+from .menu import Page, travel_notice
 from .version import VERSION
 from .panel import Panel
 from .panel_input import PRESS, RELEASE, PanelInput
@@ -391,12 +391,9 @@ class Bridge:
                               "Chiudi il messaggio e usa F8 e Tutte le destinazioni.")
             return
         self.destination = point
-        title = "Teletrasporto"
-        message = (f"{point.label} · {point.distance} unità\n"
-                   "Sposti solo il tuo personaggio. Potresti saltare una fase della missione.")
-        if getattr(point,"kind","")=="Passaggio di Tannis":
-            title = point.kind
-            message = f"Tappa prima della porta  ·  {point.distance} unità\n"+point.reason
+        title,message = travel_notice(point) or (
+            "Teletrasporto",f"{point.label} · {point.distance} unità\n"
+            "Sposti solo il tuo personaggio. Potresti saltare una fase della missione.")
         self._render(Page(title,message,("Annulla","Teletrasportami")))
 
     def _dispatch(self,action,value):
@@ -433,6 +430,7 @@ class Bridge:
         check = self.runtime.service_gate(self._pc,self.sdk)
         if check:
             self.log.info("BL2 Mod | Raduno | "+str(check))
+            self._notice(str(check))
         if not (self.controls.opened or self.menu.visible or self.target or self.pending):
             note = self.runtime.service_loot(self._pc)
             if note:

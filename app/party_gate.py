@@ -195,16 +195,33 @@ def _in_zone(s,obj,levels):
     return False
 
 
-def _missed_entry(s,target,host,zone):
-    """Scalar snapshot only. Ignore any previous round that already passed."""
-    if target.path!=BANDIT_GATE or zone[2]!="BanditSlaughter_P.TheWorld.PersistentLevel":
+def _missed_entry(s,target,host,zone,enabled):
+    """Snapshot only an unsatisfied ON or a still-positive result after OFF."""
+    kind,_,_,volume = _GATES[target.path]
+    if kind!=_IN or ".TriggerVolume_" not in volume or not zone:
         return None
-    pawn = s._uint(host[2]+0x190)
-    count = s._uint(target.obj+0x84)
-    if (count and not s._uint(target.obj+0xBC)&3
-            and pawn in stations._pointers(s,target.region+0xF0,256)
-            and target.region in stations._pointers(s,pawn+0xF0,256)):
-        return host,zone[0],pawn,target.obj,target.region,count
+    layer = target.path.partition(".")[0]
+    current = zone[2].partition(".")[0]
+    if layer!=current and layer.rpartition("_")[0]+"_P"!=current:
+        return None
+    try:
+        pawn = s._uint(host[2]+0x190)
+        count = s._uint(target.obj+0x84)
+        # Bit 0 requires the whole team. Bit 1 is the last result of IsInVolume.
+        # OFF needs a new check exactly when the button was already enabled.
+        if (count and (s._uint(target.obj+0xBC)&3)==(0 if enabled else 3)
+                and pawn in stations._pointers(s,target.region+0xF0,256)
+                and target.region in stations._pointers(s,pawn+0xF0,256)):
+            if not enabled:
+                # Restoration itself is allowed outside a session. A fresh
+                # predicate evaluation still needs the original live host.
+                _check(_host(s)==host and _zone(s,host[0])==zone)
+                levels = stations._levels(s,host[0],zone[0])
+                _check(_in_zone(s,target.obj,levels) and s._uint(target.region+0x28) in levels)
+            return host,zone[0],pawn,target.obj,target.region,count,target.path,enabled
+    except _ERRORS:
+        # Optional observations must never prevent restoring the other flags.
+        return None
     return None
 
 
@@ -246,7 +263,7 @@ class _Target:
         address = self.obj + offset
         before = s._read(address, 1)[0]
         if bool(before & mask) == restore:
-            return
+            return False
         if not restore:
             _check(changes is not None and _host(s) == host and host[0] == self.world, _HOST)
         _check(not s._uint(self.obj + 0x48) & 5 and s._object(self.index) == self.obj
@@ -257,6 +274,7 @@ class _Target:
         if not restore:
             changes[self.path] = self
         _check(s._read(address, 1)[0] == before ^ mask and s._object(self.index) == self.obj)
+        return True
 
 
 def _validate(s, name, obj, world):
@@ -371,14 +389,18 @@ class PartyGate:
                     for target in retired:
                         target.switch(s,True)
                         del self._changed[target.path]
+                    entries = []
                     for target in pending:
                         _check(_host(s) == host and _zone(s,host[0])==zone,_NEW_SESSION)
                         levels = stations._levels(s,host[0],zone[0])
                         _check(_in_zone(s,target.obj,levels) and s._uint(target.region+0x28) in levels)
-                        target.switch(s, False, self._changed, host)
-                        if manual and target.path==BANDIT_GATE and target.path in self._changed:
-                            self.arena_entry = _missed_entry(s,target,host,zone)
+                        if target.switch(s, False, self._changed, host) and manual:
+                            entry = _missed_entry(s,target,host,zone,True)
+                            if entry:
+                                entries.append(entry)
                     _check(_host(s) == host and _zone(s,host[0])==zone,_NEW_SESSION)
+                    if len(entries)==1:
+                        self.arena_entry = entries[0]
             if BANDIT_GATE in candidates:
                 return _ARENA
             return (f"Mod Raduno con un giocatore attiva. Punti compatibili nella zona · {len(candidates)}"
@@ -388,8 +410,9 @@ class PartyGate:
                 return _INCOMPLETE
             return str(exc) if isinstance(exc, PatchError) else _LAYOUT
 
-    def stop(self):
+    def stop(self, *, manual=False):
         with self._lock:
+            self.arena_entry = None
             try:
                 if not self._changed or steam_bl2._process_id(strict=True) != self._owner[0]:
                     return _OFF
@@ -397,16 +420,21 @@ class PartyGate:
                     if _process(s) != self._owner:
                         return _OFF
                     result = _OFF
+                    entries = []
                     for target in reversed(self._changed.values()):
                         try:
-                            target.switch(s, True)
+                            if target.switch(s, True) and manual:
+                                entry = _missed_entry(s,target,self._host,self._zone,False)
+                                if entry:
+                                    entries.append(entry)
                         except _ERRORS:
                             result = _INCOMPLETE
-                    return result
+                if result==_OFF and len(entries)==1:
+                    self.arena_entry = entries[0]
+                return result
             except _ERRORS:
                 return _INCOMPLETE
             finally:
                 self._changed.clear()
                 self._owner = self._folder = self._host = None
                 self._zone = self._deadline = None
-                self.arena_entry = None

@@ -153,6 +153,8 @@ class Runtime:
             else:
                 self._busy = action
                 self._interrupt.clear()
+            if action in ("gate","stop"):
+                self._entry = None
             self._queue.put((action,value,monotonic()))
             return True
 
@@ -237,16 +239,39 @@ class Runtime:
         if self._entry is None:
             return
         with self._lock:
-            job,self._entry = self._entry,None
-            if (not job or self._role!="host" or not self._core.gate_active or self._closing
-                    or self._stopping or self._interrupt.is_set() or monotonic()>job[0]):
+            job = self._entry
+            if (not job or self._role!="host" or self._core.gate_active!=job[1].enabled
+                    or self._closing or self._stopping or self._interrupt.is_set()):
+                self._entry = None
+                return
+            if monotonic()>job[0]:
+                self._entry = None
+                if job[0]==job[2]:
+                    return "Pausa prolungata. Rientra nella zona per ripetere il controllo."
                 return
         try:
-            if arena_gather.recheck(get_pc(),sdk,job[1]):
-                return "Adunata nell’arena inviata al controllo di presenza."
+            pc = get_pc()
+            paused = arena_gather.waiting(pc,job[1])
+        except Exception:
+            pc,paused = None,False
+        with self._lock:
+            if self._entry is not job:
+                return
+            if paused:
+                self._entry = job[2],job[1],job[2]
+                return
+            self._entry = None
+            if (self._role!="host" or self._core.gate_active!=job[1].enabled
+                    or self._closing or self._stopping or self._interrupt.is_set() or monotonic()>job[0]):
+                return
+        try:
+            if pc is not None and arena_gather.recheck(pc,sdk,job[1]):
+                return "Controllo di presenza richiesto a BL2."
         except Exception:
             pass
-        return "Rientra nell’arena per ripetere il controllo di presenza."
+        if not job[1].enabled:
+            return "Raduno OFF. Vale la regola del gruppo. Le fasi già avviate restano attive."
+        return "Se il raduno è ancora in attesa, esci dalla zona e rientra."
 
     def service_loot(self,get_pc):
         if not (self._busy or self._closing or self._stopping or self._interrupt.is_set()):
@@ -508,8 +533,12 @@ class Runtime:
             func = {"gate":c.gate,"farm":c.farm,"missions":c.set_missions}[action]
             report = func(data,value)
             active = {"gate":c.gate_active,"farm":c.farm_active,"missions":c.missions_active}[action]
-            if action=="gate" and active and value and getattr(c,"arena_entry",None):
-                self._entry = monotonic()+1.,arena_gather.Ticket(*c.arena_entry)
+            if (action=="gate" and self._role=="host" and active==bool(value)
+                    and "Ripristino" not in report.message and getattr(c,"arena_entry",None)):
+                ticket = arena_gather.Ticket(*c.arena_entry)
+                if ticket.enabled==active:
+                    now = monotonic()
+                    self._entry = now+1.,ticket,now+30.
             self._emit(action,report.message,report=report,
                        ok=active==bool(value) and "Ripristino" not in report.message)
         elif action=="robot":

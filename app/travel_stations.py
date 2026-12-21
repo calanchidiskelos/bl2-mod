@@ -126,8 +126,8 @@ def _station(s, actor, level, world, levels, category):
     return Station(key,position,name,category,landing)
 
 
-def stations(s, world, level):
-    """Only loaded actors in the same committed map. No game calls or writes."""
+def stations(s, world, level, *, triggers=None):
+    """Share the loaded actor walk with the mission check. No game calls or writes."""
     try:
         if not world or not level or s._uint(world+0x420) != level or s._class(level) != "Level":
             return ()
@@ -149,6 +149,10 @@ def stations(s, world, level):
                 continue
             try:
                 cls = s._class(actor)
+                if (triggers is not None and len(triggers)<1024
+                        and cls in ("TriggerVolume","WillowTrigger","Trigger","WillowWaypoint")):
+                    triggers.append((current,actor))
+                    continue
                 if (cls == "ResurrectTravelStation" and _actor(s,actor,world,{current})
                         and not s._uint(actor+0xB8) & 4):
                     pos = _position(s,actor)

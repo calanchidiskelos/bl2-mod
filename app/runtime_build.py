@@ -13,7 +13,7 @@ _CORE = frozenset("""
     gear_pools loot_filter lzo1x map_bl2 mission_auto mission_keys mission_loot mission_map
     mission_offer mission_remote mission_unknown mission_use mob_observer mod_config party_exit
     party_gate save_backup single_quest solo_bl2 standard_ammo standard_money steam_bl2 teleport travel_echo
-    travel_floor travel_stations willow_console
+    travel_floor travel_route travel_stations willow_console
 """.split())
 _EXCLUDE = {"engine":{"EnginePanel"}, "steam_bl2":{"_process_id","probe","_roots","_libraries"},
             "solo_bl2":{"_session"}}

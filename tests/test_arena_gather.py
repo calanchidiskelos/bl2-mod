@@ -105,6 +105,95 @@ class ArenaTests(unittest.TestCase):
         self.assertIs(self.recheck(),False)
         self.gate.ForceActivateInput.assert_called_once_with(0)
 
+    def test_pandora_park_rescue_bloodwing_uses_direct_touch_for_current_mission(self):
+        prefix = "PandoraPark_Dynamic.TheWorld:PersistentLevel."
+        sequence = prefix+"Main_Sequence.Episode10."
+        self.level.path = "PandoraPark_P.TheWorld:PersistentLevel"
+        self.mission.path = "GD_Episode10.M_Ep10_BirdISTheWord"
+        self.objective.path = self.mission.path+".RescueBloodWing"
+        self.trigger.path = sequence+"SeqEvent_Touch_2"
+        self.trigger.OutputLinks.append(self.output)
+        self.gate.path = sequence+"SeqAct_IsInVolume_0"
+        self.region.path = prefix+"TriggerVolume_1"
+        self.players.path = sequence+"SeqVar_Player_4"
+        variable = self.gate.VariableLinks[1].LinkedVariables[0]
+        variable.path = sequence+"SeqVar_Object_9"
+        self.sdk.find_object.side_effect = lambda kind,path:{
+            ("SeqAct_IsInVolume",self.gate.path):self.gate,("TriggerVolume",self.region.path):self.region
+        }[(kind,path)]
+        self.ticket = replace(self.ticket,path=self.gate.path)
+        self.reject(((self.players,"bAllPlayers",False),(variable,"ObjValue",None),
+                     (self.pawn,"Touching",[]),(self.trigger,"path",_SEQ+"SeqEvent_Touch_0"),
+                     (self.objective,"path",_OBJECTIVE),(self.link,"InputLinkIdx",1)))
+        self.assertTrue(self.recheck())
+        self.gate.ForceActivateInput.assert_called_once_with(0)
+
+    def group(self,size):
+        roster = self.gri.PRIArray = [self.local,self.guest]
+        roster.extend(Object("WillowPlayerReplicationInfo") for _ in range(size-2))
+        for pri in roster[1:]:
+            pc = pri.Owner = Object("WillowPlayerController",PlayerReplicationInfo=pri)
+            pc.Pawn = Object("WillowPlayerPawn",WorldInfo=self.world,Controller=pc,
+                             PlayerReplicationInfo=pri,Touching=[])
+        self.region.Encompasses.side_effect = lambda pawn:self.region in pawn.Touching
+
+    def test_off_only_rechecks_a_reversible_switch_before_progress(self):
+        self.group(2)
+        self.ticket = replace(self.ticket,enabled=False)
+        self.assertFalse(self.recheck())
+        self.gate.bAllActorsInVolumes = True
+        self.assertFalse(self.recheck())
+        self.gate.bIsTrue = True
+        self.assertFalse(self.recheck())  # no Untouched link
+        self.trigger.OutputLinks.append(self.output)
+        self.reject(((self.gate,"bAllActorsInVolumes",False),(self.guest,"Owner",None),
+                     (self.guest.Owner.Pawn,"Touching",[self.region]),
+                     (self.guest.Owner.Pawn,"bDeleteMe",True),
+                     (self.trigger,"OutputLinks",[self.output,Record(bDisabled=True)]),
+                     (self.tracker,"GetObjectiveCount",lambda objective:1),
+                     (self.tracker,"IsMissionObjectiveComplete",lambda objective:True)))
+        self.assertTrue(self.recheck())
+        self.gate.ForceActivateInput.assert_called_once_with(0)
+
+    def test_two_to_four_members_only_one_missing_blocks_restored_button(self):
+        self.trigger.OutputLinks.append(self.output)
+        for size in (2,3,4):
+            with self.subTest(players=size):
+                self.group(size)
+                self.gate.ForceActivateInput.reset_mock()
+                self.region.Touching = [self.pawn]
+                self.gate.bAllActorsInVolumes = self.gate.bIsTrue = False
+                self.assertTrue(self.recheck())
+                self.gate.ForceActivateInput.assert_called_once_with(0)
+                self.gate.bAllActorsInVolumes = self.gate.bIsTrue = True
+                off = replace(self.ticket,enabled=False)
+                for pri in self.gri.PRIArray[1:-1]:
+                    pri.Owner.Pawn.Touching.append(self.region)
+                    self.region.Touching.append(pri.Owner.Pawn)
+                self.gate.ForceActivateInput.reset_mock()
+                self.assertTrue(self.recheck(off))
+                self.gate.ForceActivateInput.assert_called_once_with(0)
+                last = self.gri.PRIArray[-1].Owner.Pawn
+                last.Touching.append(self.region)
+                self.region.Touching.append(last)
+                self.assertFalse(self.recheck(off))
+                self.gate.ForceActivateInput.assert_called_once_with(0)
+
+    def test_pause_must_belong_to_identical_live_host(self):
+        self.assertFalse(arena.waiting(self.pc,self.ticket))
+        self.pc.IsPaused.return_value = True
+        self.assertTrue(arena.waiting(self.pc,self.ticket))
+        self.assertFalse(arena.waiting(self.pc,replace(self.ticket,level=1)))
+        self.world.NetMode = 3
+        self.assertFalse(arena.waiting(self.pc,self.ticket))
+
+    def test_unknown_path_or_incompatible_gate_class_cannot_be_activated(self):
+        for path in ("Unknown.Main_Sequence.SeqAct_IsInVolume_0",
+                     "Sanctuary_Dynamic.TheWorld:PersistentLevel.Main_Sequence.Episode_8.SeqAct_AllPlayersInVolume_1"):
+            self.assertFalse(self.recheck(replace(self.ticket,path=path)))
+        self.sdk.find_object.assert_not_called()
+        self.gate.ForceActivateInput.assert_not_called()
+
     def test_one_enabled_touch_among_the_five_rounds(self):
         # GeneratedEvents is not sorted by the number of the current round.
         inactive = [Object("SeqEvent_Touch",_SEQ+f"SeqEvent_Touch_{i}",bEnabled=False,

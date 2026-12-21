@@ -1,0 +1,239 @@
+"""Read-only checks for mission touches a jump would cross in a loaded sector."""
+from dataclasses import replace
+from hashlib import sha256
+from math import dist
+import struct
+
+from deathtrap import PatchError
+import bl2_objects
+import party_gate
+import solo_bl2 as live
+import travel_floor
+import travel_stations as stations
+
+
+_ERRORS = live._ERRORS + (LookupError, TypeError, RuntimeError)
+_STALE = "La missione o la zona è cambiata. Aggiorna le destinazioni."
+_STEP = "Passaggio di missione"
+_WARN = "Verifica il percorso"
+_VOLUMES = {"TriggerVolume","WillowTrigger","Trigger","WillowWaypoint"}
+
+
+def _is(s,ref,kind):
+    return ref and s._object(s._uint(ref+0x20))==ref and s._class(ref)==kind
+
+
+def current_stage(s,tracker,mission):
+    """Same 40-byte journal entries as mission_offer. Require a unique active row."""
+    header = s._unpack("III",tracker+0x194)
+    ptr,n,cap = header
+    if not ptr or not 1<=n<=cap<=8192:
+        raise PatchError(_STALE)
+    matches = [(status,stage) for ref,status,stage in struct.iter_unpack(
+        "<IB15xI16x",s._read(ptr,n*40)) if ref==mission]
+    if len(matches)!=1 or matches[0][0]!=1:
+        raise PatchError(_STALE)
+    stage = matches[0][1]
+    if (not _is(s,stage,"MissionObjectiveSetDefinition") or s._uint(stage+0x28)!=mission
+            or s._unpack("III",tracker+0x194)!=header):
+        raise PatchError(_STALE)
+    return stage
+
+
+def _outputs(s,op):
+    # Follow Touched / Out only. Never inspect the Untouched or failure branch.
+    first,n,cap = s._unpack("III",op+0x58)
+    if not first or not 1<=n<=cap<=32 or s._uint(first+24)&2:
+        return
+    ptr,n,cap = s._unpack("III",first)
+    if not ptr or not 1<=n<=cap<=32:
+        return
+    outer = s._uint(op+0x28)
+    for i in range(n):
+        target,port = s._unpack("II",ptr+i*8)
+        if (outer and target and port==0 and s._uint(target+0x28)==outer
+                and s._object(s._uint(target+0x20))==target):
+            yield target
+
+
+def _effect(s,event,mission,objective,conditional):
+    """2 for a linked mission action, 1 for a matching dialog alone, 0 otherwise."""
+    todo = [(event,0)]
+    seen = set()
+    dialog = False
+    while todo and len(seen)<16:
+        op,depth = todo.pop()
+        if op in seen:
+            continue
+        seen.add(op)
+        for action in _outputs(s,op):
+            kind = s._class(action)
+            if kind=="SeqAct_ApplyBehavior":
+                for effect in stations._pointers(s,action+0xA4,32):
+                    if (_is(s,effect,"Behavior_UpdateMissionObjective")
+                            and s._uint(effect+0x4C)==objective):
+                        return 2
+                    if (conditional and _is(s,effect,"Behavior_MissionCustomEvent")
+                            and s._uint(effect+0x4C)==mission):
+                        return 2
+            elif conditional:
+                if kind=="WillowSeqAct_MissionCustomEvent" and s._uint(action+0xA4)==mission:
+                    return 2
+                if op==event and kind in ("SeqAct_IsInVolume","SeqAct_AllPlayersInVolume"):
+                    gate = party_gate._GATES.get(bl2_objects.path(s,action))
+                    if gate and gate[0]==kind and gate[3]==bl2_objects.path(s,s._uint(event+0x98)):
+                        return 2
+                if kind in ("GearboxSeqAct_TriggerDialog","SeqAct_Delay"):
+                    dialog |= kind=="GearboxSeqAct_TriggerDialog"
+                    if depth<2:
+                        todo.append((action,depth+1))
+    return int(dialog)
+
+
+def _pending(s,region,event,mission,stage,objectives):
+    if (not _is(s,event,"SeqEvent_Touch") or s._uint(event+0x98)!=region
+            or s._uint(event+0xB0)&31!=11 or s._uint(event+0xA4)
+            or s._uint(event+0xE8)&4):
+        return
+    condition = s._uint(event+0xC0)
+    if condition:
+        if (not _is(s,condition,"SequenceEventEnableByMission")
+                or s._uint(condition+0x40)!=mission or not s._uint(condition+0x44)&2
+                or not s._uint(condition+0x48)&1 or not s._uint(condition+0x50)&2):
+            return
+        allowed = s._uint(condition+0x4C)
+        if allowed not in objectives:
+            return
+        ptr,n,cap = s._unpack("III",condition+0x54)
+        if n>cap or cap>512 or (n and (not ptr or stage not in s._unpack(f"{n}I",ptr))):
+            return
+        objectives = (allowed,)
+    for objective in objectives:
+        rank = _effect(s,event,mission,objective,bool(condition))
+        if rank:
+            yield objective,rank
+
+
+def _bounds(s,region):
+    shape = s._uint(region+0x158)
+    if not shape or s._uint(shape+0x28)!=region:
+        return
+    if _is(s,shape,"BrushComponent"):
+        center = stations._position(s,shape)
+        extent = s._unpack("fff",shape+0x6C)
+    elif _is(s,shape,"CylinderComponent"):
+        center = stations._position(s,region)
+        height,radius = s._unpack("ff",shape+0x210)
+        extent = radius,radius,height
+    else:
+        return
+    if center and all(0<x<=8192 for x in extent) and extent[2]<=4096:
+        return center,extent
+
+
+def _sectors(s,world,level,path):
+    root = path.partition(".")[0].removesuffix("_P")+"_"
+    for sector in stations._levels(s,world,level):
+        try:
+            name = s._path(sector)
+            if sector==level or (_is(s,sector,"Level") and name.startswith(root)
+                                 and name.endswith(".TheWorld.PersistentLevel")):
+                yield sector
+        except _ERRORS:
+            continue
+
+
+def _crossings(s,world,sectors,triggers,mission,stage,objectives):
+    for sector,region in dict.fromkeys(triggers):
+        try:
+            if (sector not in sectors or s._class(region) not in _VOLUMES
+                    or not stations._actor(s,region,world,{sector})):
+                continue
+            for event in stations._pointers(s,region+0x16C,32):
+                for objective,rank in _pending(s,region,event,mission,stage,objectives):
+                    bounds = _bounds(s,region)
+                    if bounds:
+                        yield objective,region,event,rank,bounds
+        except _ERRORS:
+            continue
+
+
+def _approaches(s,world,level,sectors,targets,size,pawn):
+    best = [() for _ in targets]
+    if not targets:
+        return best
+    height,radius = size(s,pawn)
+    for sector in sorted(sectors,key=lambda v:(v!=level,v))[:32]:
+        try:
+            landings = travel_floor.approaches(s,world,sector,height,radius,targets)
+            for idx,landing in enumerate(landings):
+                if landing:
+                    entry = travel_floor._entry(*targets[idx])
+                    if not best[idx] or dist(landing,entry)<dist(best[idx],entry):
+                        best[idx] = landing
+        except _ERRORS:
+            continue
+    return best
+
+
+def review(s,identity,origin,points,triggers,size):
+    """Keep the original diamond for T. Only a confirmed jump can use an approach."""
+    (_,level,_,path),_,pawn,world,gri = identity
+    candidates = {p.objective for p in points if p.allowed and p.category=="objective"
+                  and p.objective and p.kind!="Passaggio di Tannis"}
+    if not triggers or not candidates:
+        return points
+    try:
+        tracker = s._uint(gri+0x354)
+        mission = s._uint(tracker+0x1DC)
+        if not _is(s,tracker,"MissionTracker") or not _is(s,mission,"MissionDefinition"):
+            return points
+        stage = current_stage(s,tracker,mission)
+        candidates.intersection_update(stations._pointers(s,stage+0x3C,512))
+    except _ERRORS:
+        return points
+    if not candidates:
+        return points
+    sectors = set(_sectors(s,world,level,path))
+    events = tuple(_crossings(s,world,sectors,triggers,mission,stage,candidates))
+    changes,targets = {},[]
+    for i,p in enumerate(points):
+        if not p.allowed or p.objective not in candidates or p.kind=="Passaggio di Tannis":
+            continue
+        hits = {}
+        for objective,region,event,rank,(center,extent) in events:
+            if objective!=p.objective:
+                continue
+            target = center,extent,origin,p.landing
+            entry = travel_floor._entry(*target)
+            if (entry and abs(entry[2]-center[2])<=extent[2]
+                    and dist(entry,p.landing)>400):
+                hits[region,event] = rank,target
+        if not hits:
+            continue
+        key = sha256(repr((p.key,mission,stage,sorted(hits))).encode()).hexdigest()
+        idx = None
+        if len(hits)==1:
+            rank,target = next(iter(hits.values()))
+            if rank==2:
+                idx = len(targets)
+                targets.append(target)
+        changes[i] = key,idx
+    if not changes:
+        return points
+    landings = _approaches(s,world,level,sectors,targets,size,pawn)
+    if (s._uint(gri+0x354)!=tracker or s._uint(tracker+0x1DC)!=mission
+            or current_stage(s,tracker,mission)!=stage
+            or set(_sectors(s,world,level,path))!=sectors):
+        raise PatchError(_STALE)
+    result = list(points)
+    for i,(key,idx) in changes.items():
+        landing = landings[idx] if idx is not None else ()
+        if landing and dist(origin,landing)>350:
+            result[i] = replace(points[i],key=key+"-step",notice=_STEP,landing=landing,
+                distance=round(dist(origin,landing)),
+                reason="Da questa tappa prosegui a piedi verso il rombo. Attendi il dialogo o il nuovo obiettivo.")
+        else:
+            result[i] = replace(points[i],key=key+"-warn",notice=_WARN,
+                reason="Potresti superare un evento senza attivarlo. Annulla per proseguire a piedi.")
+    return tuple(result)

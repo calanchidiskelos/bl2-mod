@@ -210,6 +210,50 @@ class NativeMenuTests(unittest.TestCase):
         self.assertEqual(self.request.call_args.args[0],"jump")
         self.assertIs(self.request.call_args.args[1],points[-1])
 
+    def test_empty_echo_row_explains_loaded_area_and_refreshes(self):
+        self.m.quick_travel(direct=False)
+        view = View("Nessuna destinazione")
+        page = self.display(self.answer("quick_travel",travel=view))
+        self.assertIn("Registrazioni ECHO  ·  0",page.buttons)
+        empty = self.display(self.click("Registrazioni ECHO"))
+        self.assertIn("zone caricate",empty.message)
+        self.assertEqual(empty.buttons,("Aggiorna","Indietro"))
+        self.assertEqual(self.click("Indietro"),page)
+        self.click("Registrazioni ECHO","Aggiorna")
+        self.request.assert_called_with("travel",None)
+        echo = Point("e",(10,0,0),"ECHO perduta","Registrazione",100,True,
+                     "Arrivo valido",(10,0,0),"echo")
+        page = self.display(self.answer("travel",travel=View("Zona",points=(echo,))))
+        self.assertIn("Registrazioni ECHO  ·  1",page.buttons)
+        self.click("Registrazioni ECHO","ECHO perduta","Annulla")
+        self.assertEqual(self.m.back(),page)
+        self.assertFalse(any(c.args[0]=="jump" for c in self.request.call_args_list))
+
+    def test_echo_row_keeps_other_groups_paging_and_return_available(self):
+        point = Point("p",(5,5,5),"Obiettivo","Punto fisso",100,True,"Arrivo valido",(6,5,5))
+        diamonds = tuple(replace(point,key=str(i),label=f"Area {i}",radius=100) for i in range(8))
+        station = replace(point,key="f",category="fast",label="Sanctuary")
+        ride = replace(point,key="r",category="ride",label="Veicolo")
+        echoes = tuple(replace(point,key=f"e{i}",category="echo",label=f"ECHO {i}",
+                               distance=100+i) for i in range(7))
+        view = View("Zona",points=(*diamonds,station,ride,*reversed(echoes)),can_return=True)
+        self.m.quick_travel(direct=False)
+        page = self.display(self.answer("quick_travel",travel=view))
+        self.assertTrue(page.buttons[0].startswith("Rombo zona  ·  Area 0"))
+        self.assertEqual(page.buttons[1:],("Registrazioni ECHO  ·  7","Altre destinazioni",
+                                           "Torna alla partenza","Aggiorna"))
+        categories = self.display(self.click("Altre destinazioni"))
+        self.assertEqual(categories.buttons,("Altri rombi  ·  7","Uscite e stazioni  ·  1","Catch-A-Ride  ·  1"))
+        self.click("Altri rombi","Successiva","Successiva","Rombo zona  ·  Area 7","Annulla")
+        self.assertEqual(self.m.back(),categories)
+        self.click("Catch-A-Ride","Veicolo","Annulla")
+        self.assertEqual(self.m.back(),categories)
+        self.assertEqual(self.m.back(),page)
+        self.assertEqual(self.click("Torna alla partenza","Annulla"),page)
+        self.click("Registrazioni ECHO","Successiva","Precedente","ECHO 0","Conferma")
+        self.request.assert_called_with("jump",echoes[0])
+        self.assertIs(self.request.call_args.args[1],echoes[0])
+
     def test_sanctuary_diamond_is_direct_without_a_map_or_category(self):
         point = Point("p",(5,5,5),"Rimuovi il nucleo energetico","Punto fisso",100,
                       True,"Arrivo a circa 311 unità",(6,5,5))
@@ -230,8 +274,11 @@ class NativeMenuTests(unittest.TestCase):
         self.click("Altre destinazioni","Uscite e stazioni","Sanctuary","Annulla")
         self.m.back()
         self.m.back()
-        self.assertEqual(self.click("—").message,"Nessun arrivo")
-        self.click("Indietro","Rombo","Conferma")
+        self.assertEqual(self.click("Altre destinazioni","Altri rombi","—").message,"Nessun arrivo")
+        self.click("Indietro")
+        self.m.back()
+        self.m.back()
+        self.click("Rombo","Conferma")
         self.request.assert_called_with("jump",point)
 
     def test_f7_jumps_to_one_verified_diamond_without_status_or_station(self):
@@ -270,6 +317,44 @@ class NativeMenuTests(unittest.TestCase):
         self.answer("quick_travel",travel=View("Zona",points=(point,)))
         self.assertIsNone(self.click("Annulla"))
         self.request.assert_called_once_with("quick_travel",None)
+
+    def test_mission_stop_and_warning_require_explicit_confirmation_in_both_lists(self):
+        area = Point("a",(1,2,3),"Trova il campo","Zona di ricerca",2450,True,
+                     "Prosegui a piedi fino al dialogo.",(8,9,10),radius=600,
+                     notice="Passaggio di missione")
+        marker = replace(area,key="b",label="Attiva il segnale",kind="Punto fisso",radius=0,
+                         reason="Potresti saltare un evento.",notice="Verifica il percorso")
+        for direct in (True,False):
+            for point,badge,mode in ((area,"Tappa","Tappa intermedia"),(marker,"Avviso","Salto diretto")):
+                with self.subTest(direct=direct,notice=point.notice):
+                    self.request.reset_mock()
+                    self.m.quick_travel(direct=direct)
+                    rows = self.answer("quick_travel",travel=View("Zona",points=(area,marker)))
+                    index = next(i for i,s in enumerate(rows.buttons) if point.label in s)
+                    self.assertIn(badge,rows.buttons[index])
+                    page = self.display(self.m.select(index))
+                    self.assertEqual(page.title,point.notice)
+                    self.assertIn(mode,page.message)
+                    self.assertIn(point.label,page.message)
+                    self.assertIn("2450",page.message)
+                    self.assertIn(point.reason,page.message)
+                    self.assertNotIn("prima della porta",page.message)
+                    self.assertEqual(page.buttons,("Annulla","Conferma"))
+                    self.request.assert_called_once_with("quick_travel",None)
+                    self.assertIsNone(self.click("Conferma"))
+                    self.assertIs(self.request.call_args.args[1],point)
+
+    def test_f7_single_notice_never_jumps_on_its_own_or_after_cancel(self):
+        for title in ("Passaggio di missione","Verifica il percorso"):
+            with self.subTest(title=title):
+                self.request.reset_mock()
+                point = Point("p",(5,5,5),"Obiettivo","Punto fisso",175,True,"Avviso",(7,5,5),
+                              notice=title)
+                self.m.quick_travel()
+                page = self.display(self.answer("quick_travel",travel=View("Zona",points=(point,))))
+                self.assertEqual(page.title,title)
+                self.assertIsNone(self.click("Annulla"))
+                self.request.assert_called_once_with("quick_travel",None)
 
     def test_f7_multiple_destinations_choose_or_cancel_no_jump_on_refresh(self):
         point = Point("o",(5,5,5),"Lontano","Area",175,True,"Arrivo",(7,5,5))

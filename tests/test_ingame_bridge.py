@@ -1,5 +1,4 @@
 """Exercise canvas navigation with real key handling and no game or SDK imports."""
-from collections import namedtuple
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 import sys
@@ -9,7 +8,17 @@ from unittest.mock import Mock, call, patch
 from weakref import ref
 
 
-Page = namedtuple("Page", "title message buttons busy", defaults=(False,))
+def load_menu():
+    path = Path(__file__).resolve().parents[1]/"app"/"ingame"/"menu.py"
+    spec = spec_from_file_location("_bridge_test.menu",path)
+    module = module_from_spec(spec)
+    with patch.dict(sys.modules,{spec.name:module,"engine":Mock(),"deathtrap":Mock()}):
+        spec.loader.exec_module(module)
+    return module
+
+
+menu = load_menu()
+Page = menu.Page
 VIEWPORT = "WillowGame.WillowGameViewportClient:"
 INTERACTION = "WillowGame.WillowUIInteraction:"
 STATION = "WillowGame.FastTravelStationGFxMovie:extActivate"
@@ -21,15 +30,13 @@ def load_bridge():
     path = Path(__file__).resolve().parents[1] / "app" / "ingame" / "bridge.py"
     package.__path__ = [str(path.parent)]  # Load the actual, engine-independent PanelInput.
     package.map_target = Mock(spec=["capture", "match"])
-    menu = ModuleType(root + ".menu")
-    menu.Page = Page
     panel = ModuleType(root + ".panel")
     panel.Panel = Mock
     version = ModuleType(root + ".version")
     version.VERSION = "test"
     spec = spec_from_file_location(root + ".bridge", path)
     module = module_from_spec(spec)
-    with patch.dict(sys.modules, {root: package, menu.__name__: menu, panel.__name__: panel,
+    with patch.dict(sys.modules, {root: package, root + ".menu": menu, panel.__name__: panel,
                                   version.__name__: version, spec.name: module}):
         spec.loader.exec_module(module)
     return module
@@ -43,6 +50,7 @@ class BridgeTests(unittest.TestCase):
         self.now = 10.
         module.monotonic = lambda: self.now
         self.runtime = Mock()
+        self.runtime.service_gate.return_value = None
         self.runtime.request.return_value = True
         self.runtime.intercept_exit.return_value = False,""
         self.runtime.drain.return_value = ()
@@ -104,6 +112,15 @@ class BridgeTests(unittest.TestCase):
         self.now += .1
         self.fire("PlayerTick")
 
+    def test_gather_feedback_appears_only_when_the_game_thread_reports_it(self):
+        msg = "Controllo di presenza richiesto a BL2."
+        self.runtime.service_gate.side_effect = [None,msg,None]
+        with patch.object(self.ui,"_notice") as notice:
+            for _ in range(3):
+                self.now += .1
+                self.ui._tick(None,None)
+            notice.assert_called_once_with(msg)
+
     def test_f8_opens_once_across_input_layers_and_closes_without_native_dialog(self):
         self.sdk.find_enum.assert_not_called()
         self.fire(INTERACTION + "InputKey", Key="F8", Event=1)
@@ -126,7 +143,7 @@ class BridgeTests(unittest.TestCase):
         self.runtime.request.assert_not_called()
 
     def test_f7_direct_once_across_input_layers_ignore_typing_and_repeats(self):
-        wait = Page("Attendi", "", ("Chiudi",), True)
+        wait = Page("Attendi", "", ("Chiudi",), busy=True)
         self.menu.quick_travel.return_value = wait
         self.pc.bIsTyping = True
         self.press("F7")
@@ -150,7 +167,7 @@ class BridgeTests(unittest.TestCase):
     def test_home_shortcuts_click_does_not_activate_numbered_row(self):
         for x,direct in ((60,True),(630,False)):
             self.ui._render(Record(title="BL2 Mod",buttons=("1","2"),shortcuts=True))
-            self.menu.quick_travel.return_value = Page("Attendi","",("Chiudi",),True)
+            self.menu.quick_travel.return_value = Page("Attendi","",("Chiudi",),busy=True)
             self.ui.controls.cursor = (x,100)
             self.press("LeftMouseButton")
             self.menu.quick_travel.assert_called_once_with(direct=direct)
@@ -342,7 +359,7 @@ class BridgeTests(unittest.TestCase):
     def test_short_wait_retains_current_rows_without_accepting_duplicate_input(self):
         self.press("F8")
         first = self.ui.page
-        self.menu.select.return_value = Page("Attendi", "", ("Chiudi",), True)
+        self.menu.select.return_value = Page("Attendi", "", ("Chiudi",), busy=True)
         self.press("Enter")
         self.tick()
         self.press("Enter")
@@ -356,7 +373,7 @@ class BridgeTests(unittest.TestCase):
 
     def test_slow_query_shows_wait_page_can_be_cancelled(self):
         self.menu.home.side_effect = None
-        self.menu.home.return_value = Page("Attendi", "", ("Chiudi",), True)
+        self.menu.home.return_value = Page("Attendi", "", ("Chiudi",), busy=True)
         self.press("F8")
         self.draw()
         self.ui.panel.draw.assert_not_called()
@@ -597,6 +614,41 @@ class BridgeTests(unittest.TestCase):
         self.tick()
         self.runtime.request.assert_called_with("jump",self.point)
         self.assertIs(self.runtime.request.call_args.args[1],self.point)
+
+    def test_map_mission_stop_shows_the_approach_and_escape_cancels(self):
+        reply = self.map_key()
+        self.point.notice = "Passaggio di missione"
+        self.point.reason = "Continua a piedi fino al dialogo."
+        self.point.radius = 540
+        self.tick(reply)
+        self.assertEqual(self.ui.page.title,self.point.notice)
+        self.assertIn("Tappa intermedia",self.ui.page.message)
+        self.assertIn(self.point.label,self.ui.page.message)
+        self.assertIn(self.point.reason,self.ui.page.message)
+        self.assertNotIn("porta",self.ui.page.message)
+        self.assertEqual(self.ui.controls.index,0)
+        self.press("Escape")
+        self.tick()
+        self.assertIsNone(self.ui.page)
+        self.runtime.request.assert_called_once_with("travel")
+
+    def test_map_direct_jump_with_warning_waits_for_explicit_confirmation(self):
+        reply = self.map_key()
+        self.point.notice = "Verifica il percorso"
+        self.point.reason = "Potresti saltare un dialogo."
+        self.tick(reply)
+        self.assertEqual(self.ui.page.title,self.point.notice)
+        self.assertIn("Salto diretto",self.ui.page.message)
+        self.assertIn(self.point.reason,self.ui.page.message)
+        self.assertNotIn("Tappa",self.ui.page.message)
+        self.assertEqual(self.ui.page.buttons,("Annulla","Teletrasportami"))
+        self.assertEqual(self.ui.controls.index,0)
+        self.press("Two")
+        self.tick()
+        self.runtime.request.assert_called_once_with("travel")
+        self.confirm()
+        self.tick()
+        self.runtime.request.assert_called_with("jump",self.point)
 
     def test_escape_from_preview_does_not_jump(self):
         self.preview()

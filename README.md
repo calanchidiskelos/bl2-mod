@@ -1,14 +1,14 @@
-# BL2 Mod 0.8.5
+# BL2 Mod 0.8.6
 
 Menu interno sperimentale per **Borderlands 2 su Steam, Windows, build 9218157**. Il desktop serve per installare, verificare, aggiornare e rimuovere i file. Durante la partita basta avviare il gioco da Steam.
 
 ## Installazione
 
-La 0.8.5 aggiunge una tappa prima della porta in «Trova le celle». Include il moltiplicatore sulle risorse effettivamente rilasciate dai nemici e la ricerca su più superfici per «Trova Mordecai».
+La 0.8.6 ricontrolla la presenza dell’host quando cambia il raduno nelle zone compatibili. Aggiunge le registrazioni ECHO Hyperion e controlla i passaggi della missione seguita prima di saltare verso un rombo.
 
-Per passare le mod a un amico basta il file **BL2-Mod-Setup-0.8.5.exe**. È pensato per Windows 10 o 11 a 64 bit con .NET Framework 4.8. Include Python e Tk per la finestra di installazione, Python a 32 bit per BL2 e i componenti necessari del runtime Willow2 3.8. Non occorre installare Python nel sistema né cercare uno ZIP. Il pulsante **Licenze** mostra le condizioni e i collegamenti ai sorgenti.
+Per passare le mod a un amico basta il file **BL2-Mod-Setup-0.8.6.exe**. È pensato per Windows 10 o 11 a 64 bit con .NET Framework 4.8. Include Python e Tk per la finestra di installazione, Python a 32 bit per BL2 e i componenti necessari del runtime Willow2 3.8. Non occorre installare Python nel sistema né cercare uno ZIP. Il pulsante **Licenze** mostra le condizioni e i collegamenti ai sorgenti.
 
-1. Chiudi Borderlands 2 e i vecchi pannelli. Apri **BL2-Mod-Setup-0.8.5.exe**. Controlla il percorso Steam e apri **Dettagli** per vedere quali file cambieranno.
+1. Chiudi Borderlands 2 e i vecchi pannelli. Apri **BL2-Mod-Setup-0.8.6.exe**. Controlla il percorso Steam e apri **Dettagli** per vedere quali file cambieranno.
 2. Se richiesto, premi **Prepara Visual C++**. Il programma cerca prima il pacchetto x86 verificato nella cartella condivisa di Steam. Se serve Internet chiede conferma prima di scaricarlo da [Microsoft](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist). La firma viene verificata prima dell’avvio. Segui le istruzioni nella finestra di Microsoft.
 3. Premi **Installa** e conferma. Al termine chiudi l’installatore, avvia BL2 da Steam e premi **F8**. Il gioco continua mentre il pannello è aperto. Fermati in un punto sicuro.
 
@@ -18,7 +18,7 @@ Riapri l’EXE a gioco chiuso. **Verifica** legge di nuovo i file locali. **Aggi
 
 I file riconosciuti dei vecchi pannelli 0.5.0–0.6.1 e dei vecchi pacchetti di BL2 Mod vengono elencati prima della conferma. L’installatore ne verifica una copia ZIP in `%LOCALAPPDATA%\BL2 Mod\Backup\Installazione` prima di rimuoverli. Se occorre solo la pulizia compare **Pulisci**. I file modificati e gli altri programmi vengono conservati. Un conflitto con un file necessario può bloccare l’installazione. I salvataggi non fanno parte della pulizia.
 
-Per una verifica senza modifiche usa `BL2-Mod-Setup-0.8.5.exe --check`. Il formato ZIP per lo sviluppo resta disponibile separatamente. Per quel formato servono Python 3.12–3.14 a 64 bit con Tk, **Avvia BL2 Mod.cmd** e, alla prima installazione, l’archivio originale di Willow2 3.8.
+Per una verifica senza modifiche usa `BL2-Mod-Setup-0.8.6.exe --check`. Il formato ZIP per lo sviluppo resta disponibile separatamente. Per quel formato servono Python 3.12–3.14 a 64 bit con Tk, **Avvia BL2 Mod.cmd** e, alla prima installazione, l’archivio originale di Willow2 3.8.
 
 Il caricatore locale, UnrealSDK e Python vengono caricati nel processo del gioco. BL2 Mod fornisce il codice di avvio e il menu. Il gestore Willow2 e le altre mod dell’archivio rimangono esclusi. L’installazione usa i percorsi `Binaries\Win32`, `Binaries\Win32\Plugins` e `sdk_mods`. L’eseguibile e i pacchetti originali di BL2 restano invariati. Durante la partita le mod attive possono cambiare dati in memoria e influire sui progressi salvati dal gioco.
 
@@ -29,7 +29,7 @@ Le mod partono **OFF**. Premi il numero accanto a una voce per attivarla, disatt
 F8 usa la freccia di Windows quando è visibile. Quando BL2 la nasconde, muovendo il mouse compare una freccia bianca con bordo scuro nel pannello. Il pannello usa il carattere dei sottotitoli da 33 pixel ridotto alla dimensione della voce. Se manca, prova il font dell’HUD e limita l’ingrandimento dei caratteri di riserva. Le dimensioni dei sottotitoli e dell’interfaccia del gioco restano invariate.
 
 - **Nemici e bottino ×3** unisce aumento dei nemici comuni, varianti, estrazioni di equipaggiamento, filtro casuale dal blu in su e raccolta automatica delle risorse compatibili. Il profilo è fisso. Le vecchie preferenze del programma desktop vengono ignorate.
-- **Raduno con un giocatore** (prima **Basta Uno**) si attiva con **F8 → 2** prima di entrare nella zona di raduno. Basta un giocatore nei punti compatibili. Serve l’host con almeno un compagno. Durante la guida sospende la ricerca dei nuovi punti. Al cambio di mappa attende fino a un minuto e verifica di nuovo l’host e la zona. Se perde l’host o la sessione, si disattiva e indica il motivo nel pannello.
+- **Raduno con un giocatore** si attiva con **F8 → 2** dall’host in gruppi da 2 a 4. Con ON basta un giocatore. Con OFF servono tutti. Se l’host è già dentro, la mod chiede una volta a BL2 di ricontrollare l’ingresso nei punti compatibili. Se un compagno è fuori e il gioco prevede la disattivazione all’uscita, OFF fa ricontrollare anche il pulsante già abilitato. Le fasi già avviate restano attive. In pausa, riprendi entro 30 secondi. Durante la guida la ricerca dei nuovi punti si sospende. Al cambio di mappa la mod attende fino a un minuto e verifica di nuovo l’host e la zona. Se perde l’host o la sessione, si disattiva e indica il motivo nel pannello.
 - **Deathtrap** porta a ×100 salute e danni dalla prossima evocazione. La velocità rimane normale. Serve Gaige nella squadra e il file originale di Deathtrap.
 
 In **Strage di banditi**, se attivi il raduno dopo un ingresso rifiutato, BL2 Mod prova una sola volta a far ricontrollare la presenza dell’host già dentro l’arena. Guarda l’obiettivo **Adunata nell’arena**. L’avviso «Necessari tutti i giocatori» scompare da solo dopo 20 secondi. Se l’obiettivo rimane in sospeso, torna nel corridoio d’ingresso e rientra con la mod attiva. Quando l’adunata è completata, usa il pulsante dell’arena per iniziare il round. Chi resta fuori può trovare la porta chiusa.
@@ -64,7 +64,9 @@ Le tabelle condivise modificate dall’host si applicano anche se il colpo final
 ## Spostamenti
 
 - **F7** funziona anche con F8 chiuso. Fermati a piedi e premi una volta. Con un solo rombo valido, anche di zona, il salto di norma è immediato. Se ci sono più rombi validi, scegline uno con il numero o il mouse. **Esc** annulla. Se non ci sono rombi validi, si apre l’elenco completo. Una scansione che supera tre secondi richiede sempre una scelta. Il teletrasporto può farti saltare eventi o portarti vicino a ostacoli. Come host sposti solo il tuo personaggio.
+- **Passaggio di missione**. Prima del salto a un rombo, F7, F8 e T cercano eventi ancora da attivare sulla linea fra te e l’arrivo. Se riconoscono un passaggio legato all’obiettivo attivo e trovano terreno adatto, propongono una tappa da confermare. Prosegui a piedi verso il rombo e lascia terminare il dialogo. Con **Verifica il percorso** puoi annullare oppure confermare il salto diretto. Il controllo riguarda le zone già caricate. Può sfuggire un evento dietro una curva, su un altro piano o legato a un pulsante.
 - **Trova le celle** nella Wildlife Exploitation Preserve. Prima della chiamata sui campioni di scoria, il rombo della porta verde può proporti **Passaggio di Tannis**. F7, F8 e T richiedono conferma per questa tappa. Segui il sentiero a piedi verso la porta e lascia finire il dialogo. Quando il diario mostra i campioni, puoi selezionare di nuovo il rombo. Se il passaggio non è verificabile, usa **Torna alla partenza** se disponibile e percorri a piedi la strada dal deposito. La mod lascia al gioco il dialogo, l’apertura della porta e l’avanzamento della missione.
+- **F8 → Tutte le destinazioni → Registrazioni ECHO** mostra le registrazioni riconosciute e disponibili nelle zone caricate, comprese le ECHO perdute Hyperion. Se il contatore è a zero prova ad avvicinarti alla zona e scegli **Aggiorna**. Dopo il salto raccogli la registrazione con **E**.
 - **F8 → Vai al rombo** equivale a F7. **F8 → Tutte le destinazioni** o **F8 → 4 → 1** apre l’elenco anche con la mappa chiusa. Scegli un **Rombo** o **Rombo zona** della missione seguita e conferma. Le righe con un trattino spiegano perché manca un arrivo verificato. Se cambi obiettivo usa **Aggiorna**. L’elenco include anche uscite, stazioni, Catch-A-Ride, registrazioni ECHO e ritorno alla partenza quando disponibili.
 - Nella mappa di BL2 evidenzia un rombo, un obiettivo di zona, una stazione, un’uscita o un Catch-A-Ride. Con il nome visibile premi **T** e conferma entro 15 secondi mantenendo la selezione. Deve esserci una sola corrispondenza con un punto di arrivo verificato.
 - **F8 → 4 → 2** offre Noclip fino alla disattivazione o al cambio di personaggio e un passaggio stretto per 8 secondi. Premi F8 su terreno libero per fermare Noclip.

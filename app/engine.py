@@ -167,9 +167,9 @@ class Engine:
         return Report(self._notes.copy(), self._gate_note, self._stats, travel, message, quests)
 
     @staticmethod
-    def _stop(mod):
+    def _stop(mod,**options):
         try:
-            return mod.stop()
+            return mod.stop(**options)
         except Exception:
             return "Ripristino non confermato. Riavvia BL2 prima della cooperativa."
 
@@ -274,7 +274,7 @@ class Engine:
         with self._lock:
             if enable and (self.farm_active or self.missions_active):
                 self._require_host(steam)
-            self._gate_note = self._gate.start(steam) if enable else self._stop(self._gate)
+            self._gate_note = self._gate.start(steam) if enable else self._stop(self._gate,manual=True)
             return self.report(self._gate_note)
 
     def _check_zone(self, steam):

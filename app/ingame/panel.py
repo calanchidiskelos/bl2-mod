@@ -161,7 +161,7 @@ class _Layout:
         tips = getattr(page,"tips",())
         note = tips[index] if index<len(tips) else ""
         if shortcut=="quick":
-            note = "F7 ti porta subito all’unico rombo valido. Se ce ne sono più di uno, scegli tu. Puoi saltare eventi della missione."
+            note = "F7 raggiunge il rombo. Se ci sono più rombi, scegli tu. Se rileva un passaggio di missione, chiede conferma."
         elif shortcut=="list":
             note = "Scegli un obiettivo, un’uscita, una stazione o una registrazione ECHO. Sulla mappa puoi anche usare T."
         if note:

@@ -1,4 +1,4 @@
-"""Re-evaluate only a missed Bandit Slaughter gathering check on explicit ON."""
+"""One local-host recheck of an already attempted gathering predicate per toggle."""
 from dataclasses import dataclass
 
 import party_gate
@@ -12,6 +12,8 @@ class Ticket:
     gate: int
     region: int
     count: int
+    path: str = party_gate.BANDIT_GATE
+    enabled: bool = True
 
 
 _BASE = "BanditSlaughter_Combat.TheWorld:PersistentLevel."
@@ -25,14 +27,14 @@ def _matches(obj,address):
     return obj is not None and obj._get_address()==address
 
 
-def _ready(pc,ticket):
+def _ready(pc,ticket,*,paused=False):
     world,gri,player,host = ticket.host
     info = pc.WorldInfo
     if (not _matches(pc,player) or not _matches(pc.Pawn,ticket.pawn)
             or not _matches(info,world) or not _matches(info.GRI,gri)
             or not _matches(pc.PlayerReplicationInfo,host) or info.NetMode!=2
             or not _matches(info.CommittedPersistentLevel,ticket.level)
-            or len(info.PreparingLevelNames) or pc.IsPaused() or pc.bDeleteMe
+            or len(info.PreparingLevelNames) or bool(pc.IsPaused())!=paused or pc.bDeleteMe
             or pc.Pawn.bDeleteMe or pc.Pawn.Controller!=pc or pc.Pawn.WorldInfo!=info
             or pc.Pawn.InjuredState or pc.Pawn.GetHealth()<=0):
         return False
@@ -42,39 +44,92 @@ def _ready(pc,ticket):
             and any(_matches(p,host) for p in players))
 
 
-def _entry(pc,region,gate):
+def waiting(pc,ticket):
+    """Keep scalar data only during a genuine pause on the original host."""
+    return bool(getattr(pc,"IsPaused",lambda:False)()) and _ready(pc,ticket,paused=True)
+
+
+def _linked(gate,region,player,variable):
+    if len(gate.VariableLinks)!=2:
+        return False
+    refs = {}
+    for link in gate.VariableLinks:
+        if len(link.LinkedVariables)!=1:
+            return False
+        ref = link.LinkedVariables[0]
+        refs[ref._path_name()] = ref
+    return (set(refs)=={player,variable} and refs[player].Class.Name=="SeqVar_Player"
+            and refs[player].bAllPlayers and refs[variable].Class.Name=="SeqVar_Object"
+            and refs[variable].ObjValue==region)
+
+
+def _direct(output,gate):
+    return (not output.bDisabled and not output.bHasImpulse and len(output.Links)==1
+            and output.Links[0].LinkedOp==gate and output.Links[0].InputLinkIdx==0)
+
+
+def _outside(pc,region):
+    # A legitimate full group should keep access without repeating a success.
+    for pri in pc.WorldInfo.GRI.PRIArray:
+        if pri==pc.PlayerReplicationInfo:
+            continue
+        controller = pri.Owner
+        pawn = controller.Pawn if controller is not None else None
+        if (pawn is not None and pawn!=pc.Pawn and pawn.PlayerReplicationInfo==pri
+                and pawn.Class.Name=="WillowPlayerPawn" and not pawn.bDeleteMe
+                and pawn.WorldInfo==pc.WorldInfo and pawn.Controller==controller
+                and pawn not in region.Touching and region not in pawn.Touching
+                and not region.Encompasses(pawn)):
+            return True
+    return False
+
+
+def _entry(pc,region,gate,ticket):
+    path = ticket.path
     events = [e for e in region.GeneratedEvents if e is not None and e.bEnabled]
     if len(events)!=1:
         return False
     event = events[0]
     entry = event._path_name()
-    if not entry.startswith(_SEQ) or entry[len(_SEQ):] not in _TOUCH:
+    if (event.Class.Name!="SeqEvent_Touch"
+            or entry.rpartition(".")[0]!=path.rpartition(".")[0]
+            or not entry.rpartition(".")[2].startswith("SeqEvent_Touch_")):
         return False
     if (not event.bRegistered or not event.bPlayerOnly or event.Originator!=region
             or event.bClientSideOnly or event.bAIOnly or event.bAllowDeadPawns
             or pc.Pawn not in event.TouchedList or pc.Pawn not in region.Touching
+            or region not in pc.Pawn.Touching
             or not region.Encompasses(pc.Pawn)):
         return False
-    output = event.OutputLinks[0]
-    if (output.bDisabled or output.bHasImpulse or len(output.Links)!=1
-            or output.Links[0].LinkedOp!=gate or output.Links[0].InputLinkIdx!=0):
+    if not _direct(event.OutputLinks[0],gate):
+        return False
+    # Only reversible checks have Untouched wired back to the same input.
+    if not ticket.enabled and (len(event.OutputLinks)<2 or not _direct(event.OutputLinks[1],gate)):
         return False
     condition = event.CustomEnableCondition
     if condition.Class.Name!="SequenceEventEnableByMission" or not condition.bIsObjectiveSpecific:
         return False
-    index,suffix = _TOUCH[entry[len(_SEQ):]]
     mission,objective = condition.LinkedMission,condition.LinkedObjective
-    name = "GD_Z1_BanditSlaughter.M_BanditSlaughter"+str(index)
-    if mission._path_name()!=name or objective._path_name() not in (name+":"+suffix,name+"."+suffix):
+    name = mission._path_name()
+    if (mission.Class.Name!="MissionDefinition" or objective.Class.Name!="MissionObjectiveDefinition"
+            or not objective._path_name().startswith((name+":",name+"."))):
         return False
+    if path==party_gate.BANDIT_GATE:
+        if entry[len(_SEQ):] not in _TOUCH:
+            return False
+        index,suffix = _TOUCH[entry[len(_SEQ):]]
+        if (name!="GD_Z1_BanditSlaughter.M_BanditSlaughter"+str(index)
+                or objective._path_name() not in (name+":"+suffix,name+"."+suffix)):
+            return False
     tracker = pc.WorldInfo.GRI.MissionTracker
     return (tracker.GetMissionStatus(mission)==1 and tracker.IsMissionObjectiveActive(objective)
             and not tracker.IsMissionObjectiveComplete(objective)
             and tracker.GetObjectiveCount(objective)==0)
 
 
-def _idle(gate,count):
-    if (not count or gate.ActivateCount!=count or gate.bAllActorsInVolumes or gate.bIsTrue
+def _idle(gate,ticket):
+    if (ticket.count<=0 or gate.ActivateCount!=ticket.count or bool(gate.bIsTrue)==ticket.enabled
+            or bool(gate.bAllActorsInVolumes)==ticket.enabled
             or gate.bActive or gate.bIsActivated or len(gate.InputLinks)!=1):
         return False
     link = gate.InputLinks[0]
@@ -86,13 +141,19 @@ def recheck(pc,sdk,ticket):
     try:
         if not _ready(pc,ticket):
             return False
-        gate = sdk.find_object("SeqAct_IsInVolume",party_gate.BANDIT_GATE)
-        region = sdk.find_object("TriggerVolume",_BASE+"TriggerVolume_1")
-        if (not _matches(gate,ticket.gate) or not _matches(region,ticket.region)
-                or region.WorldInfo!=pc.WorldInfo or region.bDeleteMe or not _idle(gate,ticket.count)
-                or not _entry(pc,region,gate)):
+        kind,player,variable,volume = party_gate._GATES[ticket.path]
+        if kind!=party_gate._IN or ".TriggerVolume_" not in volume:
             return False
-        if not _ready(pc,ticket) or not _idle(gate,ticket.count):
+        gate = sdk.find_object(kind,ticket.path)
+        region = sdk.find_object("TriggerVolume",volume)
+        if (not _matches(gate,ticket.gate) or not _matches(region,ticket.region)
+                or gate._path_name()!=ticket.path or region._path_name()!=volume
+                or region.WorldInfo!=pc.WorldInfo or region.bDeleteMe or not _idle(gate,ticket)
+                or not _linked(gate,region,player,variable) or not _entry(pc,region,gate,ticket)):
+            return False
+        if not ticket.enabled and not _outside(pc,region):
+            return False
+        if not _ready(pc,ticket) or not _idle(gate,ticket):
             return False
         # The same input as Touched. BL2 must still run IsInVolume itself.
         gate.ForceActivateInput(0)

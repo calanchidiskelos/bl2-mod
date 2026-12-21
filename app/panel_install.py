@@ -25,7 +25,7 @@ _MODULES = frozenset("""
     loot_rules lzo1x manager map_bl2 mission_auto mission_keys mission_loot mission_map mission_offer
     mission_ui mission_unknown mission_use mob_observer mod_config overlay panel_install party_exit party_gate
     robot_ui save_backup session_ui single_quest solo_bl2 steam_bl2 steam_events
-    surface teleport teleport_ui travel_echo travel_floor travel_stations willow_console
+    surface teleport teleport_ui travel_echo travel_floor travel_route travel_stations willow_console
 """.split())
 _LOCK = RLock()
 _ERRORS = (OSError, ValueError, TypeError, RuntimeError, AttributeError)
