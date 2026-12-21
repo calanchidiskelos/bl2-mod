@@ -245,6 +245,32 @@ class NativeMenuTests(unittest.TestCase):
         self.assertEqual(self.request.call_args.args[0],"jump")
         self.assertIs(self.request.call_args.args[1],point)
 
+    def test_tannis_detour_always_requires_confirmation_on_f7_and_f8(self):
+        point = Point("p",(5,5,5),"Trova le celle · Tannis","Passaggio di Tannis",3850,
+                      True,"Segui il sentiero a piedi. Aspetta la chiamata di Tannis.",(3900,6,5))
+        other = replace(point,key="q",label="Altro",kind="Punto fisso",distance=10)
+        for direct,points in ((True,(point,)),(True,(other,point)),(False,(point,))):
+            with self.subTest(direct=direct,count=len(points)):
+                self.request.reset_mock()
+                self.m.quick_travel(direct=direct)
+                page = self.display(self.answer("quick_travel",travel=View("Zona",points=points)))
+                if not direct or len(points)>1:
+                    page = self.display(self.click("Rombo  ·  Trova le celle"))
+                self.assertEqual(page.buttons,("Annulla","Conferma"))
+                self.assertEqual(page.title,point.kind)
+                self.assertIn("prima della porta",page.message)
+                self.assertIn(point.reason,page.message)
+                self.assertIn("3850",page.message)
+                self.request.assert_called_once_with("quick_travel",None)
+                self.assertIsNone(self.click("Conferma"))
+                self.request.assert_called_with("jump",point)
+                self.assertIs(self.request.call_args.args[1],point)
+        self.request.reset_mock()
+        self.m.quick_travel()
+        self.answer("quick_travel",travel=View("Zona",points=(point,)))
+        self.assertIsNone(self.click("Annulla"))
+        self.request.assert_called_once_with("quick_travel",None)
+
     def test_f7_multiple_destinations_choose_or_cancel_no_jump_on_refresh(self):
         point = Point("o",(5,5,5),"Lontano","Area",175,True,"Arrivo",(7,5,5))
         near = replace(point,key="k",label="Vicino",distance=10)

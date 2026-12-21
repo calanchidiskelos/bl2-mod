@@ -20,6 +20,10 @@ _UNAVAILABLE = "Nessuna destinazione verificata in questa zona. Attendi il caric
 _LOADING = "Cambio di mappa in corso. Attendi il caricamento della zona."
 _ERRORS = live._ERRORS + (LookupError, TypeError, RuntimeError)
 _FLOOR = {"PathNode", "PhysicsJumpNode", "WillowCoopPlayerStart", "PlayerStart", "CoverLink"}
+_PRESERVE = "PandoraPark_P.TheWorld.PersistentLevel"
+_DYNAMIC = "PandoraPark_Dynamic.TheWorld.PersistentLevel"
+_EPISODE = "GD_Episode10.M_Ep10_BirdISTheWord"
+_TANNIS = "Passaggio di Tannis"
 
 
 @dataclass(frozen=True)
@@ -148,6 +152,72 @@ def _landing(destination, nodes):
     return nearest[0], nearest[1], nearest[2]+100.
 
 
+def _objective_set(s, tracker, mission):
+    """ActiveObjectiveSet, in the same 40-byte journal entries as mission_offer."""
+    header = s._unpack("III",tracker+0x194)
+    ptr,n,cap = header
+    _check(ptr and 1 <= n <= cap <= 8192)
+    matches = [(status,stage) for ref,status,stage in struct.iter_unpack(
+        "<IB15xI16x",s._read(ptr,n*40)) if ref==mission]
+    _check(len(matches)==1 and matches[0][0]==1)
+    stage = _identity(s,matches[0][1],"MissionObjectiveSetDefinition")
+    _check(s._uint(stage+0x28)==mission and s._unpack("III",tracker+0x194)==header)
+    return s._name(stage)
+
+
+def _tannis_entry(s, identity, actor):
+    """Approach the real dialog volume from the shipping yard, without firing it."""
+    (_,level,_,_),_,pawn,world,_ = identity
+    sector = _identity(s,s._uint(actor+0x28),"Level")
+    _check(s._path(sector)==_DYNAMIC and sector in travel_stations._levels(s,world,level))
+    # UE3 names store the displayed suffix plus one. The combat sector also
+    # contains a TriggerVolume_5, unrelated to Tannis.
+    volumes = [v for v in travel_stations._pointers(s,sector+0x3C,65536)
+               if v and s._uint(v+0x30)==6 and s._class(v)=="TriggerVolume"
+               and travel_stations._actor(s,v,world,{sector})]
+    _check(len(volumes)==1)
+    volume = volumes[0]
+    events = travel_stations._pointers(s,volume+0x16C,32)
+    _check(len(events)==1)
+    event = _identity(s,events[0],"SeqEvent_Touch")
+    _check(s._path(event)==_DYNAMIC+".Main_Sequence.Episode10.SeqEvent_Touch"
+           and s._uint(event+0x30)==8 and s._uint(event+0x98)==volume
+           and s._uint(event+0xB0)&9==9 and s._uint(event+0xA4)==0)
+    brush = _identity(s,s._uint(volume+0x158),"BrushComponent")
+    _check(s._uint(brush+0x28)==volume)
+    center = travel_stations._position(s,brush)
+    extent = s._unpack("fff",brush+0x6C)
+    anchor = travel_stations._position(s,volume)
+    _check(anchor and center and all(0<x<10000 for x in extent))
+    height,radius = _size(s,pawn)
+    landing, = travel_floor.arrivals(s,world,level,height,radius,((anchor,1600),),inset=True)
+    # Stay on the near side of the volume so walking forward produces a new touch.
+    _check(landing and radius < landing[1]-center[1]-extent[1] < 650
+           and abs(landing[0]-center[0])+radius < extent[0]
+           and abs(landing[2]-center[2])+height < extent[2])
+    return landing
+
+
+def _cells(s, identity, origin, tracker, mission, actor, point):
+    """Keep the original diamond coordinates for T but validate a distinct arrival."""
+    tip = "Riprendi il sentiero dal deposito a piedi e attendi la chiamata di Tannis sui campioni."
+    try:
+        stage = _objective_set(s,tracker,mission)
+        if stage in ("FindCellsBreadcrumbPlusOptionalSet","FindHoldingCellsPlusOptionalSet"):
+            return None
+        _check(stage=="FindHoldingCellsSet")
+        landing = _tannis_entry(s,identity,actor)
+        gap = round(dist(origin,landing))
+        if gap>500:
+            return replace(point,key=point.key+"-tannis",kind=_TANNIS,label=point.label+" · Tannis",
+                           landing=landing,allowed=True,distance=gap,
+                           reason="Segui il sentiero a piedi verso la porta. Aspetta che Tannis chieda i campioni prima di usare F7.")
+        tip = "Sei sul sentiero. Prosegui a piedi verso la porta e aspetta la chiamata di Tannis sui campioni."
+    except _ERRORS:
+        pass
+    return replace(point,kind=_TANNIS,landing=(),allowed=False,reason=tip)
+
+
 def _mission(s, identity, origin, nodes):
     _, _, pawn, world, gri = identity
     tracker = _identity(s,s._uint(gri+0x354),"MissionTracker")
@@ -184,8 +254,16 @@ def _mission(s, identity, origin, nodes):
             key = sha256(repr((identity,mission,index,objective,actor)).encode()).hexdigest()
             landing = _landing(pos,nodes) if valid else ()
             length = round(dist(origin,pos))
-            results.append((Point(key,pos,_text(s,objective),kind,length,bool(landing),"",landing),
-                            1600 if valid else 0))
+            point = Point(key,pos,_text(s,objective),kind,length,bool(landing),"",landing)
+            if (valid and actor and identity[0][3]==_PRESERVE
+                    and s._path(objective)==_EPISODE+".FindHoldingCells"
+                    and s._path(actor)==_DYNAMIC+".WillowInteractiveObject"
+                    and s._uint(actor+0x30)==578):
+                entry = _cells(s,identity,origin,tracker,mission,actor,point)
+                if entry is not None:
+                    results.append((entry,0))
+                    continue
+            results.append((point,1600 if valid else 0))
         except _ERRORS:
             continue
     # Search zones are separate from the six single-coordinate objectives.
@@ -257,6 +335,8 @@ def _points(s, identity, origin, echoes=None):
                 continue
         _check(travel_stations._levels(s,world,level) == sectors,_LOADING)
     def describe(p):
+        if p.reason:
+            return p.reason
         if not p.landing:
             return "Nessun punto di arrivo a piedi verificato nelle vicinanze."
         gap = round(dist(p.landing,p.position))
@@ -371,7 +451,10 @@ class Navigator:
                         self._return = None
                     selection = _selection(s,identity)
                     key = steam["folder"],identity,selection
-                    if reuse and previous and previous[0] == key and _echoes_present(s,previous[1]):
+                    # The same diamond remains active after the Tannis dialog.
+                    if (reuse and previous and previous[0] == key
+                            and not any(p.kind==_TANNIS for p in previous[2].points)
+                            and _echoes_present(s,previous[1])):
                         self._preview = previous
                         return previous[2]
                     echoes = []

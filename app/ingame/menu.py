@@ -358,15 +358,25 @@ class Menu:
                        key=lambda p:p.distance)
         if direct and valid:
             if len(valid)==1 and monotonic()<=deadline:
-                return self._instant("jump",valid[0],back,leave=True)
+                return self._jump(valid[0],back,quick=True)
             rows = []
             for point in valid:
                 kind = "Zona" if point.radius else "Rombo"
                 label = f"{kind}  ·  {_short(point.label,38)}  ·  {point.distance}"
-                rows.append((label,partial(self._instant,"jump",point,back,True)))
+                rows.append((label,partial(self._jump,point,back,quick=True)))
             return self._list("Teletrasporto rapido",
-                "Scegli il rombo per spostarti subito. Esc annulla.",rows,back)
+                "Scegli il rombo. Esc annulla.",rows,back)
         return self._destinations(view,back)
+
+    def _jump(self,point,back,*,quick=False):
+        # A detour needs consent even when F7 has exactly one valid diamond.
+        if point.kind=="Passaggio di Tannis":
+            return self._confirm("jump",point,point.kind,
+                f"Tappa prima della porta  ·  {point.distance} unità\n"+point.reason,back)
+        if quick:
+            return self._instant("jump",point,back,leave=True)
+        return self._confirm("jump",point,"Teletrasporto",_short(point.label,65)+
+            "\n"+_short(point.reason,106)+"\nSolo tu. Potresti saltare un evento.",back)
 
     def _travel(self,back=None):
         back = back or self._movement
@@ -426,8 +436,7 @@ class Menu:
         prefix = ("Rombo zona" if p.radius else "Rombo")+"  ·  " if p.category=="objective" else ""
         line = prefix+_short(p.label,38)+f"  ·  {p.distance}"
         if p.allowed:
-            action = partial(self._confirm,"jump",p,"Teletrasporto",_short(p.label,65)+
-                "\n"+_short(p.reason,106)+"\nSolo tu. Potresti saltare un evento.",previous)
+            action = partial(self._jump,p,previous)
         else:
             line = "—  "+line
             action = partial(self._notice,"Arrivo non disponibile",p.reason,previous)

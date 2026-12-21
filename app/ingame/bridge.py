@@ -391,9 +391,13 @@ class Bridge:
                               "Chiudi il messaggio e usa F8 e Tutte le destinazioni.")
             return
         self.destination = point
-        self._render(Page("Teletrasporto",f"{point.label} · {point.distance} unità\n"
-                          "Sposti solo il tuo personaggio. Potresti saltare una fase della missione.",
-                          ("Annulla","Teletrasportami")))
+        title = "Teletrasporto"
+        message = (f"{point.label} · {point.distance} unità\n"
+                   "Sposti solo il tuo personaggio. Potresti saltare una fase della missione.")
+        if getattr(point,"kind","")=="Passaggio di Tannis":
+            title = point.kind
+            message = f"Tappa prima della porta  ·  {point.distance} unità\n"+point.reason
+        self._render(Page(title,message,("Annulla","Teletrasportami")))
 
     def _dispatch(self,action,value):
         if self.target:

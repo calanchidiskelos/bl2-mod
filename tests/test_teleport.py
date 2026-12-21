@@ -117,6 +117,94 @@ class TeleportTests(unittest.TestCase):
     def point(self):
         return self.nav.inspect(self.steam).points[0]
 
+    def preserve(self):
+        s = self.s
+        s.stage,s.sector,s.volume,s.event,s.brush = range(0x41000,0x46000,0x1000)
+        s.classes[s.actor] = "WillowInteractiveObject"
+        for i,(ref,kind) in enumerate(((s.stage,"MissionObjectiveSetDefinition"),(s.sector,"Level"),
+                (s.volume,"TriggerVolume"),(s.event,"SeqEvent_Touch"),(s.brush,"BrushComponent")),71):
+            s.classes[ref],s.ids[i],s.mem[ref+0x20] = kind,ref,i
+        paths = {s.level:tp._PRESERVE,s.sector:tp._DYNAMIC,
+                 s.actor:tp._DYNAMIC+".WillowInteractiveObject",
+                 s.event:tp._DYNAMIC+".Main_Sequence.Episode10.SeqEvent_Touch",
+                 s.objective:tp._EPISODE+".FindHoldingCells"}
+        s._path = paths.__getitem__
+        s._name = Mock(return_value="FindHoldingCellsSet")
+        s.marker(0,(0.,0.,0.),objective=0)
+        s.marker(5,s.target,s.actor)
+        s.mem.update({
+            s.tracker+0x194:(0x48000,1,1),0x48000:struct.pack("<IB15xI16x",s.mission,1,s.stage),
+            s.stage+0x28:s.mission,s.actor+0x28:s.sector,s.actor+0x30:578,
+            s.sector+0x3C:(0x49000,1,1),0x49000:(s.volume,),
+            s.volume+0x28:s.sector,s.volume+0x30:6,s.volume+0xE0:s.world,
+            s.volume+0x16C:(0x4A000,1,1),0x4A000:(s.event,),s.volume+0x158:s.brush,
+            s.event+0x30:8,s.event+0x98:s.volume,s.event+0xB0:11,s.brush+0x28:s.volume,
+            s.volume+0x60:(-15632.,22912.,-2496.),s.brush+0x60:(-12049.,17398.,-1544.),
+            s.brush+0x6C:(3420.,6082.,2152.),
+        })
+        self.enterContext(patch.object(tp.travel_stations,"_levels",return_value={s.level,s.sector}))
+        s.entry = (-14646.,23606.,-2548.)
+        s.arrivals = self.enterContext(patch.object(tp.travel_floor,"arrivals",return_value=[s.entry]))
+        return s
+
+    def test_cells_selects_path_before_tannis_then_restores_the_same_diamond(self):
+        s = self.preserve()
+        p = self.point()
+        self.assertEqual((p.kind,p.position,p.landing),("Passaggio di Tannis",s.target,s.entry))
+        self.assertTrue(p.allowed)
+        self.assertIn("campioni",p.reason)
+        self.assertFalse(s.writes)
+        s._name.return_value = "FindCellsBreadcrumbPlusOptionalSet"
+        door, = self.nav.watch(self.steam).points
+        self.assertNotEqual(p.key,door.key)
+        self.assertEqual(door.landing,(1020.,310.,280.))
+        self.assertTrue(door.allowed)
+        with self.assertRaises(PatchError):
+            self.nav.move(self.steam,p)
+        self.assertFalse(s.writes)
+
+    def test_cells_rechecks_stage_after_preview_even_if_target_has_not_changed(self):
+        s = self.preserve()
+        route = self.point()
+        s.before_write = lambda: setattr(s._name,"return_value","FindHoldingCellsPlusOptionalSet")
+        with self.assertRaises(PatchError):
+            self.nav.move(self.steam,route)
+        self.assertIn(True,s.opens)
+        self.assertFalse(s.writes)
+
+    def test_cells_no_jump_into_trigger_no_repeat_on_approach_and_return_kept(self):
+        s = self.preserve()
+        s.arrivals.return_value = [(-14646.,23480.,-2548.)]
+        self.assertFalse(self.point().allowed)
+        s.arrivals.return_value = [s.entry]
+        self.nav.move(self.steam,self.point())
+        self.assertEqual(s.writes,[s.entry])
+        view = self.nav.inspect(self.steam)
+        self.assertTrue(view.can_return)
+        self.assertFalse(view.points[0].allowed)
+        self.assertIn("a piedi",view.points[0].reason)
+        self.nav.move(self.steam,None)
+        self.assertEqual(s.writes,[s.entry,s.origin])
+
+    def test_cells_unverified_state_never_falls_through_to_direct_door(self):
+        s = self.preserve()
+        for address,changed in ((s.stage+0x28,0),(s.volume+0x28,s.level),(s.event+0x30,9),
+                (s.event+0xB0,10),(s.event+0xA4,1),(s.event+0x98,s.actor),(s.brush+0x28,0),
+                (s.tracker+0x194,(0x48000,2,1))):
+            with self.subTest(address=hex(address)),patch.dict(s.mem,{address:changed}):
+                p = self.point()
+                self.assertFalse(p.allowed)
+                self.assertFalse(p.landing)
+        self.assertFalse(s.writes)
+
+    def test_cells_other_buttons_keep_their_ordinary_arrival(self):
+        s = self.preserve()
+        s.mem[s.actor+0x30] = 23
+        p = self.point()
+        self.assertEqual((p.kind,p.landing),("Punto fisso",(1020.,310.,280.)))
+        s.arrivals.assert_not_called()
+        s._name.assert_not_called()
+
     def test_watch_ignores_player_motion_and_manual_inspect_always_rebuilds(self):
         s = self.s
         initial = self.nav.inspect(self.steam)

@@ -581,6 +581,23 @@ class BridgeTests(unittest.TestCase):
         self.assertIsNone(self.ui.page)
         self.assertFalse(self.ui.controls.opened)
 
+    def test_map_preview_explains_tannis_detour_and_keeps_cancel_selected(self):
+        reply = self.map_key()
+        self.point.kind = "Passaggio di Tannis"
+        self.point.label = "Trova le celle · Tannis"
+        self.point.reason = "Aspetta che Tannis chieda i campioni."
+        self.tick(reply)
+        self.assertEqual(self.ui.page.title,self.point.kind)
+        self.assertIn("prima della porta",self.ui.page.message)
+        self.assertIn(self.point.reason,self.ui.page.message)
+        self.assertEqual(self.ui.page.buttons,("Annulla","Teletrasportami"))
+        self.assertEqual(self.ui.controls.index,0)
+        self.runtime.request.assert_called_once_with("travel")
+        self.confirm()
+        self.tick()
+        self.runtime.request.assert_called_with("jump",self.point)
+        self.assertIs(self.runtime.request.call_args.args[1],self.point)
+
     def test_escape_from_preview_does_not_jump(self):
         self.preview()
         self.press("Escape")
