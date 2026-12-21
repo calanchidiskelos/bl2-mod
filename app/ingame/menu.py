@@ -210,7 +210,7 @@ class Menu:
             ("Deathtrap ×100  ·  "+_flag(robot),partial(self._toggle,"robot",None if robot else _ROBOT)),
             ("Spostamenti",self._movement),("Missioni e gestione mod",self._more)],
             shortcuts=s.role in ("solo","host") and not (s.farm_warning or (gate_notice and not s.gate)),tips=(
-                s.farm_warning or "Nemici comuni e risorse da ×3 a ×6. Munizioni casuali extra e bottino Blu+ dove disponibile. Raccolta a 360° anche nelle casse aperte.",
+                s.farm_warning or "Nemici comuni e risorse da ×3 a ×6. Bonus per élite e Badass. Bottino Blu+ dove disponibile. Raccolta a 360° anche nelle casse aperte.",
                 (s.gate_note if s.gate else "") or "Basta un giocatore. Se sei già dentro, BL2 ricontrolla la presenza nelle zone compatibili. "
                 "Chi resta fuori può trovare la porta chiusa.",
                 "Moltiplica per 100 salute e danni di Deathtrap dalla prossima evocazione. Serve Gaige in squadra.",

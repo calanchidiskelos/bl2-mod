@@ -22,8 +22,30 @@ _ALWAYS = stock._RES+"Ammo_All_DropAlways"
 _MISSION = "GD_QuestItems.Mission.Pool_MissionReward"
 _CASH = ("GD_Currency.A_Item.Currency_Big", "GD_ItemGrades.Currency.ItemGrade_Currency_Money_Big")
 _SMG = ("GD_Ammodrops.Pickups.AmmoDrop_Patrol_SMG_Clip", "GD_ItemGrades.Ammo.ItemGrade_Ammo_SMG")
+_BAR = ("GD_Currency.A_Item.EridiumBar", "GD_ItemGrades.Currency.ItemGrade_Currency_Eridium_Bar")
 _RESOURCES = (stock._MONEY, stock._HEALTH, *stock._AMMO,
               stock._RES+"Eridium_Bar", stock._RES+"Eridium_Stick")
+
+# Stock list order matters. Repeated entries are independent native draws.
+_HEAD = "GD_CustomItemPools_MainGame.Rewards.Head10"
+_EPIC = "GD_Itempools.Treasure_ChestPools.Pool_EpicChest_Weapons_GunsAndGear"
+_DROP = "GD_Itempools.EnemyDropPools.Pool_GunsAndGear_"
+_GREEN, _BLUE = _DROP+"02_Uncommon", _DROP+"04_Rare"
+_ERIDIUM = stock._RES+"Eridium_Bar", stock._RES+"Eridium_Stick"
+_BADASS = "BadassEnemyGunsAndGear"
+_SHOTGUN = "BadassEnemyWeightedShotgun"
+_SUPER = "SuperBadassEnemyGunsAndGear"
+_ULTIMATE = "UltimateBadassEnemyGunsAndGear"
+_BADASS_TAIL = (_GEAR, _BLUE, _SKINS, _HEAD, stock._MONEY, *_ERIDIUM, stock._HEALTH, *stock._AMMO)
+_STRONG_ROWS = {
+    _BADASS: (_GREEN, _GREEN, *_BADASS_TAIL),
+    _SHOTGUN: (_GREEN, _DROP+"WeightedShotguns", *_BADASS_TAIL),
+    _SUPER: (_BLUE, _GREEN, _GEAR, _EPIC, stock._MONEY, _SKINS, *_ERIDIUM,
+             _ERIDIUM[1], stock._HEALTH, *stock._AMMO),
+    _ULTIMATE: (_DROP+"05_VeryRare", _BLUE, _GREEN, _GREEN, _GEAR, _EPIC, stock._MONEY,
+                stock._MONEY, stock._MONEY, _SKINS, *_ERIDIUM, _ERIDIUM[1], stock._HEALTH,
+                _ALWAYS, _ALWAYS, *stock._AMMO),
+}
 
 
 class Object:
@@ -49,9 +71,13 @@ class Row(Record):
         return Row(ItemPool=self.ItemPool, PoolProbability=copy(self.PoolProbability))
 
 
-def snapshot(pawn):
+def snapshot_rows(rows):
     return tuple((row.ItemPool, tuple(vars(row.PoolProbability).items()))
-                 for row in pawn.ItemPoolList)
+                 for row in rows)
+
+
+def snapshot(pawn):
+    return snapshot_rows(pawn.ItemPoolList)
 
 
 def draws(pawn):
@@ -85,7 +111,7 @@ class EnemyDropTests(unittest.TestCase):
         self.rules = self.party(1)
 
     def item(self, balance):
-        path = next(name for name,grade in (_CASH,_SMG) if self.balances[grade] is balance)
+        path = next(name for name,grade in (_CASH,_SMG,_BAR) if self.balances[grade] is balance)
         data = Record(BalanceDefinition=balance, ItemDefinition=Object("UsableItemDefinition", path))
         item = Object("WillowUsableItem", WorldInfo=self.world, DefinitionData=data,
                       Owner=None, MissionDenyPickup=lambda: False)
@@ -132,6 +158,225 @@ class EnemyDropTests(unittest.TestCase):
         return Object("WillowAIPawn", WorldInfo=self.world,
                       Location=self.position, GetGameStageForSpawnedInventory=lambda: 14,
                       ItemPoolList=[self.row(path) for path in stock._LISTS[name][1]])
+
+    def hostile(self, family, variant, name, package="GD_Itempools", champion=True):
+        pawn = self.enemy()
+        if name in _STRONG_ROWS:
+            pawn.ItemPoolList = [self.row(path) for path in _STRONG_ROWS[name]]
+            name = package+".ListDefs."+name
+            for row in pawn.ItemPoolList:
+                if row.ItemPool.path == _HEAD:
+                    row.ItemPool.Class.Name = "KeyedItemPoolDefinition"
+                if row.ItemPool.path in _ERIDIUM:
+                    row.PoolProbability.BaseValueScaleConstant = 100.
+        else:
+            pawn.ItemPoolList = [self.row(path) for path in stock._LISTS[name][1]]
+        table = Object("ItemPoolListDefinition", name, ItemPools=[copy(r) for r in pawn.ItemPoolList])
+        path = f"GD_Population_{family}.Balance.PawnBalance_{family}{variant}"
+        balance = Object("AIPawnBalanceDefinition", path, Champion=champion,
+                         DefaultItemPoolIncludedLists=[table])
+        pawn.BalanceDefinitionState = Record(BalanceDefinition=balance)
+        pawn.IsEnemy = lambda player: player is self.player
+        pawn.MissionObjectiveToUpdateOnDeath = pawn.MissionDirectives = None
+        return pawn, balance, table
+
+    def test_badass_rewards_by_stock_list_and_party_size(self):
+        for package in ("GD_Itempools", "GD_Anemone_ItemPools"):
+            for name, family, variant, chance, batches in (
+                    (_BADASS, "Psycho", "Badass", .15, 2), (_SHOTGUN, "Nomad", "Badass", .15, 2),
+                    (_SUPER, "Loader", "SuperBadass", .30, 3), (_SUPER, "Constructor", "Badass", .30, 3),
+                    (_ULTIMATE, "Loader", "UltimateBadass", .45, 4)):
+                for size in (1, 2, 3, 4):
+                    with self.subTest(package=package, name=name, family=family, players=size):
+                        rules = self.party(size)
+                        self.pickups.clear()
+                        pawn, _, table = self.hostile(family, variant, name, package)
+                        original = snapshot(pawn)
+                        self.drops.before(pawn, self.pc, self.sdk, rules)
+                        self.assertEqual(snapshot(pawn)[:-1], original)
+                        gear = pawn.ItemPoolList[-1]
+                        self.assertIs(gear.ItemPool, self.pool(_GEAR))
+                        self.assertEqual(gear.PoolProbability, Record(
+                            BaseValueConstant=chance, BaseValueAttribute=None,
+                            InitializationDefinition=None, BaseValueScaleConstant=1.))
+                        self.assertEqual(snapshot_rows(table.ItemPools), original)
+                        cash = self.balances[_CASH[1]]
+                        self.pickup(self.item(cash))
+                        self.drops.after(pawn, self.pc, self.sdk, rules)
+                        self.assertEqual(snapshot(pawn), original)
+                        self.assertEqual(snapshot_rows(table.ItemPools), original)
+                        grades = [p.Inventory.DefinitionData.BalanceDefinition for p in self.pickups]
+                        self.assertEqual(grades.count(cash), size+2)
+                        self.assertEqual(len(grades), batches*(size+3))
+
+    def test_empty_badass_list_yields_only_supplies_once_for_verified_hostiles(self):
+        for name, variant, minimum in ((_BADASS, "Badass", 8), (_SUPER, "SuperBadass", 12),
+                                       (_ULTIMATE, "UltimateBadass", 16)):
+            with self.subTest(name=name):
+                self.pickups.clear()
+                pawn, _, table = self.hostile("Loader", variant, name)
+                original = snapshot_rows(table.ItemPools)
+                pawn.ItemPoolList.clear()
+                self.drops.before(pawn, self.pc, self.sdk, self.rules)
+                self.assertFalse(pawn.ItemPoolList)
+                self.drops.after(pawn, self.pc, self.sdk, self.rules)
+                self.drops.after(pawn, self.pc, self.sdk, self.rules)
+                self.assertEqual(len(self.pickups), minimum)
+                self.spawn.assert_not_called()
+                self.assertEqual(snapshot_rows(table.ItemPools), original)
+                self.assertFalse(pawn.ItemPoolList)
+
+    def test_badass_eridium_uses_party_multiplier_and_bonus_cannot_copy_quest_or_gear(self):
+        pawn, _, _ = self.hostile("Psycho", "Badass", _BADASS)
+        pawn.ItemPoolList.extend([self.row(_MISSION), self.row(_GEAR)])
+        original = snapshot(pawn)
+        bar = self.balances[_BAR[1]] = Object("InventoryBalanceDefinition", _BAR[1])
+        cash = self.balances[_CASH[1]]
+        self.pickup(self.item(bar))  # Already on the ground.
+        self.drops.before(pawn, self.pc, self.sdk, self.rules)
+        self.drops.before(pawn, self.pc, self.sdk, self.rules)
+        self.assertEqual(snapshot(pawn)[:-1], original)
+        self.assertEqual(draws(pawn)[_HEAD], 1)
+        self.assertEqual(draws(pawn)[_MISSION], 1)
+        self.pickup(self.item(bar))
+        self.pickup(self.item(cash))
+        self.pickup(self.item(bar)).bIsMissionItem = True
+        self.pickup(Object("WillowWeapon", WorldInfo=self.world))
+        self.drops.after(pawn, self.pc, self.sdk, self.rules)
+        self.drops.after(pawn, self.pc, self.sdk, self.rules)
+        self.assertEqual(snapshot(pawn), original)
+        self.assertCountEqual([c.args[:2] for c in self.spawn.call_args_list], [(cash,2), (bar,2)])
+        self.assertEqual(self.roll.call_count, 5)
+        self.assertEqual(len(self.pickups), 14)  # 2 x 3 ordinary, 5 extra, 3 excluded.
+
+    def test_badass_rejects_unverified_hostility_missions_and_modified_tables(self):
+        pawn, balance, table = self.hostile("Psycho", "Badass", _BADASS)
+        rows = pawn.ItemPoolList
+        for obj, attr, value in (
+                (pawn, "IsEnemy", lambda player: False),
+                (pawn, "MissionDirectives", object()),
+                (pawn, "MissionObjectiveToUpdateOnDeath", object()),
+                (balance, "Champion", False),
+                (balance, "path", "GD_Population_Psycho.Balance.Unique.PawnBalance_PsychoBadass"),
+                (balance, "path", "GD_Population_Psycho.Balance.PawnBalance_Boss"),
+                (balance, "path", "GD_Population_Boss.Balance.PawnBalance_BossBadass"),
+                (balance, "path", "GD_Population_Psycho.Balance.PawnBalance_PsychoMissionBadass"),
+                (balance, "DefaultItemPoolIncludedLists", [table, table]),
+                (table, "path", "GD_Quest.ListDefs."+_BADASS),
+                (table.Class, "Name", "ItemPoolDefinition"),
+                (table, "ItemPools", table.ItemPools[:-1]),
+                (pawn, "ItemPoolList", rows[:-1]),
+                (rows[0], "ItemPool", self.pool(_MISSION)),
+                (rows[-1].PoolProbability, "BaseValueScaleConstant", 2.)):
+            with self.subTest(field=attr, value=value):
+                old = getattr(obj, attr)
+                setattr(obj, attr, value)
+                original = snapshot(pawn)
+                self.drops.before(pawn, self.pc, self.sdk, self.rules)
+                self.assertEqual(snapshot(pawn), original)
+                self.drops.after(pawn, self.pc, self.sdk, self.rules)
+                self.assertFalse(self.pickups)
+                setattr(obj, attr, old)
+        self.sdk.find_class.assert_not_called()
+
+    def test_badass_blocked_list_and_pools_never_supply_extra_draws(self):
+        pawn, _, table = self.hostile("Psycho", "Badass", _BADASS)
+        original = snapshot(pawn)
+        for blocked in ((table.addr,), tuple(self.pool(p).addr for p in _RESOURCES)):
+            rules = (*self.rules[:3], frozenset(blocked))
+            self.drops.before(pawn, self.pc, self.sdk, rules)
+            self.assertEqual(snapshot(pawn), original)
+            self.drops.after(pawn, self.pc, self.sdk, rules)
+            self.assertFalse(self.pickups)
+        blocked = frozenset(self.pool(p).addr for p in (_GEAR, _ALWAYS, stock._MONEY))
+        rules = (*self.rules[:3], blocked)
+        self.drops.before(pawn, self.pc, self.sdk, rules)
+        self.assertEqual(snapshot(pawn), original)
+        self.pickup(self.item(self.balances[_CASH[1]]))
+        self.drops.after(pawn, self.pc, self.sdk, rules)
+        self.spawn.assert_not_called()
+        self.assertEqual({c.args[0] for c in self.roll.call_args_list}, {self.pool(stock._BIG)})
+        self.assertEqual(len(self.pickups), 9)
+
+    def test_badass_host_change_during_drop_restores_owned_row_and_cancels_bonus(self):
+        pawn, _, _ = self.hostile("Psycho", "Badass", _BADASS)
+        original = snapshot(pawn)
+        rules = self.party(3)
+        self.drops.before(pawn, self.pc, self.sdk, rules)
+        self.assertEqual(snapshot(pawn)[:-1], original)
+        self.world.NetMode = 3
+        self.drops.after(pawn, self.pc, self.sdk, rules)
+        self.assertEqual(snapshot(pawn), original)
+        self.assertFalse(self.pickups)
+        self.sdk.find_class.assert_not_called()
+
+    def test_heavy_units_use_their_own_standard_list_and_ordinary_units_keep_base_rate(self):
+        for family, variant, name, chance, minimum in (
+                ("Marauder", "Elite", _UNARMED, .2775, 8),
+                ("Loader", "WAR", _ARMED, .15, 8),
+                ("Bruiser", "", _ARMED, .15, 8),
+                ("Goliath", "", _ARMED, .15, 8),
+                ("Psycho", "Armored", _ARMED, .15, 8),
+                ("Marauder", "Regular", _UNARMED, None, 4),
+                ("Loader", "GUN", _ARMED, .15/3, 4)):
+            with self.subTest(family=family, variant=variant):
+                self.pickups.clear()
+                pawn, _, table = self.hostile(family, variant, name, champion=False)
+                original = snapshot(pawn)
+                self.drops.before(pawn, self.pc, self.sdk, self.rules)
+                if chance is None:
+                    self.assertEqual(snapshot(pawn), original)
+                else:
+                    self.assertEqual(snapshot(pawn)[:-1], original)
+                    gear = pawn.ItemPoolList[-1]
+                    self.assertIs(gear.ItemPool, self.pool(_GEAR))
+                    self.assertAlmostEqual(gear.PoolProbability.BaseValueConstant, chance)
+                self.drops.after(pawn, self.pc, self.sdk, self.rules)
+                self.assertEqual(snapshot(pawn), original)
+                self.assertEqual(snapshot_rows(table.ItemPools), original)
+                self.assertEqual(len(self.pickups), minimum)
+
+    def test_marauder_elite_requires_verified_gear_pool_to_add_equipment(self):
+        for names, blocked in ((frozenset({_UNARMED}), frozenset()),
+                               (self.rules[2], frozenset({self.pool(_GEAR).addr}))):
+            with self.subTest(names=names, blocked=blocked):
+                self.pickups.clear()
+                rules = (*self.rules[:2], names, blocked)
+                pawn, _, _ = self.hostile("Marauder", "Elite", _UNARMED, champion=False)
+                original = snapshot(pawn)
+                self.drops.before(pawn, self.pc, self.sdk, rules)
+                self.assertEqual(snapshot(pawn), original)
+                self.drops.after(pawn, self.pc, self.sdk, rules)
+                self.assertEqual(len(self.pickups), 8)
+
+    def test_marauder_elite_with_mismatched_list_keeps_only_ordinary_supplies(self):
+        pawn, _, _ = self.hostile("Marauder", "Elite", _UNARMED, champion=False)
+        pawn.ItemPoolList = self.enemy(_SUPPLIES).ItemPoolList
+        original = snapshot(pawn)
+        self.drops.before(pawn, self.pc, self.sdk, self.rules)
+        self.assertEqual(snapshot(pawn), original)
+        self.drops.after(pawn, self.pc, self.sdk, self.rules)
+        self.assertEqual(len(self.pickups), 4)
+
+    def test_empty_heavy_list_only_gets_supplies_on_verified_hostile(self):
+        for family, variant, name in (("Loader","WAR",_ARMED), ("Marauder","Elite",_UNARMED)):
+            self.pickups.clear()
+            pawn, _, _ = self.hostile(family, variant, name, champion=False)
+            pawn.ItemPoolList.clear()
+            pawn.MissionDirectives = object()
+            self.drops.before(pawn, self.pc, self.sdk, self.rules)
+            self.assertIsNone(self.drops.after(pawn, self.pc, self.sdk, self.rules))
+            pawn.MissionDirectives = None
+            self.drops.before(pawn, self.pc, self.sdk, self.rules)
+            self.assertEqual(pawn.ItemPoolList, [])
+            self.assertEqual(self.drops.after(pawn, self.pc, self.sdk, self.rules), (0,8,8,1))
+            self.assertEqual(len(self.pickups), 8)
+
+    def test_standard_constructor_uses_badass_table_without_champion_flag(self):
+        pawn, _, _ = self.hostile("Constructor","",_BADASS,champion=False)
+        self.drops.before(pawn, self.pc, self.sdk, self.rules)
+        self.assertAlmostEqual(pawn.ItemPoolList[-1].PoolProbability.BaseValueConstant, .15)
+        self.assertEqual(self.drops.after(pawn, self.pc, self.sdk, self.rules), (0,8,8,1))
 
     def test_solo_and_host_multiply_actual_resources_once_and_add_separate_bonus(self):
         for size in (1, 2, 3, 4):
@@ -191,7 +436,7 @@ class EnemyDropTests(unittest.TestCase):
             self.assertFalse(self.pickups)
             setattr(obj,attr,original)
         self.drops.before(pawn,self.pc,self.sdk,self.rules)
-        self.assertEqual(self.drops.after(pawn,self.pc,self.sdk,self.rules),(0,4,4))
+        self.assertEqual(self.drops.after(pawn,self.pc,self.sdk,self.rules),(0,4,4,0))
         self.assertEqual(len(self.pickups),4)
         self.assertFalse(pawn.ItemPoolList)
 
@@ -199,7 +444,7 @@ class EnemyDropTests(unittest.TestCase):
         pawn = self.enemy()
         self.roll.side_effect = lambda *args: (False, [])
         self.drops.before(pawn,self.pc,self.sdk,self.rules)
-        self.assertEqual(self.drops.after(pawn,self.pc,self.sdk,self.rules),(0,0,4))
+        self.assertEqual(self.drops.after(pawn,self.pc,self.sdk,self.rules),(0,0,4,0))
         self.assertEqual(self.roll.call_count,2)
         self.assertFalse(self.pickups)
 

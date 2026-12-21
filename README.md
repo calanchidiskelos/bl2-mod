@@ -1,14 +1,14 @@
-# BL2 Mod 0.8.9
+# BL2 Mod 0.8.10
 
 Menu interno sperimentale per **Borderlands 2 su Steam, Windows, build 9218157**. Il desktop serve per installare, verificare, aggiornare e rimuovere i file. Durante la partita basta avviare il gioco da Steam.
 
 ## Installazione
 
-La 0.8.9 include le correzioni del teletrasporto per consegne, uscite e stazioni, la raccolta delle risorse condivise e il supporto per l’aggiornamento manuale da GitHub.
+La 0.8.10 aumenta le risorse e la probabilità di equipaggiamento per le élite e i Badass riconosciuti. Basta attivare **Nemici e bottino ×3**. Restano inclusi gli aggiornamenti precedenti del teletrasporto, della raccolta condivisa e dell’updater.
 
-Per passare le mod a un amico basta il file **BL2-Mod-Setup-0.8.9.exe**. È pensato per Windows 10 o 11 a 64 bit con .NET Framework 4.8. Include Python e Tk per la finestra di installazione, Python a 32 bit per BL2 e i componenti necessari del runtime Willow2 3.8. Non occorre installare Python nel sistema né cercare uno ZIP. Il pulsante **Licenze** mostra le condizioni e i collegamenti ai sorgenti.
+Per passare le mod a un amico basta il file **BL2-Mod-Setup-0.8.10.exe**. È pensato per Windows 10 o 11 a 64 bit con .NET Framework 4.8. Include Python e Tk per la finestra di installazione, Python a 32 bit per BL2 e i componenti necessari del runtime Willow2 3.8. Non occorre installare Python nel sistema né cercare uno ZIP. Il pulsante **Licenze** mostra le condizioni e i collegamenti ai sorgenti.
 
-1. Chiudi Borderlands 2 e i vecchi pannelli. Apri **BL2-Mod-Setup-0.8.9.exe**. Controlla il percorso Steam e apri **Dettagli** per vedere quali file cambieranno.
+1. Chiudi Borderlands 2 e i vecchi pannelli. Apri **BL2-Mod-Setup-0.8.10.exe**. Controlla il percorso Steam e apri **Dettagli** per vedere quali file cambieranno.
 2. Se richiesto, premi **Prepara Visual C++**. Il programma cerca prima il pacchetto x86 verificato nella cartella condivisa di Steam. Se serve Internet chiede conferma prima di scaricarlo da [Microsoft](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist). La firma viene verificata prima dell’avvio. Segui le istruzioni nella finestra di Microsoft.
 3. Premi **Installa** e conferma. Al termine chiudi l’installatore, avvia BL2 da Steam e premi **F8**. Il gioco continua mentre il pannello è aperto. Fermati in un punto sicuro.
 
@@ -22,11 +22,11 @@ Se la cartella contiene **Updater.exe** e **BL2-Mod.files.json**, apri **Updater
 
 - **Aggiorna** sostituisce i file riconosciuti della cartella e l’installatore. L’updater si ferma se trova un file gestito modificato. Conserva gli altri file e le cartelle personali.
 - **Aggiorna anche il menu F8 in Steam** è facoltativo. A gioco chiuso spunta la casella e premi **Aggiorna**. L’opzione richiede un’installazione integra di una versione precedente. Se aggiorni solo il desktop mentre giochi puoi riaprire l’updater dopo aver chiuso BL2 e aggiornare il solo menu. Per installare da zero o riparare i file usa l’EXE di installazione.
-- Ogni release stabile deve avere un tag come `v0.8.9`, lo ZIP `BL2-Mod-0.8.9.zip` e l’installatore `BL2-Mod-Setup-0.8.9.exe` della stessa build. I singoli commit non attivano aggiornamenti. L’updater verifica dimensioni e SHA-256 degli allegati e controlla che i file dell’installatore corrispondano allo ZIP.
+- Ogni release stabile deve avere un tag come `v0.8.10`, lo ZIP `BL2-Mod-0.8.10.zip` e l’installatore `BL2-Mod-Setup-0.8.10.exe` della stessa build. I singoli commit non attivano aggiornamenti. L’updater verifica dimensioni e SHA-256 degli allegati e controlla che i file dell’installatore corrispondano allo ZIP.
 
 I file riconosciuti dei vecchi pannelli 0.5.0–0.6.1 e dei vecchi pacchetti di BL2 Mod vengono elencati prima della conferma. L’installatore ne verifica una copia ZIP in `%LOCALAPPDATA%\BL2 Mod\Backup\Installazione` prima di rimuoverli. Se occorre solo la pulizia compare **Pulisci**. I file modificati e gli altri programmi vengono conservati. Un conflitto con un file necessario può bloccare l’installazione. I salvataggi non fanno parte della pulizia.
 
-Per una verifica senza modifiche usa `BL2-Mod-Setup-0.8.9.exe --check`. Il formato ZIP per lo sviluppo resta disponibile separatamente. Per quel formato servono Python 3.12–3.14 a 64 bit con Tk, **Avvia BL2 Mod.cmd** e, alla prima installazione, l’archivio originale di Willow2 3.8.
+Per una verifica senza modifiche usa `BL2-Mod-Setup-0.8.10.exe --check`. Il formato ZIP per lo sviluppo resta disponibile separatamente. Per quel formato servono Python 3.12–3.14 a 64 bit con Tk, **Avvia BL2 Mod.cmd** e, alla prima installazione, l’archivio originale di Willow2 3.8.
 
 Il caricatore locale, UnrealSDK e Python vengono caricati nel processo del gioco. BL2 Mod fornisce il codice di avvio e il menu. Il gestore Willow2 e le altre mod dell’archivio rimangono esclusi. L’installazione usa i percorsi `Binaries\Win32`, `Binaries\Win32\Plugins` e `sdk_mods`. L’eseguibile e i pacchetti originali di BL2 restano invariati. Durante la partita le mod attive possono cambiare dati in memoria e influire sui progressi salvati dal gioco.
 
@@ -57,9 +57,20 @@ Durante un cambio mappa, **IN ATTESA** indica che BL2 Mod aspetta la nuova zona 
 
 **Minimo e bonus.** Se non escono risorse normali, la mod chiede a BL2 di creare almeno tre pacchi in singolo, fino a sei in gruppo. Aggiunge poi un pacco di munizioni casuali, anche per granate o razzi. Se il gruppo di munizioni manca o non genera oggetti, prova con la mazzetta grande. La raccolta automatica può far sparire subito le risorse vicine.
 
-Il controllo richiede l’evento di rilascio del gioco e una lista standard riconosciuta. Con una lista vuota può intervenire anche sui nemici comuni identificati come ostili e senza incarichi di missione. Il minimo dipende dalla disponibilità delle risorse nella mappa e dal consenso del motore alla creazione. Durante il caricamento, per fonti sconosciute o come ospite, la mod non genera oggetti. Il registro indica il numero di risorse normali e quante aggiunte sono state confermate da BL2.
+Il controllo richiede l’evento di rilascio del gioco e una tabella riconosciuta. Con una lista vuota può dare solo risorse ai nemici comuni, alle élite e ai Badass identificati come ostili e senza incarichi di missione. Il minimo dipende dalla disponibilità delle risorse nella mappa e dal consenso del motore alla creazione. Durante il caricamento, per fonti sconosciute o come ospite, la mod non genera oggetti. Il registro indica il numero di risorse normali e quante aggiunte sono state confermate da BL2.
 
-**Equipaggiamento.** L’estrazione standard resta al 15%. Le tabelle di equipaggiamento compatibili usano già il moltiplicatore del gruppo. Per evitare un secondo ×3, la mod lascia una sola estrazione standard e aggiunge un tentativo bonus separato sulle liste che prevedono equipaggiamento. La probabilità del bonus è 15% diviso per il moltiplicatore, dal 5% in singolo al 2,5% in quattro. Il tipo e la rarità dipendono dalle tabelle caricate da BL2.
+**Élite e Badass.** La mod riconosce le tabelle Badass, Super Badass e Ultimate Badass e alcune unità pesanti con tabelle comuni. Tiene conto del tipo di nemico e della sua tabella di bottino. Il livello da solo non dà il bonus. I Costruttori standard usano la fascia Badass. Tra le varianti con tabelle comuni rientrano Marauder Elite, WAR Loader, Bruiser, Goliath e Psycho corazzato.
+
+| Nemico riconosciuto | Risorse minime in singolo | In 2 | In 3 | In 4 | Probabilità del tiro extra di equipaggiamento |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Comune | 4 | 5 | 6 | 7 | dal 5% al 2,5% |
+| Élite o Badass | 8 | 10 | 12 | 14 | 15% |
+| Super Badass | 12 | 15 | 18 | 21 | 30% |
+| Ultimate Badass | 16 | 20 | 24 | 28 | 45% |
+
+Le quantità includono il pacco bonus. Per ogni grado sopra il comune la mod aggiunge un altro gruppo di munizioni casuali o denaro. Le risorse ordinarie continuano a moltiplicarsi da ×3 a ×6. Il totale può quindi superare il minimo. Le percentuali indicano un solo tentativo aggiuntivo, quando la tabella di equipaggiamento è disponibile e consentita. Al Marauder Elite manca il tiro generale del 15%. Quando la tabella è disponibile, la mod combina quel tiro e il bonus del 15% in un unico tentativo al 27,75%. Conserva i rilasci specifici del nemico. Un singolo nemico comune fortunato può ancora lasciare più oggetti di un Badass. La mod non copia armi impugnate, oggetti di missione o ricompense dedicate.
+
+**Equipaggiamento dei nemici comuni.** L’estrazione standard resta al 15%. Le tabelle di equipaggiamento compatibili usano già il moltiplicatore del gruppo. Per evitare un secondo ×3, la mod lascia una sola estrazione standard e aggiunge un tentativo bonus separato sulle liste che prevedono equipaggiamento. La probabilità del bonus è 15% diviso per il moltiplicatore, dal 5% in singolo al 2,5% in quattro. Il tipo e la rarità dipendono dalle tabelle caricate da BL2.
 
 Il bottino casuale segue le tabelle disponibili per ciascuna fonte. Un oggetto di un DLC può comparire se il gioco lo prevede in una tabella condivisa. La mod non importa rarità assenti o ricompense esclusive da altre mappe. Due tabelle generali compatibili danno più peso alle mod di classe e alle reliquie. Per queste ultime usano il gruppo di reliquie blu già previsto dal gioco. Restano validi i requisiti di progressione. Il peso di un’estrazione non garantisce il rilascio.
 

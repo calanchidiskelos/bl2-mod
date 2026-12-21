@@ -11,6 +11,7 @@ from .panel_input import PRESS, RELEASE, PanelInput
 
 _VIEW = "WillowGame.WillowGameViewportClient:"
 _DEATH = "WillowGame.WillowPawn:DropLootOnDeath"
+_DROP_RANKS = ("Comune","Élite o Badass","Super Badass","Ultimate Badass")
 
 
 def _literal(text):
@@ -108,11 +109,11 @@ class Bridge:
         if not self.drop_depth:
             result = self.runtime.finish_drops(pawn,self._pc,self.sdk)
             if result:
-                base,placed,target = result
-                category = (base==0,placed<target)
+                base,placed,target,tier = result
+                category = (tier,base==0,placed<target)
                 if category not in self.logged_drops:
                     self.logged_drops.add(category)
-                    self.log.info(f"BL2 Mod | Bottino nemici | Risorse normali {base} | "
+                    self.log.info(f"BL2 Mod | Bottino nemici | {_DROP_RANKS[tier]} | Risorse normali {base} | "
                                   f"Aggiunte confermate {placed}/{target}")
 
     def _dismiss(self):

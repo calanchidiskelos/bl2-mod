@@ -744,13 +744,19 @@ class BridgeTests(unittest.TestCase):
         calls = {phase:handler for (name,phase,_,handler),_ in self.hooks.add_hook.call_args_list
                  if name=="WillowGame.WillowPawn:DropLootOnDeath"}
         pre,post = (calls[self.hooks.Type.PRE],calls[self.hooks.Type.POST_UNCONDITIONAL])
-        self.runtime.finish_drops.return_value = (1,3,3)
+        self.runtime.finish_drops.return_value = (1,3,3,0)
         pawn,nested = object(),object()
         for fn,obj in [(pre,pawn),(pre,nested),(post,nested),(post,pawn)]:
             self.assertIsNone(fn(obj,None,None,None))
         self.runtime.prepare_drops.assert_called_once_with(pawn,self.ui._pc,self.sdk)
         self.runtime.finish_drops.assert_called_once_with(pawn,self.ui._pc,self.sdk)
-        self.ui.log.info.assert_called_with("BL2 Mod | Bottino nemici | Risorse normali 1 | Aggiunte confermate 3/3")
+        self.ui.log.info.assert_called_with("BL2 Mod | Bottino nemici | Comune | Risorse normali 1 | Aggiunte confermate 3/3")
+        self.ui.log.info.reset_mock()
+        self.runtime.finish_drops.return_value = (1,7,7,1)
+        for _ in range(2):
+            pre(pawn,None,None,None)
+            post(pawn,None,None,None)
+        self.ui.log.info.assert_called_once_with("BL2 Mod | Bottino nemici | Élite o Badass | Risorse normali 1 | Aggiunte confermate 7/7")
 
     def test_shutdown_unregisters_its_callbacks_once_and_ignores_late_events(self):
         registered = list(self.ui.handlers)

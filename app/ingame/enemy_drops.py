@@ -11,6 +11,23 @@ _ALWAYS = stock._RES+"Ammo_All_DropAlways"
 _GEAR = stock._BASE+"GeneralItemPools.Pool_GunsAndGear"
 _RESOURCES = frozenset((stock._MONEY,stock._BIG,stock._HEALTH,*stock._AMMO,_ALWAYS,
                         stock._RES+"Eridium_Bar",stock._RES+"Eridium_Stick"))
+_BADASS_LISTS = {
+    package+".ListDefs."+name: (tier,size)
+    for package in ("GD_Itempools","GD_Anemone_ItemPools")
+    for name,tier,size in (("BadassEnemyGunsAndGear",1,12),("BadassEnemyWeightedShotgun",1,12),
+                           ("SuperBadassEnemyGunsAndGear",2,12),("UltimateBadassEnemyGunsAndGear",3,18))
+}
+# Some ordinary heavy units use a StandardEnemy list, even NoGunsOrGear.
+# Match whole balance paths. Champion alone also includes NPCs and named enemies.
+_HEAVY = {
+    f"GD_Population_{family}.Balance.PawnBalance_{family}{variant}": stock._LIST+table
+    for family,variant,table in (("Marauder","Elite","NoGunsOrGear"),("Loader","WAR","GunsAndGear"),
+                                 ("Bruiser","","GunsAndGear"),("Goliath","","GunsAndGear"),
+                                 ("Psycho","Armored","GunsAndGear"))
+}
+_CONSTRUCTOR = "GD_Population_Constructor.Balance.PawnBalance_Constructor"
+_GEAR_BONUS = (0.,.15,.30,.45)
+_SPECIAL = ("boss","mission","quest","unique","named","script","tutorial")
 
 
 def _address(obj):
@@ -64,7 +81,7 @@ def _empty_enemy(pawn,pc):
         return False
 
 
-def _source(rows,count,names,blocked):
+def _source(rows,names,blocked):
     # The tail may contain quests, enemy loadout, cosmetics or unique rewards.
     paths = []
     for row in rows:
@@ -75,12 +92,12 @@ def _source(rows,count,names,blocked):
         paths.append(stock._MONEY if path==stock._BIG else path)
         if len(paths)>=8:
             break
-    source = next((items for name,(_,items) in stock._LISTS.items()
+    source = next((name for name,(_,items) in stock._LISTS.items()
                    if name in names and tuple(paths[:len(items)])==items),None)
     if not source:
         return None
     resources,gear = set(),None
-    for i,name in enumerate(source):
+    for i,name in enumerate(stock._LISTS[source][1]):
         row = rows[i]
         if _address(row.ItemPool) in blocked:
             continue
@@ -91,9 +108,82 @@ def _source(rows,count,names,blocked):
         if name in _RESOURCES:
             resources.add(name)
         elif name==_GEAR:
-            # Standard gear selectors already apply the party multiplier.
-            gear = _roll(row,row.ItemPool,.15/count)
-    return (resources,gear) if resources else None
+            gear = row
+    return (resources,gear,source) if resources else None
+
+
+def _strong_source(pawn,pc,sdk,rows,names,blocked,standard):
+    """Verify the enemy and its own included list, never patch shared Badass pools."""
+    try:
+        balance = pawn.BalanceDefinitionState.BalanceDefinition
+        if balance is None or balance.Class.Name!="AIPawnBalanceDefinition":
+            return None
+        path = balance._path_name()
+        heavy = _HEAVY.get(path)
+        if not heavy and path!=_CONSTRUCTOR:
+            family,sep,kind = path.partition(".Balance.PawnBalance_")
+            family = family.removeprefix("GD_Population_")
+            if not (sep and path.startswith("GD_Population_") and family and "." not in family
+                    and kind.startswith(family) and "." not in kind and kind.casefold().endswith("badass")
+                    and not any(word in kind.casefold() for word in _SPECIAL) and balance.Champion):
+                return None
+        if (pawn.MissionObjectiveToUpdateOnDeath is not None or pawn.MissionDirectives is not None
+                or not pawn.IsEnemy(pc.Pawn)):
+            return None
+        lists = balance.DefaultItemPoolIncludedLists
+        if len(lists)!=1:
+            return None
+        table = lists[0]
+        if (table is None or table.Class.Name!="ItemPoolListDefinition" or _address(table) in blocked):
+            return None
+        name = table._path_name()
+        if heavy:
+            if name!=heavy or name not in names:
+                return None
+            if not len(rows):
+                return set(),None,1
+            if not standard or standard[2]!=name:
+                return None
+            resources,gear,_ = standard
+            if gear is None and heavy==stock._LIST+"NoGunsOrGear" and stock._LIST+"GunsAndGear" in names:
+                pool = _pool(sdk,_GEAR,blocked)
+                if pool is not None:
+                    # This list lacks the regular 15% general gear roll.
+                    # Combine both chances in one row, leaving its special drops alone.
+                    gear = _roll(rows[0],pool,1.-(1.-.15)*(1.-_GEAR_BONUS[1]))
+            elif gear is not None:
+                gear = _roll(gear,gear.ItemPool,_GEAR_BONUS[1])
+            return resources,gear,1
+
+        if name not in _BADASS_LISTS or standard:
+            return None
+        tier,size = _BADASS_LISTS[name]
+        stock_rows = table.ItemPools
+        if len(stock_rows)!=size:
+            return None
+        if not len(rows):
+            # No native items to copy. Supply the minimum only.
+            return set(),None,tier
+        if len(rows)<size:
+            return None
+        resources,gear = set(),None
+        for i in range(size):
+            row = rows[i]
+            pool = row.ItemPool
+            if pool is None or _signature(row)!=_signature(stock_rows[i]):
+                return None
+            # Cosmetics (including the keyed Head10), loadouts and the tail
+            # never contribute to the bonus. Eridium can have a scale of 100.
+            if pool.Class.Name!="ItemPoolDefinition" or _address(pool) in blocked:
+                continue
+            key = pool._path_name()
+            if key in _RESOURCES:
+                resources.add(key)
+            elif key==_GEAR:
+                gear = _roll(row,pool,_GEAR_BONUS[tier])
+        return (resources,gear,tier) if resources else None
+    except _ERRORS:
+        return None
 
 
 # Only the normal, consumable grades seen on these stock lists. Never copy
@@ -184,7 +274,7 @@ def _scatter(pawn,items,blocked,offset,known):
     return placed
 
 
-def _multiply(pawn,pc,sdk,previous,resources,count,blocked):
+def _multiply(pawn,pc,sdk,previous,resources,count,blocked,tier):
     # Snapshot before creating anything. Our own bonus must never feed back
     # into the multiplier, even if the native list changes on every DropFrom.
     current = _pickups(pc)
@@ -212,7 +302,9 @@ def _multiply(pawn,pc,sdk,previous,resources,count,blocked):
             placed += _scatter(pawn,tuple(items),blocked,placed,known)
     # A kill with no normal resources gets a minimum batch. The last pickup
     # is the independent bonus, even when the ordinary roll already succeeded.
-    target = max(1,len(grades))*count + 1 - len(grades)
+    # One additional batch per rank, independent of the original rolls. Only
+    # ordinary ammo/cash fills this bonus, never extra copies of rare drops.
+    target = max(1,len(grades))*count + 1 - len(grades) + tier*(count+1)
     pools = [_pool(sdk,_ALWAYS,blocked),_pool(sdk,stock._BIG,blocked)]
     while placed<target:
         start = placed
@@ -226,7 +318,7 @@ def _multiply(pawn,pc,sdk,previous,resources,count,blocked):
                 break
         if placed==start:
             break
-    return len(grades),placed,target
+    return len(grades),placed,target,tier
 
 
 class EnemyDrops:
@@ -244,15 +336,21 @@ class EnemyDrops:
             return
         rows = pawn.ItemPoolList
         size = len(rows)
-        if size==0 and names and _empty_enemy(pawn,pc):
-            source = (set(),None)
-        elif 5<=size<=64:
-            source = _source(rows,count,names,blocked)
-        else:
+        if not names or not (size==0 or 5<=size<=64):
             return
+        standard = _source(rows,names,blocked) if size else None
+        source = _strong_source(pawn,pc,sdk,rows,names,blocked,standard)
+        if not source and standard:
+            resources,gear,_ = standard
+            # Standard gear selectors already apply the party multiplier.
+            if gear is not None:
+                gear = _roll(gear,gear.ItemPool,.15/count)
+            source = (resources,gear,0)
+        if not source and size==0 and _empty_enemy(pawn,pc):
+            source = (set(),None,0)
         if not source:
             return
-        resources,gear = source
+        resources,gear,tier = source
         previous = frozenset(_pickups(pc))
         signature = None
         if gear is not None:
@@ -278,13 +376,13 @@ class EnemyDrops:
                 if len(rows)==size+1:
                     del rows[size]
                 raise
-        self._active[key] = size,signature,previous,resources,rules
+        self._active[key] = size,signature,previous,resources,rules,tier
 
     def after(self,pawn,pc=None,sdk=None,rules=None):
         record = self._active.pop(_address(pawn),None)
         if not record:
             return
-        size,signature,previous,resources,original = record
+        size,signature,previous,resources,original,tier = record
         if signature is not None:
             rows = pawn.ItemPoolList
             if len(rows)!=size+1 or _signature(rows[size])!=signature:
@@ -294,4 +392,4 @@ class EnemyDrops:
             return
         identity,count,_,blocked = rules
         if _matches(pawn,pc,identity,count):
-            return _multiply(pawn,pc,sdk,previous,resources,count,blocked)
+            return _multiply(pawn,pc,sdk,previous,resources,count,blocked,tier)
