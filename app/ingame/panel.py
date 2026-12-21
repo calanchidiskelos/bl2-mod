@@ -24,8 +24,9 @@ class _Layout:
     """Precompute text measurements and geometry, retaining no Unreal objects."""
     def __init__(self,canvas,width,height):
         self.ops = []
-        # UnrealSDK may prepend the return slot (Ellipsis for this void call).
-        self.measure = lambda value: canvas.TextSize(value)[-2:]
+        # BL2 requires initial XL and YL even though both are output parameters.
+        # pyunrealsdk returns (Ellipsis, XL, YL) for this void function.
+        self.measure = lambda value: canvas.TextSize(value,0.0,0.0)[-2:]
         self.scale = min(width/840,height/648,1.8)
         self.left = (width-760*self.scale)/2
         self.top = (height-560*self.scale)/2
@@ -187,5 +188,7 @@ class Panel:
                     set_pos(x-r,y-r,1.)
                     rect(2*r,2*r,texture)
         finally:
-            c.Font,c.bCenter,c.CurX,c.CurY,c.CurZ,c.CurYL = prev
+            c.Font,c.bCenter = prev[:2]
+            c.SetPos(*prev[2:5])
+            c.CurYL = prev[5]
             c.SetDrawColor(*rgba)

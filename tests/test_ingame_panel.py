@@ -77,9 +77,10 @@ class Canvas:
         self.CurX,self.CurY,self.CurZ = x,y,z
         self.CurYL = 0
 
-    def TextSize(self,text):
+    def TextSize(self,text,XL,YL):
+        assert XL==YL==0.0
         self.measures += 1
-        return self.Font.measure(text)
+        return (Ellipsis,*self.Font.measure(text))
 
     def DrawRect(self,w,h,texture):
         assert texture is self.DefaultTexture
@@ -108,10 +109,11 @@ class PanelTests(unittest.TestCase):
                          ("Raccolta automatica","Avvisa il gruppo","Solo con Gaige",
                           "Scegli una destinazione","Controlla il diario"))
 
-    def test_sdk_void_return_slot_and_reloaded_font(self):
+    def test_measurement_without_void_slot_and_reloaded_font(self):
         c = Canvas()
-        def sdk_measure(text):
-            return (Ellipsis,*c.Font.measure(text))
+        def sdk_measure(text,XL,YL):
+            self.assertEqual((XL,YL),(0.0,0.0))
+            return c.Font.measure(text)
         with patch.object(c,"TextSize",side_effect=sdk_measure) as measure:
             self.panel.draw(c,self.page,0,None)
             self.assertIn("ON",[d.text for d in c.calls])

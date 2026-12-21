@@ -138,6 +138,29 @@ class BridgeTests(unittest.TestCase):
         self.draw()
         self.assertEqual(self.ui.panel.draw.call_count, 3)
 
+    def test_f8_post_render_with_real_panel_and_required_text_size_outputs(self):
+        from test_ingame_panel import Canvas, load_panel
+        self.canvas = Canvas(1600,900)
+        self.ui.panel = load_panel().Panel()
+        original = self.canvas.state
+        self.press("F8")
+        self.tick()
+        for expected in (0,1):
+            if expected:
+                self.press("Down")
+            self.canvas.calls.clear()
+            self.draw()
+            self.assertTrue(self.ui.controls.opened)
+            self.assertEqual(self.ui.controls.index,expected)
+            self.assertEqual(self.canvas.state,original)
+            self.assertIn("BL2 MOD",[op.text for op in self.canvas.calls])
+            self.assertIn("Mappa",[op.text for op in self.canvas.calls])
+        self.now += .5
+        self.press("F8")
+        self.draw()
+        self.assertFalse(self.ui.controls.opened)
+        self.runtime.request.assert_not_called()
+
     def test_keyboard_selection_and_mouse_motion_reach_renderer(self):
         self.assertIsNone(self.fire(VIEWPORT + "InputAxis", Key="MouseX", Delta=6.))
         self.press("F8")
