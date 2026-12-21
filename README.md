@@ -1,4 +1,4 @@
-# BL2 Mod 0.6.0
+# BL2 Mod 0.6.1
 
 Gestore, console F6 e pannello F8 per **Borderlands 2 su Steam, Windows, build 9218157**. Richiedono Python a 64 bit con Tk. Il modulo locale `bl2_sdk` usa la libreria standard. La console usa WillowConsole, già inclusa in BL2. Il pannello esegue i comandi locali da un processo separato. Non servono PythonSDK, DLL aggiuntive o modifiche all’eseguibile.
 
@@ -25,6 +25,8 @@ Gestore, console F6 e pannello F8 per **Borderlands 2 su Steam, Windows, build 9
 | `bl2 teleport`, `bl2 missioni`, `bl2 sblocco`, `bl2 sessione`, `bl2 registro` | Apre la pagina corrispondente in F8 |
 
 BL2 Mod legge la riga della console aperta solo su richiesta con F7, a gioco in primo piano. Accetta solo i comandi elencati e non invia il testo al gioco. Per le modifiche verifica di nuovo il processo, il giocatore, il ruolo e la mappa. Le regole di cooperativa del pannello valgono anche per la console.
+
+Su alcune installazioni BL2 carica i suggerimenti senza mostrarli. Usa `bl2 aiuto` con F7 per vedere l’elenco. Se manca la risposta, controlla il registro F8, riporta il gioco in primo piano e tieni F7 premuto per un istante.
 
 ## Personaggi e cooperativa
 

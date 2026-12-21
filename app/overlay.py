@@ -69,6 +69,13 @@ class _Windows:
     def down(self, key=_F8):
         return bool(self._key(key) & 0x8000)
 
+    def console_key(self):
+        # A short tap can start and end between two Tk polls. Windows may
+        # also report that edge in the low bit. Use it only for F7, after
+        # a released sample in the same foreground window. Never use it
+        # to authorize travel or to turn a held key into a second request.
+        return bool(self._key(_F7) & 0x8001)
+
     def owned(self, hwnd, pid):
         owner = w.DWORD()
         return bool(hwnd and self._pid(hwnd,ct.byref(owner)) and owner.value == pid)
@@ -265,7 +272,7 @@ class Overlay:
     def _game_keys(self, pid, exit_armed):
         api, admin = self._api, self.admin
         if admin is not None:
-            pressed = api.down(_F7)
+            pressed = api.console_key()
             steam = self.dashboard.steam
             if (api.foreground() != self._game or steam.get("status") != "running"
                     or steam.get("pid") != pid):

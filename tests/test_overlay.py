@@ -233,7 +233,7 @@ class OverlayTests(unittest.TestCase):
         self.tick()
         self.admin.execute.assert_not_called()
         for count in (1,2):
-            self.f7 = 1
+            self.f7 = 0
             self.tick()
             self.f7 = -32767
             self.tick()
@@ -241,6 +241,22 @@ class OverlayTests(unittest.TestCase):
             self.assertEqual(self.admin.execute.call_args_list,[call(12)]*count)
         self.admin.exit_key.assert_not_called()
         self.admin.cancel.assert_not_called()
+
+    def test_short_f7_tap_needs_an_armed_foreground_window(self):
+        self.enable_admin()
+        self.f7 = 1
+        self.tick()
+        self.admin.execute.assert_not_called()
+        self.f7 = 0
+        self.tick()
+        self.f7 = 1
+        self.tick()
+        self.tick()
+        self.admin.execute.assert_called_once_with(12)
+        with patch.object(self,"focus",self.foreign):
+            self.tick()
+        self.tick()
+        self.admin.execute.assert_called_once_with(12)
 
     def test_f7_disarms_on_blocked_dialogs_or_focus_changes(self):
         self.enable_admin()
