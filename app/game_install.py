@@ -1,13 +1,15 @@
 """Install the in-game package from fixed local inputs. No process launches."""
 import ctypes
 from hashlib import sha256
+from io import BytesIO
 import json
 import os
 from pathlib import Path
 import re
 import tempfile
 from threading import RLock
-from zipfile import ZipFile, ZIP_DEFLATED
+from zipfile import BadZipFile, ZipFile, ZIP_DEFLATED, ZIP_STORED
+from zlib import error as ZlibError
 
 import console_config
 from controls import VERSION
@@ -61,6 +63,14 @@ def _manifest(version,hashes):
                       sort_keys=True,indent=2).encode("ascii")
 
 
+def _package(version,bundle,boot):
+    if boot.count(_digest(bundle).encode("ascii"))!=1:
+        raise PatchError("Pacchetto del menu incompleto. Estrai di nuovo l’installatore.")
+    files = {_BUNDLE:bundle,_START:boot}
+    files[_MARKER] = _manifest(version,{k:_digest(v) for k,v in files.items()})
+    return files
+
+
 def _own():
     if (_HERE/"ingame").is_dir():
         from runtime_build import bundle
@@ -71,11 +81,34 @@ def _own():
     else:
         package = save_backup._read(_HERE/"bl2_mod.zip",4<<20)[1]
         boot = save_backup._read(_HERE/"bootstrap.py",65536)[1]
-    if boot.count(_digest(package).encode("ascii"))!=1:
-        raise PatchError("Pacchetto del menu incompleto. Estrai di nuovo l’installatore.")
-    files = {_BUNDLE:package,_START:boot}
-    files[_MARKER] = _manifest(VERSION,{k:_digest(v) for k,v in files.items()})
-    return files
+    return _package(VERSION,package,boot)
+
+
+def _inputs(release):
+    """The caller verifies the release source. Check its menu without importing it."""
+    if release is None:
+        return VERSION,_own()
+    version,bundle,boot = release
+    try:
+        if (not isinstance(version,str) or not re.fullmatch(r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}",version)
+                or not isinstance(bundle,bytes) or not 0<len(bundle)<=4<<20
+                or not isinstance(boot,bytes) or not 0<len(boot)<=65536):
+            raise ValueError
+        with ZipFile(BytesIO(bundle)) as archive:
+            names = archive.namelist()
+            if (len(names)!=len(set(name.casefold() for name in names))
+                    or "bl2_mod/__init__.py" not in names
+                    or sum(item.file_size for item in archive.infolist())>16<<20
+                    or any(item.orig_filename!=item.filename
+                           or not re.fullmatch(r"bl2_mod/[a-zA-Z_][a-zA-Z_0-9]*\.py",item.filename)
+                           or item.compress_type not in (ZIP_STORED,ZIP_DEFLATED)
+                           for item in archive.infolist())
+                    or archive.read("bl2_mod/version.py")!=f"VERSION = {version!r}\n".encode("ascii")
+                    or archive.testzip() is not None):
+                raise ValueError
+    except (ValueError,KeyError,OSError,RuntimeError,EOFError,BadZipFile,ZlibError):
+        raise PatchError("Pacchetto di aggiornamento non valido o versione diversa da quella prevista.") from None
+    return version,_package(version,bundle,boot)
 
 
 def _read(path):
@@ -101,13 +134,18 @@ def _read_all(game):
     return {name:_read(game/name) for name in (*loader_files.FILES,_BUNDLE,_START,_MARKER)}
 
 
-def _state(current,own):
+def _version(value):
+    return tuple(map(int,value.split(".")))
+
+
+def _state(current,own,target_version):
+    """Return a version only for an intact, verified installation."""
     marker = current[_MARKER]
     if not marker:
         occupied = next((name for name,data in current.items() if data is not None),None)
         if occupied:
             raise PatchError(f"Installazione senza manifesto. File conservato in {occupied}.")
-        return "missing"
+        return "missing",""
     try:
         doc = json.loads(marker)
         version,hashes = doc["version"],doc["files"]
@@ -116,7 +154,7 @@ def _state(current,own):
                 not all(re.fullmatch("[0-9a-f]{64}",v) for v in hashes.values()) or
                 _manifest(version,hashes)!=marker):
             raise ValueError
-        if tuple(map(int,version.split(".")))>tuple(map(int,VERSION.split("."))):
+        if _version(version)>_version(target_version):
             raise PatchError("Versione installata più recente. Usa il relativo installatore.")
     except PatchError:
         raise
@@ -126,8 +164,8 @@ def _state(current,own):
         if current[key] is not None and _digest(current[key])!=digest:
             raise PatchError(f"File modificato, conservato senza sostituzione. {key}")
     if None in current.values():
-        return "damaged"
-    return "current" if own[_MARKER]==marker else "outdated"
+        return "damaged",""
+    return ("current" if own[_MARKER]==marker else "outdated"),version
 
 
 def _runtime(current,source):
@@ -155,20 +193,29 @@ def _plan(current,own,obsolete,protected):
 
 
 def inspect(source=None):
-    info = dict(state="unavailable",busy=False,detail="",dependency="",path="")
+    return _inspect(source,None)
+
+
+def inspect_update(version,bundle,boot):
+    """Inspect an already verified release against the installed game."""
+    return _inspect(None,(version,bundle,boot))
+
+
+def _inspect(source,release):
+    info = dict(state="unavailable",busy=False,detail="",dependency="",path="",installed_version="")
     try:
         with _LOCK:
             game = _game()
             info.update(busy=_busy(),path=str(game))
-            own = _own()
+            version,own = _inputs(release)
             info["state"] = "conflict"
             current = _read_all(game)
-            state = _state(current,own)
+            state,installed = _state(current,own,version)
             obsolete,protected = legacy_files.scan(game)
             info.update(_plan(current,own,obsolete,protected))
             if state=="current" and obsolete:
                 state = "cleanup"
-            info.update(state=state,detail=_DETAILS[state])
+            info.update(state=state,detail=_DETAILS[state],installed_version=installed)
             try:
                 _runtime(current,source)
             except PatchError as e:
@@ -267,17 +314,24 @@ def _commit(game,current,target,obsolete=None):
         raise PatchError("Operazione annullata. Verifica spazio e permessi della cartella.") from None
 
 
-def _change(source,remove,expected=None):
+def _change(source,remove,expected=None,*,update_path=None,release=None):
     with _LOCK:
         game = _game()
+        if update_path is not None and str(game)!=update_path:
+            raise PatchError(_CHANGED)
         if _busy():
             raise PatchError(_BUSY)
-        own = _own()
+        version,own = _inputs(release)
         current = _read_all(game)
-        state = _state(current,own)
+        state,installed = _state(current,own,version)
         obsolete,protected = legacy_files.scan(game)
         if expected is not None and _plan(current,own,obsolete,protected)["token"]!=expected:
             raise PatchError(_CHANGED)
+        if update_path is not None:
+            # Keep same-version replacements, repairs and legacy cleanup manual.
+            if state!="outdated" or _version(installed)>=_version(version):
+                raise PatchError("Serve un’installazione integra di una versione precedente.")
+            obsolete = {}
         if remove:
             if state not in {"current","outdated"}:
                 raise PatchError(_CONFLICT)
@@ -287,11 +341,13 @@ def _change(source,remove,expected=None):
             if state=="current" and not obsolete:
                 return _DETAILS[state]
             target = {**own,**_runtime(current,source)}
-            if _state(target,own)!="current":
+            if _state(target,own,version)!=("current",version):
                 raise PatchError(_CONFLICT)
         if obsolete:
             _backup_obsolete(obsolete)
         _commit(game,current,target,obsolete)
+        if update_path is not None:
+            return f"Menu F8 aggiornato alla versione {version} e verificato."
         console_config.migrate_native(remove=remove)
         if obsolete:
             return (f"Menu F8 verificato. Rimossi {len(obsolete)} file obsoleti. "
@@ -301,6 +357,14 @@ def _change(source,remove,expected=None):
 
 def install(source=None,*,expected=None):
     return _change(source,False,expected)
+
+
+def update_only(expected,expected_path,*,version=None,bundle=None,boot=None):
+    """Upgrade the inspected game only, leaving legacy files and settings alone."""
+    if not isinstance(expected,str) or not isinstance(expected_path,str):
+        raise PatchError(_CHANGED)
+    release = None if version is None and bundle is None and boot is None else (version,bundle,boot)
+    return _change(None,False,expected,update_path=expected_path,release=release)
 
 
 def remove(*,expected=None):

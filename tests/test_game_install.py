@@ -1,15 +1,27 @@
 """Verify the installer only against synthetic, temporary game and package trees."""
 from hashlib import sha256
+from io import BytesIO
 import json
 from pathlib import Path
 import sys
 import tempfile
 import unittest
 from unittest.mock import call, patch
+from zipfile import ZipFile, ZIP_DEFLATED
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
 import game_install as service
 from deathtrap import PatchError
+
+
+def release(version):
+    out = BytesIO()
+    with ZipFile(out, "w", compression=ZIP_DEFLATED) as archive:
+        archive.writestr("bl2_mod/__init__.py", b"# synthetic menu")
+        archive.writestr("bl2_mod/version.py", f"VERSION = {version!r}\n".encode())
+    bundle = out.getvalue()
+    boot = b'# ' + sha256(bundle).hexdigest().encode()
+    return dict(version=version, bundle=bundle, boot=boot)
 
 
 class GameInstallTests(unittest.TestCase):
@@ -55,7 +67,9 @@ class GameInstallTests(unittest.TestCase):
 
     def assert_conflict(self):
         before = self.snapshot()
-        self.assertEqual(service.inspect(self.source)["state"], "conflict")
+        info = service.inspect(self.source)
+        self.assertEqual(info["state"], "conflict")
+        self.assertEqual(info["installed_version"], "")
         with self.assertRaises(PatchError):
             service.install(self.source)
         with self.assertRaises(PatchError):
@@ -161,6 +175,140 @@ class GameInstallTests(unittest.TestCase):
         self.assertEqual(set(keys[1:-1]), {service._START, service._BUNDLE, service._MARKER})
         self.migrate.reset_mock()
         self.assert_conflict()  # The old installer cannot downgrade or remove a newer package.
+
+    def test_update_only_uses_numeric_versions_and_preserves_legacy_files_and_settings(self):
+        with patch.object(service, "VERSION", "1.9.0"):
+            service.install(self.source)
+        self.migrate.reset_mock()
+        self.payload.reset_mock()
+        legacy = "sdk_mods/bl2_mod_gate.sdkmod"
+        self.write(legacy, b"old gate")
+        self.enterContext(patch.dict(service.legacy_files._PACKAGES,
+                                     {legacy: (sha256(b"old gate").hexdigest(),)}))
+        before = self.snapshot()
+        self.package(b"new package")
+        with patch.object(service, "VERSION", "1.10.0"), patch.object(service, "_backup_obsolete") as backup:
+            info = service.inspect()
+            self.assertEqual(info["installed_version"], "1.9.0")
+            self.assertEqual(info["obsolete"], (legacy,))
+            service.update_only(expected=info["token"], expected_path=info["path"])
+            self.assertEqual(self.snapshot(), {**before, **service._own()})
+            final = service.inspect()
+            self.assertEqual(final["state"], "cleanup")
+            self.assertEqual(final["installed_version"], "1.10.0")
+            backup.assert_not_called()
+        self.migrate.assert_not_called()
+        self.payload.assert_not_called()
+
+    def test_update_only_rejects_missing_current_rebuilt_newer_and_damaged(self):
+        def blocked(state, version):
+            info = service.inspect(self.source)
+            self.assertEqual((info["state"], info["installed_version"]), (state, version))
+            with patch.object(service, "_write") as write, self.assertRaises(PatchError):
+                service.update_only(info.get("token", "0"*64), info["path"])
+            write.assert_not_called()
+
+        blocked("missing", "")
+        service.install(self.source)
+        self.migrate.reset_mock()
+        blocked("current", "1.0.0")
+        self.package(b"different package")
+        blocked("outdated", "1.0.0")
+        with patch.object(service, "VERSION", "0.9.0"):
+            blocked("conflict", "")
+        with patch.object(service, "VERSION", "1.1.0"):
+            (self.game / service._BUNDLE).unlink()
+            blocked("damaged", "")
+            self.write(service._BUNDLE, b"personal")
+            blocked("conflict", "")
+        self.migrate.assert_not_called()
+
+    def test_update_only_requires_exact_inspection_and_closed_game(self):
+        service.install(self.source)
+        self.migrate.reset_mock()
+        self.enterContext(patch.object(service, "VERSION", "1.1.0"))
+        info = service.inspect()
+        token, path = info["token"], info["path"]
+        with patch.object(service, "_write") as write:
+            for args in ((None, path), (token, None), ("", path), (token, path + "-other")):
+                with self.subTest(args=args), self.assertRaises(PatchError):
+                    service.update_only(*args)
+            self.busy.return_value = True
+            with self.assertRaises(PatchError):
+                service.update_only(token, path)
+            self.busy.return_value = False
+            self.package(b"changed after inspection")
+            self.assertNotEqual(service.inspect()["token"], token)
+            with self.assertRaises(PatchError):
+                service.update_only(token, path)
+            write.assert_not_called()
+        self.migrate.assert_not_called()
+
+    def test_update_only_rolls_back_if_game_restarts_before_publishing(self):
+        service.install(self.source)
+        self.migrate.reset_mock()
+        before = self.snapshot()
+        self.package(b"new package")
+        with patch.object(service, "VERSION", "1.1.0"):
+            info = service.inspect()
+            self.busy.side_effect = [False, False, True]
+            with self.assertRaises(PatchError):
+                service.update_only(info["token"], info["path"])
+        self.assertEqual(self.snapshot(), before)
+        self.migrate.assert_not_called()
+
+    def test_release_can_upgrade_a_game_already_newer_than_the_updater(self):
+        with patch.object(service, "VERSION", "1.9.0"):
+            service.install(self.source)
+        self.payload.reset_mock()
+        self.migrate.reset_mock()
+        self.assertEqual(service.inspect()["state"], "conflict")
+        before = self.snapshot()
+        menu = release("1.10.0")
+        info = service.inspect_update(**menu)
+        self.assertEqual((info["state"], info["installed_version"]), ("outdated", "1.9.0"))
+        self.assertEqual(self.snapshot(), before)
+        note = service.update_only(info["token"], info["path"], **menu)
+        self.assertIn("1.10.0", note)
+        final = service.inspect_update(**menu)
+        self.assertEqual((final["state"], final["installed_version"]), ("current", "1.10.0"))
+        after = self.snapshot()
+        self.assertEqual(after[service._BUNDLE], menu["bundle"])
+        self.assertEqual(after[service._START], menu["boot"])
+        self.assertEqual({key for key in before if before[key] != after[key]},
+                         {service._BUNDLE, service._START, service._MARKER})
+        self.assertEqual(service.VERSION, "1.0.0")
+        self.assertEqual(service.inspect()["state"], "conflict")
+        self.assertEqual(service.inspect_update(**release("1.9.1"))["state"], "conflict")
+        with self.assertRaises(PatchError):
+            service.update_only(final["token"], final["path"], **release("1.9.1"))
+        self.assertEqual(self.snapshot(), after)
+        self.payload.assert_not_called()
+        self.migrate.assert_not_called()
+
+    def test_release_validation_and_token_bind_the_version_bundle_and_bootstrap(self):
+        service.install(self.source)
+        self.migrate.reset_mock()
+        menu = release("1.1.0")
+        info = service.inspect_update(**menu)
+        malformed = b"not a zip"
+        with patch.object(service, "_write") as write:
+            for changes in (dict(version="1.1.0-pre"), dict(version="1.2.0"), dict(bundle=None),
+                            dict(boot=None), dict(boot=b"# wrong"), dict(boot=menu["boot"]*2),
+                            dict(bundle=malformed, boot=sha256(malformed).hexdigest().encode())):
+                with self.subTest(changes=changes):
+                    bad = {**menu, **changes}
+                    report = service.inspect_update(**bad)
+                    self.assertEqual(report["state"], "unavailable")
+                    self.assertNotIn("token", report)
+                    with self.assertRaises(PatchError):
+                        service.update_only(info["token"], info["path"], **bad)
+            for other in (release("1.2.0"), {**menu, "boot": menu["boot"] + b"\n"}):
+                self.assertNotEqual(service.inspect_update(**other)["token"], info["token"])
+                with self.assertRaises(PatchError):
+                    service.update_only(info["token"], info["path"], **other)
+            write.assert_not_called()
+        self.migrate.assert_not_called()
 
     def test_repair_only_needs_archive_for_missing_runtime_files(self):
         service.install(self.source)

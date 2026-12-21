@@ -1,4 +1,4 @@
-"""Build the portable Windows setup with CPython 3.14 x64, Tk 9 and .NET Framework."""
+"""Build the portable Windows installer or manual updater with CPython 3.14 x64 and Tk 9."""
 import argparse
 from hashlib import sha256
 from io import BytesIO
@@ -51,11 +51,22 @@ def desktop_python(home):
     return result
 
 
-def notices(home):
+def notices(home,*,updater=False):
     folder = SRC/"notices"
-    texts = [(name,(folder/name).read_text(encoding="utf-8"))
-             for name in ("Sorgenti.txt","GPL-3.0.txt","LGPL-3.0.txt","libffi.txt","libtommath.txt")]
-    texts[0] = texts[0][0],texts[0][1].replace("3.14.7",sys.version.split()[0])
+    version = sys.version.split()[0]
+    if updater:
+        # The updater only carries the desktop runtime.
+        sources = ("BL2 Mod • Updater.exe\nhttps://github.com/calanchidiskelos/bl2-mod\n\n"
+                   f"CPython {version}\nhttps://github.com/python/cpython/tree/v{version}\n\n"
+                   "libffi\nhttps://github.com/libffi/libffi\n\n"
+                   "LibTomMath\nhttps://github.com/libtom/libtommath")
+        licenses = ()
+    else:
+        sources = (folder/"Sorgenti.txt").read_text(encoding="utf-8").replace("3.14.7",version)
+        licenses = ("GPL-3.0.txt","LGPL-3.0.txt")
+    texts = [("Sorgenti.txt",sources)]
+    texts.extend((name,(folder/name).read_text(encoding="utf-8"))
+                 for name in (*licenses,"libffi.txt","libtommath.txt"))
     texts.append(("CPython • LICENSE.txt",(home/"LICENSE.txt").read_text(encoding="utf-8")))
     for name,dll in (("tcl","tcl90.dll"),("tk","tcl9tk90.dll")):
         with ZipFile(home/"DLLs"/dll) as z:
@@ -64,17 +75,23 @@ def notices(home):
     return "\n\n".join(f"{title}\n\n{text}" for title,text in texts).encode("utf-8")
 
 
-def payload(source):
+def payload(source=None,*,updater=False):
     if (sys.platform!="win32" or sys.version_info[:2]!=(3,14)
             or struct.calcsize("P")!=8):
         raise SystemExit("Compila con CPython 3.14 x64 per Windows, inclusi Tcl e Tk 9.")
     home = Path(sys.base_prefix)
     content = {p:b for p,b in build_installer.files().items() if p.startswith("app/")}
-    # Retain exactly the pinned runtime. Do not copy the SDK archive or third-party mods.
-    game = loader_files.payload(source.resolve(strict=True))
-    content.update({"app/runtime/"+name:data for name,data in game.items()})
+    if updater:
+        app = build_installer.ROOT/"app"
+        content["app/__main__.py"] = (app/"updater_main.py").read_bytes()
+        for name in ("github_release.py","folder_update.py"):
+            content["app/"+name] = (app/name).read_bytes()
+    else:
+        # Retain exactly the pinned runtime. Do not copy the SDK archive or third-party mods.
+        game = loader_files.payload(source.resolve(strict=True))
+        content.update({"app/runtime/"+name:data for name,data in game.items()})
     content.update(desktop_python(home))
-    content["app/licenses.txt"] = notices(home)
+    content["app/licenses.txt"] = notices(home,updater=updater)
     return content
 
 
@@ -91,11 +108,13 @@ def icon():
     return struct.pack("<3H4B2H2I",0,1,1,size,size,0,0,1,32,len(body),22)+body
 
 
-def build(source,folder):
-    raw = archive(payload(source))
+def build(source,folder,*,updater=False):
+    raw = archive(payload(source,updater=updater))
     digest = sha256(raw).hexdigest().upper()
     csc = Path(os.environ["SystemRoot"])/"Microsoft.NET/Framework64/v4.0.30319/csc.exe"
-    out = folder.resolve()/f"BL2-Mod-Setup-{VERSION}.exe"
+    out = folder.resolve()/("Updater.exe" if updater else f"BL2-Mod-Setup-{VERSION}.exe")
+    exe = "Updater.exe" if updater else "Setup.exe"
+    options = ["/define:UPDATER"] if updater else [str(SRC/"Redist.cs")]
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         (root/"payload.zip").write_bytes(raw)
@@ -106,9 +125,9 @@ def build(source,folder):
         subprocess.run([str(csc),"/nologo","/target:winexe","/platform:x64","/optimize+",
                         "/codepage:65001","/langversion:5","/warnaserror+",
                         "/reference:System.IO.Compression.dll","/reference:System.Windows.Forms.dll",
-                        "/resource:payload.zip,Payload","/win32icon:setup.ico","/out:Setup.exe",
-                        "Build.cs",str(SRC/"Setup.cs"),str(SRC/"Redist.cs")],cwd=root,check=True)
-        data = (root/"Setup.exe").read_bytes()
+                        "/resource:payload.zip,Payload","/win32icon:setup.ico","/out:"+exe,
+                        *options,"Build.cs",str(SRC/"Setup.cs")],cwd=root,check=True)
+        data = (root/exe).read_bytes()
     out.parent.mkdir(parents=True,exist_ok=True)
     out.write_bytes(data)
     print(out, len(data), sha256(data).hexdigest())
@@ -116,7 +135,12 @@ def build(source,folder):
 
 if __name__=="__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("source",type=Path,help="Archivio originale Willow2 3.8 locale")
+    parser.add_argument("--updater",action="store_true",help="Crea Updater.exe per gli aggiornamenti manuali")
+    parser.add_argument("source",type=Path,nargs="?",help="Archivio originale Willow2 3.8 locale per l’installatore")
     parser.add_argument("output",type=Path)
     opt = parser.parse_args()
-    build(opt.source,opt.output)
+    if opt.updater and opt.source is not None:
+        parser.error("Con --updater specifica solo la cartella di uscita.")
+    if not opt.updater and opt.source is None:
+        parser.error("Per l’installatore specifica l’archivio Willow2 3.8 e la cartella di uscita.")
+    build(opt.source,opt.output,updater=opt.updater)

@@ -9,16 +9,27 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Windows.Forms;
 
+#if UPDATER
+[assembly: AssemblyTitle("BL2 Mod Updater")]
+[assembly: AssemblyDescription("Aggiornamento manuale di BL2 Mod")]
+#else
 [assembly: AssemblyTitle("BL2 Mod")]
-[assembly: AssemblyProduct("BL2 Mod")]
 [assembly: AssemblyDescription("Installazione e manutenzione di BL2 Mod")]
+#endif
+[assembly: AssemblyProduct("BL2 Mod")]
 [assembly: AssemblyVersion(Build.Version)]
 [assembly: AssemblyFileVersion(Build.Version)]
 [assembly: System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.8")]
 
 internal static class Setup
 {
+#if UPDATER
+    const string Title = "Aggiornamento BL2 Mod " + Build.Version;
+    const string ErrorHint = "Controlla lo spazio temporaneo e l’integrità di Updater.exe.";
+#else
     const string Title = "Installazione BL2 Mod " + Build.Version;
+    const string ErrorHint = "Controlla lo spazio temporaneo e l’integrità dell’installatore.";
+#endif
     static readonly List<string> files = new List<string>();
     static readonly List<string> directories = new List<string>();
 
@@ -72,15 +83,21 @@ internal static class Setup
 
     static int Run(string root, bool check)
     {
-        bool needVC = !Redist.Ready();
+        string options = check ? " --check" : "";
+#if !UPDATER
+        if (!Redist.Ready()) options = " --vc-needed" + options;
+#endif
         var exe = Path.Combine(root, "python", "python.exe");
-        var start = new ProcessStartInfo(exe, "-I -S -B -X utf8 app"
-                 + (needVC ? " --vc-needed" : "") + (check ? " --check" : "")) {
+        var start = new ProcessStartInfo(exe, "-I -S -B -X utf8 app" + options) {
             WorkingDirectory = root, UseShellExecute = false, CreateNoWindow = true,
             RedirectStandardOutput = true, RedirectStandardError = true,
             StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8
         };
         start.EnvironmentVariables["PATH"] = Environment.SystemDirectory;
+#if UPDATER
+        // The child's working directory is temporary. Bind it to this launcher.
+        start.EnvironmentVariables["BL2_UPDATER_EXE"] = Assembly.GetExecutingAssembly().Location;
+#endif
         foreach (var key in new[] {"TCL_LIBRARY","TCLLIBPATH","TK_LIBRARY","PYTHONPATH","PYTHONHOME"})
             start.EnvironmentVariables.Remove(key);
         using (var p = Process.Start(start)) {
@@ -125,17 +142,19 @@ internal static class Setup
             Unpack(DirectoryFor(root));
             int result = Run(root, check);
             if (check) return result;
+#if !UPDATER
             if (result == 73) {
                 if (!Redist.Offer()) return 1;
                 result = Run(root, false);
             }
+#endif
             if (result != 0) throw new InvalidOperationException("Impossibile avviare il pannello.");
             return 0;
         }
         catch (Exception ex) {
             if (check) Console.Error.WriteLine(ex.Message);
-            else MessageBox.Show("Controlla lo spazio temporaneo e l’integrità dell’installatore.\n\n"
-                                 + ex.Message, Title, MessageBoxButtons.OK, MessageBoxIcon.Error);
+            else MessageBox.Show(ErrorHint + "\n\n" + ex.Message, Title,
+                                 MessageBoxButtons.OK, MessageBoxIcon.Error);
             return 1;
         }
         finally { Clean(); }
