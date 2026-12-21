@@ -115,12 +115,16 @@ class Bridge:
             if self.page is None:
                 self.controls.show(1)
             return
+        # A toggle redraws its label in place. Keep the arrow at the click
+        # point, but always reset focus when a new page or confirmation opens.
         keep = (self.page is not None and self.page.title==page.title and
-                len(self.page.buttons)==len(page.buttons) and page.title=="BL2 Mod")
-        index = self.controls.index if keep else self.preferred if page.title=="BL2 Mod" else 0
+                len(self.page.buttons)==len(page.buttons) and
+                (page.title=="BL2 Mod" or any(b.endswith(("  ·  ON","  ·  OFF")) for b in page.buttons))
+                and page.buttons[0]!="Annulla")
+        if not keep:
+            self.controls.show(len(page.buttons),self.preferred if page.title=="BL2 Mod" else 0)
         self.preferred = 0
         self.page = page
-        self.controls.show(len(page.buttons),index)
         self.keep_choice = page.buttons[0]=="Annulla"
 
     def _pointer(self,*,click=False):

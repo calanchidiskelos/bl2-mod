@@ -1,4 +1,5 @@
 """A stable 760 x 560 control panel drawn after BL2's own viewport each frame."""
+from functools import lru_cache
 from math import isfinite
 
 from .version import VERSION
@@ -25,6 +26,25 @@ def _placement(width,height):
     # Keep a readable minimum at 720p. Leave more of the world visible at 900p+.
     scale = min(width/840,height/648,max(1.,min(width/1400,height/790)),1.6)
     return (width-760*scale)/2,(height-560*scale)/2,scale
+
+
+@lru_cache(maxsize=8)
+def _arrow(size):
+    """Pixel-aligned arrowhead and slanted stem, relative to the click tip."""
+    layers = []
+    stem = round(5*size/14)
+    for inset,color in ((0,(8,9,12)),(round(size/14),(255,255,255))):
+        boxes = []
+        # A vertical strip per column keeps the diagonal smooth at every size.
+        for x in range(inset,size-2*inset):
+            top = x+inset
+            bottom = max(size,round(18*size/14)-x)-inset
+            boxes.append((x,top,1,bottom-top))
+        end = size//2-inset
+        for y in range(-2,end,2):
+            boxes.append((stem+y//2+inset,size+y,stem-2*inset,min(2,end-y)))
+        layers.append((color,tuple(boxes)))
+    return tuple(layers)
 
 
 class _Layout:
@@ -202,16 +222,17 @@ class Panel:
                 else:
                     rect(a,b,texture)
             if cursor is not None:
-                x,y = round(left+cursor[0]*scale),round(top+cursor[1]*scale)
-                # Fine reticle only while the game hides the Windows pointer.
-                radius = max(5,round(6*scale))
-                for pad,ink in ((1,_DARK),(0,_GOLD)):
-                    r = radius+pad
+                x = min(w-1,max(0,round(left+cursor[0]*scale)))
+                y = min(h-1,max(0,round(top+cursor[1]*scale)))
+                size = max(13,round(14*scale))
+                # At an edge mirror the body, keeping the tip on the clicked pixel.
+                leftward,upward = x+size>w,y+size+size//2>h
+                for ink,boxes in _arrow(size):
                     set_color(*ink,255)
-                    set_pos(x-r,y-pad,1.)
-                    rect(2*r+1,2*pad+1,texture)
-                    set_pos(x-pad,y-r,1.)
-                    rect(2*pad+1,2*r+1,texture)
+                    for dx,dy,a,b in boxes:
+                        set_pos(x-dx-a+1 if leftward else x+dx,
+                                y-dy-b+1 if upward else y+dy,1.)
+                        rect(a,b,texture)
         finally:
             c.Font,c.bCenter = prev[:2]
             c.SetPos(*prev[2:5])

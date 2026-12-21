@@ -88,6 +88,37 @@ class FastTravelTests(unittest.TestCase):
         self.boost()
         self.game.set_countdown.assert_not_called()
 
+    def test_station_rechecks_host_menu_on_engine_thread(self):
+        self.ticket.movie = 45
+        self.ticket.station = (16,12,19,3,22)
+        for depth,movie,viewing in ((1,None,False),(0,obj(45),False),(0,None,True),(0,obj(48),False)):
+            self.pc.CurrentThirdPersonMovie = movie
+            self.pc.bViewingThirdPersonMenu = viewing
+            self.pc.PlayerReplicationInfo = Record(bGFxMenuOpen=depth)
+            self.fast.arm(self.ticket)
+            self.assertIn("Menu",self.fast.update(self.get_pc))
+            self.untouched()
+            self.game.set_countdown.assert_not_called()
+        self.pc.CurrentThirdPersonMovie = None
+        self.assertIn("ridotto a 1",self.boost())
+
+    def test_station_menu_reopening_during_native_call_restores_speed(self):
+        self.ticket.movie = 45
+        self.pc.PlayerReplicationInfo = Record(bGFxMenuOpen=0)
+        self.pc.CurrentThirdPersonMovie = None
+        self.pc.bViewingThirdPersonMenu = False
+        set_speed = self.game.ModifyTimerTimeDilation.side_effect
+        def reopen(*args):
+            set_speed(*args)
+            self.pc.bViewingThirdPersonMenu = True
+        self.game.ModifyTimerTimeDilation.side_effect = reopen
+        self.fast.arm(self.ticket)
+        self.assertIn("Menu",self.fast.update(self.get_pc))
+        self.assertEqual(self.timer.TimerTimeDilation,1.)
+        self.game.set_countdown.assert_not_called()
+        self.fast.update(self.get_pc)
+        self.game.ResetTimerTimeDilation.assert_called_once_with("TravelCountdown",self.game)
+
     def test_unconfirmed_dilation_never_shortens(self):
         self.game.ModifyTimerTimeDilation.side_effect = None
         self.fast.arm(self.ticket)

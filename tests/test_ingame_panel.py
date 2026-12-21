@@ -151,13 +151,59 @@ class PanelTests(unittest.TestCase):
                     self.assertIn(text,labels)
                 self.assertNotIn("Solo con Gaige",labels)
                 selected = labels["Teletrasporto"]
-                for pointer in c.calls[-4:]:
-                    self.assertNotEqual(pointer.w,pointer.h)
-                    self.assertEqual(pointer.x+pointer.w//2,w/2)
-                    self.assertAlmostEqual(pointer.y+pointer.h//2,selected.y+selected.h/2,delta=1)
+                arrow = c.calls[len(self.panel._plan[0]):]
+                self.assertEqual(min(d.x for d in arrow),w/2)
+                self.assertAlmostEqual(min(d.y for d in arrow),selected.y+selected.h/2,delta=1)
+                self.assertEqual(max(d.x+d.w for d in arrow)-w/2,round(14*scale))
                 x,y = self.panel.point(w,h,.5,(selected.y+selected.h/2)/h)
                 self.assertAlmostEqual(x,380)
                 self.assertAlmostEqual(y,142+3*62+27,delta=1)
+
+    def test_arrow_has_white_body_dark_edge_and_click_tip(self):
+        c = Canvas(1280,720)
+        self.panel.draw(c,self.page,0,None)
+        base = c.calls[:]
+        self.assertEqual(self.module._arrow.cache_info().misses,0)
+        c.calls.clear()
+        self.panel.draw(c,self.page,0,(380,280))
+        self.assertEqual(c.calls[:len(base)],base)
+        arrow = c.calls[len(base):]
+        self.assertLessEqual(len(arrow),36)
+        pixels = {}
+        for d in arrow:
+            self.assertFalse(d.text)
+            for x in range(d.x,d.x+d.w):
+                for y in range(d.y,d.y+d.h):
+                    pixels[x-640,y-360] = d.rgba
+        edge,white = pixels[0,0],(255,255,255,255)
+        self.assertLess(max(edge[:3]),25)
+        self.assertEqual(set(pixels.values()),{edge,white})
+        self.assertEqual([x for x,y in pixels if y==0],[0])
+        self.assertEqual(pixels[3,7],white)
+        self.assertEqual(pixels[7,7],edge)
+        self.assertNotIn((8,7),pixels)
+        self.assertEqual(pixels[8,17],white)
+        self.assertNotIn((3,17),pixels)
+        self.assertEqual(pixels[0,17],edge)
+        # A visible Windows cursor suppresses the entire drawn arrow on the next frame.
+        c.calls.clear()
+        self.panel.draw(c,self.page,0,None)
+        self.assertEqual(c.calls,base)
+
+    def test_full_arrow_fits_canvas_corners_without_moving_the_tip(self):
+        for w,h in ((100,100),(800,600),(1600,896),(3840,2160)):
+            c = Canvas(w,h)
+            for x,y in ((0,0),(w-1,0),(0,h-1),(w-1,h-1)):
+                with self.subTest(w=w,h=h,x=x,y=y):
+                    c.calls.clear()
+                    state = c.state
+                    self.panel.draw(c,self.page,0,self.panel.point(w,h,x/w,y/h))
+                    self.assertEqual(c.state,state)
+                    arrow = c.calls[len(self.panel._plan[0]):]
+                    self.assertTrue(any(d.x<=x<d.x+d.w and d.y<=y<d.y+d.h for d in arrow))
+                    for d in arrow:
+                        self.assertTrue(0<=d.x<d.x+d.w<=w and 0<=d.y<d.y+d.h<=h)
+                        self.assertTrue(all(type(v) is int for v in (d.x,d.y,d.w,d.h)))
 
     def test_subtitle_font_smaller_sizes_and_compact_home_at_bl2_window_size(self):
         body = Font()
@@ -203,11 +249,13 @@ class PanelTests(unittest.TestCase):
         self.assertEqual(c.calls,first+first)
         c.calls.clear()
         self.panel.draw(c,replace(self.page),0,(17,39))
-        self.assertEqual(c.calls[:-4],first)
+        self.assertEqual(c.calls[:len(first)],first)
+        self.assertEqual(self.module._arrow.cache_info().misses,1)
         old = c.calls[-1]
         c.calls.clear()
         self.panel.draw(c,self.page,0,(717,489))
-        self.assertEqual(c.calls[:-4],first)
+        self.assertEqual(c.calls[:len(first)],first)
+        self.assertEqual(self.module._arrow.cache_info().hits,1)
         self.assertGreater(c.calls[-1].x,old.x)
         self.assertGreater(c.calls[-1].y,old.y)
         self.assertEqual(c.measures,measured)

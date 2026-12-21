@@ -176,6 +176,18 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(self.ui.panel.draw.call_args.args[2], 1)
         self.menu.select.assert_not_called()
 
+    def test_virtual_arrow_stays_on_toggle_but_does_not_arm_confirmation(self):
+        self.ui._render(Page("Cambio mappa","",("Uscita","Viaggio  ·  OFF")))
+        self.fire("InputAxis",Key="MouseY",Delta=-62.)
+        self.fire("InputAxis",Key="MouseX",Delta=325.)
+        self.assertEqual(self.ui.controls.drawn_cursor,(705.,231.))
+        self.ui._render(Page("Cambio mappa","",("Uscita","Viaggio  ·  ON")))
+        self.assertEqual(self.ui.controls.drawn_cursor,(705.,231.))
+        self.assertEqual(self.ui.controls.index,1)
+        self.ui._render(Page("Cambio mappa","",("Annulla","Conferma")))
+        self.assertIsNone(self.ui.controls.drawn_cursor)
+        self.assertEqual(self.ui.controls.index,0)
+
     def use_windows_mouse(self):
         from test_ingame_panel import Canvas, load_panel
         self.ui.panel = load_panel().Panel()

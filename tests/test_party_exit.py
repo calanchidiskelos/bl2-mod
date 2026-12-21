@@ -276,11 +276,14 @@ class ExitTests(unittest.TestCase):
         arm = Mock()
         def wait(_):
             self.assertEqual(s.writes,[0])
+            if self.stop.wait.call_count<=4:
+                arm.assert_not_called()
             if self.stop.wait.call_count==2:
                 s.memory.update({self.game+0x48C:4,self.game+0x4A0:self.arrival})
             if self.stop.wait.call_count==3:
-                s.memory.update({s.pri+ex._MENU:0,s.pc+0x1598:0,0x14000:0})
-            if self.stop.wait.call_count==4:
+                s.memory.update({s.pri+ex._MENU:0,s.pc+0x1598:0,self.manager+0x5C:0})
+            if self.stop.wait.call_count==5:
+                arm.assert_called_once_with(ticket)
                 s.memory[s.world+0x418]=1
             return False
         self.stop.wait.side_effect = wait
@@ -291,6 +294,61 @@ class ExitTests(unittest.TestCase):
         self.assertEqual(s._uint(s.guest+ex._MENU),before[s.guest+ex._MENU])
         self.keys.press.assert_not_called()
         self.prompt.assert_not_called()
+
+    def test_station_does_not_accelerate_while_host_animation_or_flag_remains(self):
+        self.fast_station()
+        s = self.s
+        ticket = ex.prepare_station(*self.confirm)
+        arm = Mock()
+        s.memory.update({self.game+0x48C:4,self.game+0x4A0:self.arrival})
+        echo = s.add("EchoVersionGFxMovie")
+        def wait(_):
+            i = self.stop.wait.call_count
+            if i<=9:
+                arm.assert_not_called()
+            if i==3:
+                s.memory[0x14000] = echo
+            if i==4:
+                s.memory[s.pc+0x1598] = 0
+            if i==6:
+                s.memory[s.pri+ex._MENU] = 0
+            if i==7:
+                s.memory[s.pri+ex._MENU] = 1
+            if i==8:
+                s.memory[s.pri+ex._MENU] = 0
+            return i==10
+        self.stop.wait.side_effect = wait
+        ex.watch_station(self.steam,ticket,self.stop,arm)
+        arm.assert_called_once_with(ticket)
+        ex.restore_station(self.steam,ticket)
+        self.assertEqual(s.writes,[0,1])
+
+    def test_station_countdown_keeps_native_speed_when_host_never_closes(self):
+        self.fast_station()
+        ticket = ex.prepare_station(*self.confirm)
+        arm = Mock()
+        self.s.memory.update({self.game+0x48C:4,self.game+0x4A0:self.arrival})
+        self.stop.wait.side_effect = lambda _:self.stop.wait.call_count>12
+        ex.watch_station(self.steam,ticket,self.stop,arm)
+        ex.restore_station(self.steam,ticket)
+        arm.assert_not_called()
+        self.assertEqual(self.s.writes,[0,1])
+
+    def test_station_waits_for_third_person_view_to_finish_after_ui_disappears(self):
+        self.fast_station()
+        s = self.s
+        ticket = ex.prepare_station(*self.confirm)
+        arm = Mock()
+        s.memory.update({self.game+0x48C:4,self.game+0x4A0:self.arrival,
+                         s.pri+ex._MENU:0,s.pc+0x1598:0,self.manager+0x5C:0})
+        self.stop.wait.side_effect = lambda _:self.stop.wait.call_count>=6
+        for field,value in ((s.pc+0xAAC,0x10),(s.pawn+0x10A4,0x4000),(s.pawn+0x10A4,0x8000)):
+            self.stop.wait.reset_mock()
+            with patch.dict(s.memory,{field:value}):
+                ex.watch_station(self.steam,ticket,self.stop,arm)
+            arm.assert_not_called()
+        ex.restore_station(self.steam,ticket)
+        self.assertEqual(s.writes,[0,1])
 
     def test_headers_other_controllers_and_invalid_stations_never_mask_a_guest(self):
         self.fast_station()
@@ -370,7 +428,8 @@ class ExitTests(unittest.TestCase):
         ticket = ex.prepare_station(*self.confirm)
         self.assertFalse(ticket.menus)
         arm = Mock()
-        with patch.dict(s.memory,{self.game+0x48C:4,self.game+0x4A0:self.arrival}):
+        with patch.dict(s.memory,{self.game+0x48C:4,self.game+0x4A0:self.arrival,
+                                  s.pri+ex._MENU:0,s.pc+0x1598:0,self.manager+0x5C:0}):
             ex.watch_station(self.steam,ticket,self.stop,arm)
         arm.assert_called_once_with(ticket)
         ex.restore_station(self.steam,ticket)

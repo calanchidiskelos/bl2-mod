@@ -37,6 +37,11 @@ def _running(timer,speed):
             and 0.<timer.Rate<=1.1)
 
 
+def _host_in_menu(pc,ticket):
+    return getattr(ticket,"movie",0) and (pc.CurrentThirdPersonMovie is not None
+            or pc.PlayerReplicationInfo.bGFxMenuOpen or pc.bViewingThirdPersonMenu)
+
+
 def _route(game,ticket):
     remaining = game.TravelCountdownTime
     if type(remaining) is not int or not 1<=remaining<=5 or game.TravelPostCountdownTime:
@@ -79,10 +84,13 @@ class FastTravel:
             ticket,started = request
             if monotonic()-started>.4:
                 return
-            game = _game(get_pc(),ticket)
+            pc = get_pc()
+            game = _game(pc,ticket)
             route = _route(game,ticket) if game is not None else None
             if not route:
                 return
+            if _host_in_menu(pc,ticket):
+                return "Menu dell’host aperto. Durata normale."
             timer = _timer(game)
             if not _running(timer,1.) or self._request is not request:
                 return "Timer di viaggio non riconosciuto. Durata normale."
@@ -91,12 +99,17 @@ class FastTravel:
             game.ModifyTimerTimeDilation(_NAME,FACTOR,game)
             # Reacquire the live host and timer after the native call. Never start a
             # countdown, call its callback or write the post-travel countdown.
-            game = _game(get_pc(),ticket)
+            pc = get_pc()
+            game = _game(pc,ticket)
             if game is None or self._request is not request:
                 return
             current = _timer(game)
             if not _running(current,FACTOR) or current.Rate!=rate:
                 return "Accelerazione del timer non confermata."
+            if _host_in_menu(pc,ticket):
+                game.ResetTimerTimeDilation(_NAME,game)
+                self._changed = None
+                return "Menu dell’host aperto. Durata normale."
             if (_route(game,ticket)!=route or game.TravelCountdownTime<=1
                     or monotonic()-started>.4 or self._request is not request):
                 return _BOOSTED

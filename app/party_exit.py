@@ -62,13 +62,24 @@ def _layout(s,pri):
         _check(s._uint(f+0x80)==mask if mask else s._uint(f+0x44)==1)
 
 
-def _station_menu(s,pc,movie):
-    """Only the native Fast Travel screen may be open on the local host."""
+def _station_open(s,pc,movie):
+    """Distinguish the confirmed station from a closed or unrelated menu."""
     manager = tp._identity(s,s._uint(pc+0x11C8),"WillowGFxUIManager")
     ptr,n,cap = s._unpack("III",manager+0x58)
-    _check(ptr and not ptr%4 and n==1 and 1<=cap<=128 and s._uint(ptr)==movie,_BUSY)
-    tp._identity(s,movie,"FastTravelStationGFxMovie")
-    _check(s._uint(movie+0x260)==pc,_HOST)
+    if ptr and not ptr%4 and n==1 and 1<=cap<=128 and s._uint(ptr)==movie:
+        tp._identity(s,movie,"FastTravelStationGFxMovie")
+        _check(s._uint(movie+0x260)==pc,_HOST)
+        return True
+    # ScreenMovies, CurrentThirdPersonMovie and the replicated menu depth
+    # can clear on different frames. Reject other interactive screens.
+    mission_use._screen_stack(s,manager,True)
+    return False
+
+
+def _station_closed(s,pc,movie):
+    return (not _station_open(s,pc,movie) and not s._uint(pc+0x1598)
+            and not s._uint(pc+0xAAC)&0x10 and not s._uint(s._uint(pc+0x190)+0x10A4)&0xC000
+            and s._read(s._uint(pc+0x194)+_MENU,1)==b"\0")
 
 
 def _team(s,identity,*,movie=0):
@@ -98,7 +109,8 @@ def _team(s,identity,*,movie=0):
         _check(flag in (0,1,2),_BUSY)
         if flag:
             if pri==host and movie and flag==1:
-                _station_menu(s,pc,movie)
+                # The caller validates the station screen independently. It
+                # can still be closing when BL2 starts the native countdown.
                 continue
             _check(pri!=host,"Chiudi i tuoi menu e mira all’uscita.")
             menus.append((pri,flag))
@@ -209,6 +221,7 @@ def _watch_travel(s,ticket,stop,on_countdown=None):
     _,pc,_,world,_ = ticket.identity
     start = time.monotonic()
     last_active = None
+    station_ready = False
     while True:
         if stop.wait(.06):
             return "Monitoraggio interrotto. Il comando era già stato inviato a BL2."
@@ -225,6 +238,13 @@ def _watch_travel(s,ticket,stop,on_countdown=None):
         _check(not initiator or initiator==pc,"Un altro giocatore sta avviando il viaggio.")
         if ticket.movie and (countdown or post):
             _check(station==ticket.station[4],"La destinazione della stazione è cambiata.")
+        can_boost = True
+        if ticket.movie:
+            # Never accelerate into the host's own closing screen. Require
+            # two consecutive observations during this exact countdown.
+            closed = _station_closed(s,pc,ticket.movie) and bool(countdown) and not post
+            can_boost = closed and station_ready
+            station_ready = closed
         if station and station not in ticket.station[4:6]:
             _check(station==ticket.idle_station and not (countdown or post)
                    and (not initiator or (last_active is None and _idle_station(s,ticket.game,pc)==station)),
@@ -233,7 +253,7 @@ def _watch_travel(s,ticket,stop,on_countdown=None):
         # In that case the active station must belong to the confirmed pair.
         if (countdown or post) and (initiator==pc or station):
             last_active = now
-            if (on_countdown and 1<=countdown<=5 and not post and station in ticket.station[4:6]
+            if (can_boost and on_countdown and 1<=countdown<=5 and not post and station in ticket.station[4:6]
                     and not stop.is_set()):
                 on_countdown(ticket)
                 on_countdown = None
@@ -241,6 +261,8 @@ def _watch_travel(s,ticket,stop,on_countdown=None):
             if now-start >= (.8 if ticket.movie else _START_WINDOW):
                 return "Nessun conto alla rovescia rilevato. Verifica il messaggio in BL2."
         elif now-last_active >= _QUIET_WINDOW:
+            if ticket.movie:
+                return "Conto terminato. Verifica l’arrivo o l’avviso di BL2."
             return "Conto alla rovescia interrotto. Caricamento non rilevato."
         if now-start >= _WATCH_LIMIT:
             return "Tempo di verifica scaduto. Controlla in BL2 se il viaggio è partito."
@@ -290,8 +312,7 @@ def _station_choice(s,steam,controller,movie,index,destination):
     identity,pos = tp._world(s,shared=True)
     (_,level,_,_),pc,_,world,_ = identity
     _check(pc==controller,_HOST)
-    _station_menu(s,pc,movie)
-    _check(s._uint(pc+0x1598)==movie and not s._uint(movie+0x3CC)&2,_BUSY)
+    _check(_station_open(s,pc,movie) and s._uint(pc+0x1598)==movie and not s._uint(movie+0x3CC)&2,_BUSY)
     terminal = tp._identity(s,s._uint(movie+0x1FC),"FastTravelStation")
     _check(stations._actor(s,terminal,world,stations._levels(s,world,level))
            and not s._uint(terminal+0xB8)&4
