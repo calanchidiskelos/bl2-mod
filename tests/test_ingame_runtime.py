@@ -518,6 +518,149 @@ class RuntimeTest(unittest.TestCase):
         self.assertEqual(self.app.intercept_exit(123),(False,""))
         self.assist.assert_not_called()
 
+    def station_hooks(self):
+        self.selection = (0x11000,0x22000,2,0x33000)
+        self.station_ticket = SimpleNamespace(menus=((1,2),))
+        def hook(name,value=None):
+            return self.enterContext(patch.object(rt.party_exit,name,return_value=value))
+        self.prepare_station = hook("prepare_station",self.station_ticket)
+        self.watch_station = hook("watch_station","Caricamento rilevato.")
+        self.restore_station = hook("restore_station")
+        # Stop any blocked watcher before the mocks are removed on failure.
+        self.addCleanup(self.app.close,2)
+        self.host()
+
+    def assert_station_restored(self):
+        self.restore_station.assert_called_once()
+        data,ticket = self.restore_station.call_args.args
+        self.assertIs(ticket,self.station_ticket)
+        self.assertEqual((data["role"],data["pid"],data["folder"]),("host",os.getpid(),"fixture"))
+        self.assertFalse(self.assist.called or self.capture.called or self.travel.called)
+
+    def test_station_only_from_native_confirmation_and_opted_in_host(self):
+        self.station_hooks()
+        self.assertFalse(self.app.request("station_exit"))
+        self.assertFalse(self.app.request("station_exit",self.station_ticket))
+        self.assertEqual(self.send("status").role,"host")
+        self.assertFalse(self.app.intercept_station(*self.selection)[0])
+        self.assertTrue(self.send("exit_key",True).exit_key)
+        self.core.single_active = True
+        self.assertFalse(self.app.intercept_station(*self.selection)[0])
+        self.core.single_active = False
+        self.info.return_value = ("guest","Maya")
+        self.assertFalse(self.send("status").exit_key)
+        self.assertFalse(self.app.intercept_station(*self.selection)[0])
+        self.host()
+        self.assertTrue(self.send("exit_key",True).exit_key)
+        self.probe.return_value = {**self.game,"pid":os.getpid()+1}
+        self.assertFalse(self.app.intercept_station(*self.selection)[0])
+        self.prepare_station.assert_not_called()
+        self.watch_station.assert_not_called()
+        self.restore_station.assert_not_called()
+
+    def test_station_prepares_on_caller_and_watches_one_native_countdown_on_worker(self):
+        self.station_hooks()
+        self.send("exit_key",True)
+        events = []
+        def prepare(data,*selection):
+            events.append(("prepare",get_ident()))
+            return self.station_ticket
+        def watch(data,ticket,stop,on_countdown):
+            events.append(("watch",get_ident()))
+            return "Caricamento rilevato."
+        self.prepare_station.side_effect = prepare
+        self.watch_station.side_effect = watch
+        self.restore_station.side_effect = lambda *_: events.append(("restore",get_ident()))
+        self.assertEqual(self.app.intercept_station(*self.selection),(True,""))
+        result = self.wait("station_exit")
+        self.assertTrue(result.ok,result.message)
+        self.assertEqual(result.message,"Caricamento rilevato.")
+        self.assertEqual([name for name,_ in events],["prepare","watch","restore"])
+        self.assertEqual(events[0][1],get_ident())
+        self.assertNotEqual(events[1][1],get_ident())
+        self.prepare_station.assert_called_once()
+        data,*selection = self.prepare_station.call_args.args
+        self.assertEqual(data["role"],"host")
+        self.assertEqual(tuple(selection),self.selection)
+        self.watch_station.assert_called_once()
+        data,ticket,stop,arm = self.watch_station.call_args.args
+        self.assertIs(ticket,self.station_ticket)
+        self.assertIs(stop,self.app._interrupt)
+        self.assertEqual(arm,self.app._fast_travel.arm)
+        self.assert_station_restored()
+
+    def test_station_preflight_failure_releases_busy_slot_and_never_arms(self):
+        self.station_hooks()
+        self.send("exit_key",True)
+        self.prepare_station.side_effect = rt.PatchError("Scambio in corso.")
+        self.assertEqual(self.app.intercept_station(*self.selection),(False,"Scambio in corso."))
+        self.assertTrue(self.send("status").ok)
+        self.watch_station.assert_not_called()
+        self.restore_station.assert_not_called()
+
+    def test_station_watch_exception_restores_once_without_replay(self):
+        self.station_hooks()
+        self.send("exit_key",True)
+        self.watch_station.side_effect = rt.PatchError("Gruppo cambiato.")
+        self.assertTrue(self.app.intercept_station(*self.selection)[0])
+        result = self.wait("station_exit")
+        self.assertFalse(result.ok)
+        self.assertIn("Gruppo",result.message)
+        self.assertTrue(self.send("status").ok)
+        self.watch_station.assert_called_once()
+        self.assert_station_restored()
+
+    def blocked_station(self):
+        self.station_hooks()
+        self.send("exit_key",True)
+        started = Event()
+        def watch(data,ticket,stop,on_countdown):
+            started.set()
+            stop.wait(3)
+            return "Monitoraggio interrotto."
+        self.watch_station.side_effect = watch
+        self.assertTrue(self.app.intercept_station(*self.selection)[0])
+        self.assertTrue(started.wait(2))
+        self.assertFalse(self.app.intercept_station(*self.selection)[0])
+        self.assertFalse(self.app.intercept_exit(self.selection[0])[0])
+        self.assertFalse(self.app.request("status"))
+        self.prepare_station.assert_called_once()
+        self.restore_station.assert_not_called()
+
+    def test_station_global_stop_restores_once_and_turns_off_opt_in(self):
+        self.blocked_station()
+        self.assertFalse(self.send("stop").exit_key)
+        self.assertFalse(self.app.intercept_station(*self.selection)[0])
+        self.assertTrue(self.app.close(timeout=2))
+        self.assert_station_restored()
+
+    def test_station_shutdown_interrupts_watcher_and_restores_once(self):
+        self.blocked_station()
+        self.assertTrue(self.app.close(timeout=2))
+        self.assertTrue(self.app.close(timeout=0))
+        self.assertFalse(self.app.intercept_station(*self.selection)[0])
+        self.assert_station_restored()
+
+    def test_station_shutdown_before_worker_receives_ticket_still_restores(self):
+        self.station_hooks()
+        started,release = Event(),Event()
+        def delayed_poll(data):
+            started.set()
+            release.wait(3)
+            return self.core.report()
+        self.core.gate_active = True
+        self.core.poll = delayed_poll
+        self.send("exit_key",True)
+        try:
+            self.assertTrue(started.wait(2))
+            self.assertTrue(self.app.intercept_station(*self.selection)[0])
+            self.assertFalse(self.app.close(timeout=0))
+        finally:
+            release.set()
+        self.assertTrue(self.app.close(timeout=2))
+        self.watch_station.assert_not_called()
+        self.assert_station_restored()
+
     def test_failed_probe_revokes_exit_ticket_and_key_opt_in(self):
         self.host()
         self.send("exit_key",True)

@@ -12,6 +12,7 @@ from weakref import ref
 Page = namedtuple("Page", "title message buttons busy", defaults=(False,))
 VIEWPORT = "WillowGame.WillowGameViewportClient:"
 INTERACTION = "WillowGame.WillowUIInteraction:"
+STATION = "WillowGame.FastTravelStationGFxMovie:extActivate"
 
 
 def load_bridge():
@@ -410,6 +411,70 @@ class BridgeTests(unittest.TestCase):
         self.fire("InputKey", Key="E", Event=0)
         self.runtime.intercept_exit.assert_not_called()
         self.runtime.request.assert_not_called()
+
+    def station_menu(self):
+        self.menu.state = Record(exit_key=True, role="host")
+        self.pc.PlayerReplicationInfo.bGFxMenuOpen = 1
+        self.runtime.intercept_station.return_value = True,""
+        def station(address):
+            return Record(Class=Record(Name="FastTravelStationDefinition"), bSendOnly=False,
+                          _get_address=lambda: address)
+        return Record(WPCOwner=Record(_get_address=lambda: 123), bClosing=False,
+                      _get_address=lambda: 456, LastSelectionIndex=0,
+                      LocationStationDefinitions=[station(789),station(890)])
+
+    def test_station_observes_pre_activation_and_passes_through_even_when_prepared(self):
+        movie = self.station_menu()
+        phases = [phase for name,phase,_ in self.ui.handlers if name==STATION]
+        self.assertEqual(phases,[self.hooks.Type.PRE])
+        self.assertIsNone(self.press("E"))
+        self.runtime.intercept_station.assert_not_called()
+        self.assertIsNone(self.fire(STATION,movie,LocationIndex=1))
+        self.runtime.intercept_station.assert_called_once_with(123,456,1,890)
+        self.runtime.intercept_exit.assert_not_called()
+        self.runtime.request.assert_not_called()
+        self.assertIn("destinazione verificata",self.log.info.call_args.args[0])
+
+    def test_station_opt_in_role_and_idle_panel_are_required(self):
+        movie = self.station_menu()
+        for owner,field,value in (
+                (self.menu.state,"role","guest"), (self.menu.state,"role","solo"),
+                (self.menu.state,"exit_key",False), (self.menu,"state",None),
+                (self.menu,"visible",True), (self.ui.controls,"opened",True),
+                (self.ui,"pending",("back",0)), (self.ui,"target",object()),
+                (self.ui,"waiting",object()), (self.pc,"bIsTyping",True),
+                (movie,"bClosing",True), (movie,"WPCOwner",None),
+                (movie,"WPCOwner",Record(_get_address=lambda: 999))):
+            with self.subTest(field=field), patch.object(owner,field,value):
+                self.assertIsNone(self.fire(STATION,movie,LocationIndex=0))
+                self.runtime.intercept_station.assert_not_called()
+
+    def test_invalid_station_never_uses_last_selection_or_negative_index(self):
+        movie = self.station_menu()
+        for index in (-1,2,True,0.0,None):
+            self.assertIsNone(self.fire(STATION,movie,LocationIndex=index))
+        destination = movie.LocationStationDefinitions[0]
+        for owner,field,value in (
+                (movie,"LocationStationDefinitions",[None]),
+                (destination.Class,"Name","LevelTravelStationDefinition"),
+                (destination,"bSendOnly",True), (destination,"_get_address",lambda: 0),
+                (movie,"_get_address",lambda: 0)):
+            with self.subTest(field=field), patch.object(owner,field,value):
+                self.assertIsNone(self.fire(STATION,movie,LocationIndex=0))
+        self.runtime.intercept_station.assert_not_called()
+
+    def test_station_refusal_or_exception_leaves_native_confirmation_untouched(self):
+        movie = self.station_menu()
+        self.runtime.intercept_station.side_effect = [(False,"Gruppo occupato."),
+                                                      RuntimeError("private game data")]
+        self.assertIsNone(self.fire(STATION,movie,LocationIndex=0))
+        self.assertIn("Gruppo occupato.",self.log.warning.call_args.args[0])
+        self.assertIsNone(self.fire(STATION,movie,LocationIndex=0))
+        self.assertIn("RuntimeError",self.log.warning.call_args.args[0])
+        self.assertNotIn("private game data",str(self.log.mock_calls))
+        self.runtime.intercept_station.assert_called_with(123,456,0,789)
+        self.runtime.request.assert_not_called()
+        self.menu.close.assert_not_called()
 
     def test_chat_and_typing_do_not_trigger_map_shortcut_or_console(self):
         for key in "TBL2 FARM ON":

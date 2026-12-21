@@ -1,4 +1,4 @@
-"""One host-initiated level exit via the panel or an opted-in in-game E press."""
+"""One host-initiated exit or confirmed Fast Travel station selection."""
 import ctypes as ct
 from dataclasses import dataclass
 from math import dist
@@ -37,6 +37,7 @@ class Ticket:
     members: tuple
     menus: tuple
     idle_station: int = 0
+    movie: int = 0
 
     @property
     def level(self):
@@ -61,7 +62,16 @@ def _layout(s,pri):
         _check(s._uint(f+0x80)==mask if mask else s._uint(f+0x44)==1)
 
 
-def _team(s,identity):
+def _station_menu(s,pc,movie):
+    """Only the native Fast Travel screen may be open on the local host."""
+    manager = tp._identity(s,s._uint(pc+0x11C8),"WillowGFxUIManager")
+    ptr,n,cap = s._unpack("III",manager+0x58)
+    _check(ptr and not ptr%4 and n==1 and 1<=cap<=128 and s._uint(ptr)==movie,_BUSY)
+    tp._identity(s,movie,"FastTravelStationGFxMovie")
+    _check(s._uint(movie+0x260)==pc,_HOST)
+
+
+def _team(s,identity,*,movie=0):
     _,pc,pawn,world,gri = identity
     host = s._uint(pc+0x194)
     _check(party_gate._host(s)==(world,gri,pc,host) and s._uint(pc+0x190)==pawn,_HOST)
@@ -87,6 +97,9 @@ def _team(s,identity):
         # bGFxMenuOpen is a byte. A guest with stacked menus can report 2.
         _check(flag in (0,1,2),_BUSY)
         if flag:
+            if pri==host and movie and flag==1:
+                _station_menu(s,pc,movie)
+                continue
             _check(pri!=host,"Chiudi i tuoi menu e mira all’uscita.")
             menus.append((pri,flag))
     return tuple(team),tuple(menus)
@@ -98,14 +111,21 @@ def _travel_state(s,game):
     return countdown,post,station,initiator
 
 
-def _idle_station(s,game):
-    # BL2 can leave a LevelTravelStationDefinition behind after the player
-    # arrives. Check the two timers, behaviour, event interface and instigator
-    # in the same read. A station alone does not mean a countdown has started.
+def _idle_station(s,game,pc=0):
+    # BL2 retains the previous stop. A denied Fast Travel can also retain
+    # the host as instigator, even with both counters and both timers idle.
     countdown,post,behavior,event,interface,station,initiator = s._unpack("7I",game+0x48C)
-    _check(not (countdown or post or behavior or event or interface or initiator),_BUSY)
+    _check(not (countdown or post or behavior or event or interface),_BUSY)
     if station:
-        tp._identity(s,station,"LevelTravelStationDefinition")
+        tp._identity(s,station)
+        _check(s._class(station) in ("LevelTravelStationDefinition","FastTravelStationDefinition"))
+    if initiator:
+        _check(initiator==pc and station and s._class(station)=="FastTravelStationDefinition",_BUSY)
+        ptr,n,cap = s._unpack("III",game+0xAC)
+        _check(n<=cap<=256 and (not n or (ptr and not ptr%4)),_BUSY)
+        for i in range(n):
+            name = mission_use._key(s,s._uint(ptr+28*i+4))
+            _check(name not in ("travelcountdown","travelpostcountdown"),_BUSY)
     return station
 
 
@@ -117,7 +137,7 @@ def _snapshot(s,steam):
     identity,pos = tp._world(s,shared=True)
     (_,level,_,_),pc,_,world,_ = identity
     game = tp._identity(s,s._uint(world+0x398),"WillowCoopGameInfo")
-    idle = _idle_station(s,game)
+    idle = _idle_station(s,game,pc)
     members,menus = _team(s,identity)
     target = s._uint(pc+0xCA4)
     _check(target and s._class(target)=="LevelTravelStation",_AIM)
@@ -130,7 +150,7 @@ def _snapshot(s,steam):
     ticket = Ticket(station.label,identity,game,station.key,members,menus,idle)
     mission_use._prompt(s,identity[1:4],ticket,level_exit=True)
     mission_use._bindings(s,pc)
-    _check(tp._world(s,shared=True)[0]==identity and _idle_station(s,game)==idle)
+    _check(tp._world(s,shared=True)[0]==identity and _idle_station(s,game,pc)==idle)
     return ticket
 
 
@@ -197,14 +217,17 @@ def _watch_travel(s,ticket,stop,on_countdown=None):
             return "Caricamento rilevato. Verifica l’arrivo in gioco."
         _check(s._uint(world+0x398)==ticket.game)
         _check(live.in_foreground(s.pid),"Mantieni BL2 in primo piano fino al termine del conto alla rovescia.")
-        members,menus = _team(s,ticket.identity)
+        members,menus = _team(s,ticket.identity,movie=ticket.movie)
         _check(members==ticket.members)
         if menus:
             return "BL2 segnala di nuovo un menu aperto. Nessun altro comando inviato."
         countdown,post,station,initiator = _travel_state(s,ticket.game)
         _check(not initiator or initiator==pc,"Un altro giocatore sta avviando il viaggio.")
+        if ticket.movie and (countdown or post):
+            _check(station==ticket.station[4],"La destinazione della stazione è cambiata.")
         if station and station not in ticket.station[4:6]:
-            _check(station==ticket.idle_station and not (countdown or post or initiator),
+            _check(station==ticket.idle_station and not (countdown or post)
+                   and (not initiator or (last_active is None and _idle_station(s,ticket.game,pc)==station)),
                    "BL2 ha selezionato un’altra uscita.")
         # Level exits can leave TravelInstigator empty for the entire countdown.
         # In that case the active station must belong to the confirmed pair.
@@ -215,8 +238,8 @@ def _watch_travel(s,ticket,stop,on_countdown=None):
                 on_countdown(ticket)
                 on_countdown = None
         elif last_active is None:
-            if now-start >= _START_WINDOW:
-                return "Nessun conto alla rovescia rilevato per questa uscita. Verifica il messaggio in BL2."
+            if now-start >= (.8 if ticket.movie else _START_WINDOW):
+                return "Nessun conto alla rovescia rilevato. Verifica il messaggio in BL2."
         elif now-last_active >= _QUIET_WINDOW:
             return "Conto alla rovescia interrotto. Caricamento non rilevato."
         if now-start >= _WATCH_LIMIT:
@@ -256,6 +279,78 @@ def capture_key(steam,controller):
             return None
         _layout(s,ticket.members[0][0])
         return ticket
+
+
+def _station_choice(s,steam,controller,movie,index,destination):
+    """Recheck the native extActivate row. Headings have null definitions."""
+    _check(steam.get("role")=="host" and steam.get("status")=="running"
+           and steam.get("build")=="9218157" and s.pid==steam.get("pid"),_HOST)
+    if steam.get("console_f6"):
+        _check(willow_console.closed(s),"Chiudi la console F6 prima di cambiare mappa.")
+    identity,pos = tp._world(s,shared=True)
+    (_,level,_,_),pc,_,world,_ = identity
+    _check(pc==controller,_HOST)
+    _station_menu(s,pc,movie)
+    _check(s._uint(pc+0x1598)==movie and not s._uint(movie+0x3CC)&2,_BUSY)
+    terminal = tp._identity(s,s._uint(movie+0x1FC),"FastTravelStation")
+    _check(stations._actor(s,terminal,world,stations._levels(s,world,level))
+           and not s._uint(terminal+0xB8)&4
+           and dist(pos,s._unpack("fff",terminal+0x60))<=min(600,s._unpack("f",pc+0x7F8)[0]),
+           "Avvicinati alla stazione Fast Travel.")
+    source = tp._identity(s,s._uint(terminal+0x424),"FastTravelStationDefinition")
+    ptr,n,cap = s._unpack("III",movie+0x46C)
+    _check(type(index) is int and ptr and not ptr%4 and 0<=index<n<=cap<=512
+           and destination and s._uint(ptr+4*index)==destination,
+           "Destinazione Fast Travel non verificata.")
+    tp._identity(s,destination,"FastTravelStationDefinition")
+    _check(destination!=source and not s._uint(destination+0x74)&2,"Scegli una stazione di arrivo diversa.")
+    game = tp._identity(s,s._uint(world+0x398),"WillowCoopGameInfo")
+    idle = _idle_station(s,game,pc)
+    members,menus = _team(s,identity,movie=movie)
+    key = (world,level,terminal,index,destination)
+    return Ticket("Fast Travel",identity,game,key,members,menus,idle,movie)
+
+
+def prepare_station(steam,controller,movie,index,destination):
+    """Run on the game thread immediately before BL2 handles one confirmation.
+
+    Never press E, choose a row, close the host's UI or start a trip here.
+    The worker owns restoration only after a fully validated handoff.
+    """
+    _check(live.in_foreground(steam["pid"]))
+    args = steam,controller,movie,index,destination
+    with live._session(steam["folder"],change=True,serialize=False) as s:
+        ticket = _station_choice(s,*args)
+        _layout(s,s._uint(controller+0x194))
+        changed = []
+        try:
+            for pri,depth in ticket.menus:
+                _check(s._uint(pri+0x34)==s._uint(s._uint(controller+0x194)+0x34))
+                _flag(s,pri,depth,0,changed)
+            current = _station_choice(s,*args)
+            _check(not current.menus and current.members==ticket.members
+                   and current.station==ticket.station and current.identity==ticket.identity
+                   and current.game==ticket.game and current.idle_station==ticket.idle_station
+                   and live.in_foreground(s.pid))
+            return ticket
+        except BaseException:
+            _restore(s,ticket,changed)
+            raise
+
+
+def watch_station(steam,ticket,stop,on_countdown):
+    """Observe only the native trip. No second request even after a timeout."""
+    _check(type(ticket) is Ticket and ticket.movie and steam.get("role")=="host",_HOST)
+    with live._session(steam["folder"],serialize=False) as s:
+        _check(s.pid==steam["pid"] and ticket.identity[0][0]==tp._process(s))
+        return _watch_travel(s,ticket,stop,on_countdown)
+
+
+def restore_station(steam,ticket):
+    if ticket.menus:
+        with live._session(steam["folder"],change=True,serialize=False) as s:
+            _check(s.pid==steam["pid"] and ticket.identity[0][0]==tp._process(s))
+            _restore(s,ticket,dict(ticket.menus))
 
 
 def intercepted(steam,ticket,stop,pressed_at,on_countdown=None):
@@ -304,7 +399,7 @@ def attempt_key(steam,stop,pressed_at):
                     return ""
                 released = not down
                 now = time.monotonic()
-                if now >= deadline or _idle_station(s,ticket.game)!=ticket.idle_station:
+                if now >= deadline or _idle_station(s,ticket.game,ticket.identity[1])!=ticket.idle_station:
                     return ""
                 if released and now-pressed_at >= _NATIVE_WAIT:
                     break

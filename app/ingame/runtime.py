@@ -151,6 +151,11 @@ class Runtime:
             self._queue.put((action,value,monotonic()))
             return True
 
+    def _can_travel(self):
+        return (self._exit_key and self._role=="host" and self._worker.is_alive()
+                and not (self._busy or self._closing or self._stopping)
+                and not self._core.single_active)
+
     def intercept_exit(self,controller):
         """Only consume a verified host exit blocked by a guest menu.
 
@@ -158,12 +163,8 @@ class Runtime:
         worker revalidates the whole ticket after E is released. Its own use of
         the exit passes through here untouched while the slot is occupied.
         """
-        def available():
-            return (self._exit_key and self._role=="host"
-                    and not (self._busy or self._closing or self._stopping)
-                    and not self._core.single_active)
         with self._lock:
-            if not available():
+            if not self._can_travel():
                 return False,""
         pressed = monotonic()
         try:
@@ -177,12 +178,52 @@ class Runtime:
         if not ticket:
             return False,""
         with self._lock:
-            if not available():
+            if not self._can_travel():
                 return False,""
             self._busy = "assist_exit"
             self._interrupt.clear()
             self._queue.put(("assist_exit",ticket,pressed))
             return bool(ticket.menus),""
+
+    def intercept_station(self,controller,movie,index,destination):
+        """Only native Fast Travel confirmation enters here, never opening the list."""
+        with self._lock:
+            if not self._can_travel():
+                return False,""
+        try:
+            data = dict(self._probe())
+            if data.get("pid")!=os.getpid():
+                return False,""
+            data["role"] = "host"
+            with self._lock:
+                if not self._can_travel():
+                    return False,""
+                # Synchronous, non-serialized preflight before BL2 tests the
+                # group. The queue receives only plain data and a scalar ticket.
+                ticket = party_exit.prepare_station(data,controller,movie,index,destination)
+                try:
+                    self._busy = "station_exit"
+                    self._interrupt.clear()
+                    self._queue.put(("station_exit",(data,ticket),monotonic()))
+                except BaseException:
+                    self._busy = ""
+                    party_exit.restore_station(data,ticket)
+                    raise
+            return True,""
+        except Exception as exc:
+            return False,_message(exc)
+
+    def _finish_station(self,data,ticket):
+        self._ticket = None
+        try:
+            if (self._interrupt.is_set() or self._closing or self._stopping
+                    or not self._exit_key or self._role!="host"):
+                return
+            message = party_exit.watch_station(data,ticket,self._interrupt,self._fast_travel.arm)
+        finally:
+            self._fast_travel.cancel()
+            party_exit.restore_station(data,ticket)
+        self._emit("station_exit",message)
 
     def service_travel(self,get_pc):
         return self._fast_travel.update(get_pc)
@@ -330,8 +371,10 @@ class Runtime:
 
     def _run(self):
         try:
-            while not self._closing:
-                if not self._stopping and self._queue.empty():
+            # close() queues a sentinel under the same lock as station handoff.
+            # Drain a pending station even on shutdown so its cleanup always runs.
+            while True:
+                if not self._closing and not self._stopping and self._queue.empty():
                     self._monitor()
                 delay = (max(0.,self._next_tick-monotonic())
                          if self._core.active or self._exit_key else None)
@@ -339,12 +382,16 @@ class Runtime:
                     item = self._queue.get(timeout=delay)
                 except Empty:
                     continue
-                if item is None or self._closing:
+                if item is None:
                     break
                 action,value,pressed = item
                 self._result = None
                 try:
-                    if action=="stop":
+                    if action=="station_exit":
+                        self._finish_station(*value)
+                    elif self._closing:
+                        continue
+                    elif action=="stop":
                         self._stop(action)
                     elif not self._stopping:
                         self._dispatch(action,value,pressed)

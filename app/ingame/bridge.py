@@ -70,6 +70,7 @@ class Bridge:
         self._bind("WillowGame.WillowUIInteraction:InputKey",self._input)
         self._bind("WillowGame.FrontendGFxMovie:SharedHandleInputKey",self._frontend,required=False)
         self._bind("WillowGame.StatusMenuExGFxMovie:HandleMapInputKey",self._map_key,required=False)
+        self._bind("WillowGame.FastTravelStationGFxMovie:extActivate",self._station,required=False)
         self._bind("Engine.PlayerController:PlayerTick",self._tick,post=True)
         if not self.commands.has_command("bl2"):
             self.registered = self.commands.add_command("bl2",self._command)
@@ -254,6 +255,45 @@ class Bridge:
             if reason:
                 self.log.warning("BL2 Mod | Viaggio con E | "+reason)
 
+    def _station(self,movie,args):
+        """Observe the host's destination confirmation. BL2 always handles the original call."""
+        state = self.menu.state
+        if (not state or not state.exit_key or state.role!="host" or self.controls.opened
+                or self.pending or self.waiting or self.target or self.menu.visible):
+            return
+        prefix = "BL2 Mod | Viaggio rapido | "
+        try:
+            pc = self._pc()
+            controller = pc._get_address()
+            owner = movie.WPCOwner
+            # The station itself is a native menu, so bGFxMenuOpen is expected here.
+            if (not controller or owner is None or owner._get_address()!=controller
+                    or pc.bIsTyping or movie.bClosing):
+                self.log.warning(prefix+"menu dell’host non confermato")
+                return
+            index = args.LocationIndex
+            stations = movie.LocationStationDefinitions
+            if type(index) is not int or not 0<=index<len(stations):
+                self.log.warning(prefix+"indice della destinazione non valido")
+                return
+            station = stations[index]
+            if (station is None or station.Class.Name!="FastTravelStationDefinition"
+                    or station.bSendOnly):
+                self.log.warning(prefix+"destinazione non disponibile")
+                return
+            screen,destination = movie._get_address(),station._get_address()
+            if not screen or not destination:
+                self.log.warning(prefix+"menu o destinazione non validi")
+                return
+            prepared,reason = self.runtime.intercept_station(controller,screen,index,destination)
+        except Exception as exc:
+            self.log.warning(prefix+"verifica non riuscita · "+type(exc).__name__)
+            return
+        if prepared:
+            self.log.info(prefix+"destinazione verificata, attendo il conto alla rovescia")
+        else:
+            self.log.warning(prefix+(reason or "assistenza non disponibile"))
+
     def _frontend(self,obj,args):
         return self._key(args.ukey,args.uevent)
 
@@ -350,6 +390,8 @@ class Bridge:
         for reply in self.runtime.drain():
             if reply.action=="assist_exit":
                 self.log.info("BL2 Mod | Viaggio con E | "+reply.message)
+            elif reply.action=="station_exit":
+                self.log.info("BL2 Mod | Viaggio rapido | "+reply.message)
             if self.target and reply.action=="travel" and self.destination is None:
                 self._map_preview(reply)
                 continue

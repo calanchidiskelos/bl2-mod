@@ -308,13 +308,13 @@ class Menu:
 
     def _session(self):
         enable = not self.state.exit_key
-        return self._page("Cambio mappa in gruppo",self._who()+"\nMira all’uscita e attendi il comando Spostamento.",[
+        return self._page("Cambio mappa in gruppo",self._who()+"\nCon E usa un’uscita o scegli la destinazione alla stazione Fast Travel.",[
             ("Verifica l’uscita e cambia mappa",self._exit),
             ("Viaggio con E  ·  "+_flag(self.state.exit_key),
              partial(self._instant,"exit_key",enable,self._session))
         ],self._movement,tips=(
-            "Verifica la destinazione prima di spostare l’intera squadra.",
-            "Avvisa i compagni e premi E all’uscita. Prova a saltare i numeri intermedi anche con un compagno nei menu."))
+            "Solo per le uscite dirette. Mira a [E] Spostamento e verifica dove andrà la squadra.",
+            "Accelera il viaggio anche con compagni nei menu. Avvisali prima di confermare. Attendi la fine di scambi e salvataggi."))
 
     def _exit(self):
         reason = self._denied("exit",None)

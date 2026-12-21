@@ -237,6 +237,148 @@ class ExitTests(unittest.TestCase):
         self.keys.press.assert_called_once_with("use")
         self.assertEqual(s.memory,before)
 
+    def fast_station(self):
+        # Native UI on the host. A rejected trip has left a different station
+        # and the host in GameInfo, but only the ordinary Timer is running.
+        s = self.s
+        self.manager = s.add("WillowGFxUIManager")
+        self.movie = s.add("FastTravelStationGFxMovie")
+        self.terminal = s.add("FastTravelStation")
+        self.source = s.add("FastTravelStationDefinition")
+        self.arrival = s.add("FastTravelStationDefinition")
+        self.old = s.add("FastTravelStationDefinition")
+        s.memory.update({s.pc+0xCA4:0,s.pc+0x11C8:self.manager,s.pc+0x1598:self.movie,
+                         self.movie+0x260:s.pc,self.movie+0x1FC:self.terminal,
+                         self.terminal+0xE0:s.world,self.terminal+0x28:s.level,
+                         self.terminal+0x424:self.source,s.pri+ex._MENU:1,
+                         self.game+0x4A0:self.old,self.game+0x4A4:s.pc})
+        s.fill(self.terminal+0x60,(361.,20.,90.))
+        s.fill(self.manager+0x58,(0x14000,1,2))
+        s.memory[0x14000] = self.movie
+        s.fill(self.movie+0x46C,(0x15000,4,8))
+        s.fill(0x15000,(0,self.source,self.arrival,self.old))
+        s.fill(self.game+0xAC,(0x16000,1,4))
+        self.timer_name = self.enterContext(patch.object(ex.mission_use,"_key",return_value="timer"))
+        self.confirm = self.steam,s.pc,self.movie,2,self.arrival
+
+    def test_station_uses_only_the_chosen_row_and_leaves_the_host_screen_intact(self):
+        self.fast_station()
+        s = self.s
+        s.memory[s.guest+ex._MENU] = 2
+        with self.assertRaises(PatchError):
+            ex._team(s,ex.tp._world(s,shared=True)[0])
+        before = s.memory.copy()
+        ticket = ex.prepare_station(*self.confirm)
+        self.assertEqual(ticket.station[4:],(self.arrival,))
+        self.assertEqual(ticket.menus,((s.guest,2),))
+        self.assertEqual(s.writes,[0])
+        self.assertEqual(s._uint(s.pri+ex._MENU),1)
+        arm = Mock()
+        def wait(_):
+            self.assertEqual(s.writes,[0])
+            if self.stop.wait.call_count==2:
+                s.memory.update({self.game+0x48C:4,self.game+0x4A0:self.arrival})
+            if self.stop.wait.call_count==3:
+                s.memory.update({s.pri+ex._MENU:0,s.pc+0x1598:0,0x14000:0})
+            if self.stop.wait.call_count==4:
+                s.memory[s.world+0x418]=1
+            return False
+        self.stop.wait.side_effect = wait
+        self.assertIn("Caricamento",ex.watch_station(self.steam,ticket,self.stop,arm))
+        arm.assert_called_once_with(ticket)
+        ex.restore_station(self.steam,ticket)
+        self.assertEqual(s.writes,[0,2])
+        self.assertEqual(s._uint(s.guest+ex._MENU),before[s.guest+ex._MENU])
+        self.keys.press.assert_not_called()
+        self.prompt.assert_not_called()
+
+    def test_headers_other_controllers_and_invalid_stations_never_mask_a_guest(self):
+        self.fast_station()
+        s = self.s
+        for pc,movie,index,dest in (
+                (s.ally,self.movie,2,self.arrival),(s.pc,self.movie,0,0),
+                (s.pc,self.movie,1,self.source),(s.pc,self.movie,-1,self.old),
+                (s.pc,self.movie,4,self.arrival),(s.pc,self.movie,2,self.old)):
+            with self.assertRaises(PatchError):
+                ex.prepare_station(self.steam,pc,movie,index,dest)
+        for field,value in ((self.manager+0x5C,2),(0x14000,s.pc),(self.movie+0x260,s.ally),
+                            (s.pc+0x1598,0),(self.movie+0x3CC,2),(s.pri+ex._MENU,2),
+                            (self.terminal+0x60,920.),(self.terminal+0xB8,4),
+                            (self.arrival+0x74,2),(self.game+0x4A4,s.ally),
+                            (self.game+0x48C,1),(self.game+0x490,1),(self.game+0x494,1),
+                            (s.world+0x370,3),(s.world+0x418,1),
+                            (s.guest+0x3DC,0x30),(s.ally+0x15F0,1),(s.gri+0x310,1)):
+            with self.subTest(field=field),patch.dict(s.memory,{field:value}),self.assertRaises(PatchError):
+                ex.prepare_station(*self.confirm)
+        for name in ("travelcountdown","travelpostcountdown"):
+            self.timer_name.return_value = name
+            with self.assertRaises(PatchError):
+                ex.prepare_station(*self.confirm)
+        self.assertFalse(s.writes)
+        self.keys.press.assert_not_called()
+
+    def test_station_revalidates_before_returning_to_native_activation(self):
+        self.fast_station()
+        def change(*args):
+            ok = self.write(*args)
+            self.s.memory[0x15008] = self.old
+            return ok
+        self.s._put = change
+        with self.assertRaises(PatchError):
+            ex.prepare_station(*self.confirm)
+        self.assertEqual(self.s.writes,[0,1])
+        self.keys.press.assert_not_called()
+
+    def test_station_timeout_restores_without_retry_and_does_not_accelerate_another_trip(self):
+        self.fast_station()
+        s = self.s
+        arm = Mock()
+        ticket = ex.prepare_station(*self.confirm)
+        self.assertIn("Nessun conto",ex.watch_station(self.steam,ticket,self.stop,arm))
+        ex.restore_station(self.steam,ticket)
+        self.assertEqual(s.writes,[0,1])
+        for field,other in ((self.game+0x4A0,self.old),(self.game+0x4A4,s.ally),
+                            (self.game+0x4A0,0),(0x14000,s.pc)):
+            with patch.dict(s.memory):
+                ticket = ex.prepare_station(*self.confirm)
+                s.memory[self.game+0x48C] = 4
+                s.memory[self.game+0x4A0] = self.arrival
+                s.memory[field] = other
+                with self.assertRaises(PatchError):
+                    ex.watch_station(self.steam,ticket,self.stop,arm)
+                ex.restore_station(self.steam,ticket)
+                self.assertEqual(s.writes[-2:],[0,1])
+        self.keys.press.assert_not_called()
+        arm.assert_not_called()
+
+    def test_station_never_writes_to_another_level_or_over_a_new_guest_menu(self):
+        self.fast_station()
+        s = self.s
+        for field,value in ((s.guest+ex._MENU,2),(s.world+0x420,s.layer)):
+            with patch.dict(s.memory):
+                s.writes.clear()
+                ticket = ex.prepare_station(*self.confirm)
+                s.memory[field] = value
+                ex.restore_station(self.steam,ticket)
+                self.assertEqual(s.writes,[0])
+                self.assertEqual(s.memory[field],value)
+
+    def test_station_without_guest_menus_and_direct_exit_after_failed_station(self):
+        self.fast_station()
+        s = self.s
+        s.memory[s.guest+ex._MENU] = 0
+        ticket = ex.prepare_station(*self.confirm)
+        self.assertFalse(ticket.menus)
+        arm = Mock()
+        with patch.dict(s.memory,{self.game+0x48C:4,self.game+0x4A0:self.arrival}):
+            ex.watch_station(self.steam,ticket,self.stop,arm)
+        arm.assert_called_once_with(ticket)
+        ex.restore_station(self.steam,ticket)
+        s.memory.update({s.pri+ex._MENU:0,s.pc+0xCA4:self.station})
+        self.assertEqual(ex.capture_key(self.steam,s.pc).idle_station,self.old)
+        self.assertFalse(s.writes)
+        self.keys.press.assert_not_called()
+
     def test_new_travel_or_change_of_menu_after_preflight_never_replayed(self):
         s = self.s
         ticket = ex.capture_key(self.steam,s.pc)

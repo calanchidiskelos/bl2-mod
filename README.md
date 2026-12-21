@@ -1,4 +1,4 @@
-# BL2 Mod 0.7.6
+# BL2 Mod 0.7.7
 
 Menu interno sperimentale per **Borderlands 2 su Steam, Windows, build 9218157**. Il desktop serve per installare, verificare, aggiornare e rimuovere i file. Durante la partita basta avviare il gioco da Steam.
 
@@ -49,7 +49,10 @@ Le tabelle condivise modificate dall’host si applicano anche se il colpo final
 - **F8 → 4 → 1** apre Teletrasporto anche con la mappa chiusa. Scegli un **Rombo** o **Rombo zona** della missione seguita e conferma. Le righe con un trattino spiegano perché manca un arrivo verificato. Se cambi obiettivo usa **Aggiorna**. L’elenco include anche uscite, stazioni, Catch-A-Ride, registrazioni ECHO e ritorno alla partenza quando disponibili. In cooperativa si sposta solo l’host. Il teletrasporto può saltare eventi o portarti vicino a ostacoli.
 - Nella mappa di BL2 evidenzia un rombo, un obiettivo di zona, una stazione, un’uscita o un Catch-A-Ride. Con il nome visibile premi **T** e conferma entro 15 secondi mantenendo la selezione. Deve esserci una sola corrispondenza con un punto di arrivo verificato.
 - **F8 → 4 → 2** offre Noclip fino alla disattivazione o al cambio di personaggio e un passaggio stretto per 8 secondi. Premi F8 su terreno libero per fermare Noclip.
-- **F8 → 4 → 3** apre **Cambio mappa in gruppo**. Con **Viaggio con E** su ON, chiudi i tuoi menu, mira a un’uscita con **[E] Spostamento**, premi e rilascia E una volta e mantieni la mira. Se un compagno ha un menu aperto, la mod verifica l’uscita e prova un solo viaggio. Quando BL2 avvia il conto, la mod accelera il timer verificato di 32 volte e prova a saltare all’ultimo numero. Può apparire brevemente una cifra. Se il campo è di sola lettura resta l’accelerazione. Se il timer è diverso, resta la durata normale. BL2 gestisce il passaggio finale e il caricamento. Lo spostamento riguarda l’intera squadra e può interrompere i menu dei compagni. Attendi la fine di scambi e salvataggi. L’opzione è riservata alle uscite tra zone.
+- **F8 → 4 → 3 → 2** attiva o disattiva **Viaggio con E** per l’host in cooperativa. Lo spostamento riguarda l’intera squadra e può interrompere i menu dei compagni. Avvisali e attendi la fine di scambi e salvataggi.
+  - **Uscita diretta**. Chiudi i tuoi menu, mira a **[E] Spostamento**, premi e rilascia E una volta e mantieni la mira.
+  - **Stazione Fast Travel**. Premi E per aprire l’elenco, scegli la destinazione e confermala in BL2. Puoi scorrere o chiudere l’elenco liberamente. La mod interviene solo alla conferma di una destinazione diversa dalla stazione di partenza. Non invia un secondo comando.
+  - La mod prova a consentire il viaggio anche con un compagno nei menu. Quando BL2 avvia il conto verso la destinazione verificata, accelera il timer di 32 volte e prova a saltare all’ultimo numero. Può apparire brevemente una cifra. Se il campo è di sola lettura resta l’accelerazione. Se il timer è diverso resta la durata normale. BL2 gestisce il passaggio finale e il caricamento.
 
 ## Missioni e gestione mod
 
