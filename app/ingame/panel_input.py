@@ -31,7 +31,29 @@ class PanelInput:
     def close(self):
         self.opened = False
         self._count = self.index = 0
-        self.cursor = None
+        self.cursor = self._native = None
+
+    @property
+    def drawn_cursor(self):
+        return self.cursor if self._native is None else None
+
+    def pointer(self, point, *, click=False):
+        """None uses game axes. An empty tuple means the pointer is outside BL2."""
+        if not self.opened:
+            return
+        if point is None:
+            if self._native is not None:
+                self.cursor = self._native = None
+            return
+        # A stationary system pointer must not undo arrow/wheel navigation
+        # or move focus to Confirm when the page changes under it.
+        if point == self._native and not click:
+            return
+        self._native = point
+        self.cursor = point or None
+        hover = self._hover()
+        if hover is not None:
+            self.index = hover
 
     def _hover(self):
         if self.cursor is None:
@@ -98,6 +120,8 @@ class PanelInput:
             return True
         name = key.casefold()
         if name in ("mousex", "mousey"):
+            if self._native is not None:
+                return True
             x,y = self.cursor or (380., 169.+self.index*62)
             if name == "mousex":
                 x = min(759., max(0., x+delta))

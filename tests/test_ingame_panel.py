@@ -130,7 +130,7 @@ class PanelTests(unittest.TestCase):
                 state = c.state
                 self.panel.draw(c,self.page,3,(380,142+3*62+27))
                 self.assertEqual(c.state,state)
-                scale = min(w/840,h/648,1.8)
+                scale = min(w/840,h/648,max(1.,min(w/1400,h/790)),1.6)
                 left,top = (w-760*scale)/2,(h-560*scale)/2
                 main = max((d for d in c.calls if not d.text and d.rgba[3]==255),
                            key=lambda d:d.w*d.h)
@@ -151,10 +151,46 @@ class PanelTests(unittest.TestCase):
                     self.assertIn(text,labels)
                 self.assertNotIn("Solo con Gaige",labels)
                 selected = labels["Teletrasporto"]
-                for pointer in c.calls[-2:]:
-                    self.assertEqual(pointer.w,pointer.h)
-                    self.assertEqual(pointer.x+pointer.w/2,w/2)
-                    self.assertAlmostEqual(pointer.y+pointer.h/2,selected.y+selected.h/2,delta=1)
+                for pointer in c.calls[-4:]:
+                    self.assertNotEqual(pointer.w,pointer.h)
+                    self.assertEqual(pointer.x+pointer.w//2,w/2)
+                    self.assertAlmostEqual(pointer.y+pointer.h//2,selected.y+selected.h/2,delta=1)
+                x,y = self.panel.point(w,h,.5,(selected.y+selected.h/2)/h)
+                self.assertAlmostEqual(x,380)
+                self.assertAlmostEqual(y,142+3*62+27,delta=1)
+
+    def test_subtitle_font_smaller_sizes_and_compact_home_at_bl2_window_size(self):
+        body = Font()
+        body.height = 33
+        engine = SimpleNamespace(SubtitleFont=body,MediumFont=self.face)
+        with patch.object(sys.modules["unrealsdk"],"find_object",return_value=engine):
+            c = Canvas(1600,896)
+            before = c.state
+            self.panel.draw(c,self.page,0,None)
+            self.assertEqual(c.state,before)
+            self.assertIs(self.panel._font(),body)
+            self.assertEqual(self.panel.face_name,"sottotitoli")
+            labels = {d.text:d for d in c.calls if d.text}
+            self.assertLessEqual(max(d.w for d in c.calls),865)
+            self.assertEqual(labels["Nemici e bottino"].h,24)
+            self.assertEqual(labels["Seleziona una voce."].h,20)
+            self.assertLess(labels["Giocatore singolo"].y,labels["Seleziona una voce."].y)
+            self.assertNotIn("/   MOD E STRUMENTI",labels)
+            c = Canvas(3840,2160)
+            self.panel.draw(c,self.page,0,None)
+            self.assertLessEqual(max(d.h for d in c.calls if d.text),33)
+
+    def test_narrow_viewport_preserves_long_subpage_message_and_warning(self):
+        c = Canvas(1024,600)
+        page = replace(self.page,title="Stato delle mod",
+                       message="In singolo\nBottoni 1 e 2\nAttendi il caricamento.\nUltima riga",
+                       buttons=("Nemici e bottino ×3  ·  PARZIALE","Indietro"))
+        self.panel.draw(c,page,0,None)
+        labels = {d.text:d for d in c.calls if d.text}
+        self.assertIn("Ultima riga",labels)
+        self.assertLess(labels["Ultima riga"].y+labels["Ultima riga"].h,labels["PARZIALE"].y)
+        self.assertLess(labels["Nemici e bottino x3"].x+labels["Nemici e bottino x3"].w,
+                        labels["PARZIALE"].x)
 
     def test_repeated_frame_redraws_every_operation_and_moves_cursor_without_remeasuring(self):
         c = Canvas()
@@ -167,11 +203,11 @@ class PanelTests(unittest.TestCase):
         self.assertEqual(c.calls,first+first)
         c.calls.clear()
         self.panel.draw(c,replace(self.page),0,(17,39))
-        self.assertEqual(c.calls[:-2],first)
+        self.assertEqual(c.calls[:-4],first)
         old = c.calls[-1]
         c.calls.clear()
         self.panel.draw(c,self.page,0,(717,489))
-        self.assertEqual(c.calls[:-2],first)
+        self.assertEqual(c.calls[:-4],first)
         self.assertGreater(c.calls[-1].x,old.x)
         self.assertGreater(c.calls[-1].y,old.y)
         self.assertEqual(c.measures,measured)

@@ -1,4 +1,4 @@
-# BL2 Mod 0.7.4
+# BL2 Mod 0.7.5
 
 Menu interno sperimentale per **Borderlands 2 su Steam, Windows, build 9218157**. Il desktop serve per installare, verificare, aggiornare e rimuovere i file. Durante la partita basta avviare il gioco da Steam.
 
@@ -13,7 +13,9 @@ Il caricatore locale, UnrealSDK e Python vengono caricati nel processo del gioco
 
 ## Interruttori F8
 
-Le mod partono **OFF**. Premi il numero accanto a una voce per attivarla, disattivarla o aprirla. Puoi anche usare le frecce e **Invio** oppure muovere il puntatore del pannello e fare clic. Per le azioni con conferma, il numero seleziona la risposta e **Invio** la conferma. **Esc** torna indietro e **F8** chiude il pannello. In cooperativa solo l’host può attivare le modifiche. Prima di attivarle avvisa la squadra.
+Le mod partono **OFF**. Premi il numero accanto a una voce per attivarla, disattivarla o aprirla. Puoi anche usare le frecce e **Invio** oppure fare clic sulla voce. Per le azioni con conferma, il numero seleziona la risposta e **Invio** la conferma. **Esc** torna indietro e **F8** chiude il pannello. In cooperativa solo l’host può attivare le modifiche. Prima di attivarle avvisa la squadra.
+
+F8 usa la freccia di Windows quando è visibile. Quando BL2 la nasconde, muovendo il mouse compare un piccolo mirino nel pannello. Il menu compatto usa il carattere dei sottotitoli di BL2 quando disponibile. Le dimensioni dei sottotitoli e dell’interfaccia del gioco restano invariate.
 
 - **Nemici e bottino ×3** unisce aumento dei nemici comuni, varianti, estrazioni di equipaggiamento, filtro casuale dal blu in su e raccolta automatica delle risorse compatibili. Il profilo è fisso. Le vecchie preferenze del programma desktop vengono ignorate.
 - **Raduno con un giocatore** (prima **Basta Uno**) si attiva con **F8 → 2** prima di entrare nella zona di raduno. Basta un giocatore nei punti compatibili. Serve l’host con almeno un compagno. Durante la guida sospende la ricerca dei nuovi punti. Al cambio di mappa attende fino a un minuto e verifica di nuovo l’host e la zona. Se perde l’host o la sessione, si disattiva e indica il motivo nel pannello.

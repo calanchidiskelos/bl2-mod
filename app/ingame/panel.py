@@ -3,13 +3,14 @@ from math import isfinite
 
 from .version import VERSION
 
-_GOLD = (255,195,73)
-_TEXT = (238,244,251)
-_DIM = (177,195,214)
-_MINT = (106,235,190)
+_GOLD = (255,199,83)
+_TEXT = (240,245,251)
+_DIM = (181,198,217)
+_MINT = (96,234,186)
 _DARK = (14,21,31)
-_ROW = (30,43,59)
-_SELECTED = (52,68,85)
+_ROW = (25,36,50)
+_SELECTED = (44,61,79)
+_LINE = (49,65,84)
 # The UE3 console fonts lack a number of typographical characters.
 _GLYPHS = str.maketrans({"·":"/","←":"<-","→":"->","×":"x","…":"...","✓":"OK",
                         "’":"'","‘":"'","—":"-","–":"-","«":'"',"»":'"',"•":"/",
@@ -20,6 +21,12 @@ def _clean(text):
     return str(text).translate(_GLYPHS)
 
 
+def _placement(width,height):
+    # Keep a readable minimum at 720p. Leave more of the world visible at 900p+.
+    scale = min(width/840,height/648,max(1.,min(width/1400,height/790)),1.6)
+    return (width-760*scale)/2,(height-560*scale)/2,scale
+
+
 class _Layout:
     """Precompute text measurements and geometry, retaining no Unreal objects."""
     def __init__(self,canvas,width,height):
@@ -27,10 +34,8 @@ class _Layout:
         # BL2 requires initial XL and YL even though both are output parameters.
         # pyunrealsdk returns (Ellipsis, XL, YL) for this void function.
         self.measure = lambda value: canvas.TextSize(value,0.0,0.0)[-2:]
-        self.scale = min(width/840,height/648,1.8)
-        self.left = (width-760*self.scale)/2
-        self.top = (height-560*self.scale)/2
-        _,self.height = self.measure("Ag09")
+        self.left,self.top,self.scale = _placement(width,height)
+        _,self.height = self.measure("Ag09 ")
         if not isfinite(self.height) or self.height<1:
             raise ValueError("Font non disponibile")
 
@@ -46,11 +51,14 @@ class _Layout:
         length = self.measure(text)[0]
         if length<=0:
             return
-        factor = min(size/self.height,width/length)
         s = self.scale
-        shift = {"left":0,"center":.5,"right":1}[align]*(width-length*factor)
-        self.ops.append((True,(*color,255),round(self.left+(x+shift)*s),
-                         round(self.top+(y-self.height*factor/2)*s),text,factor*s))
+        # Snap the target line height to pixels. Never enlarge Willow's
+        # 33 px atlas, even at the largest supported panel scale.
+        limit = 1. if self.height>=30 else 1.4
+        factor = min(max(1,round(size*s))/self.height,width*s/length,limit)
+        shift = {"left":0,"center":.5,"right":1}[align]*(width*s-length*factor)
+        self.ops.append((True,(*color,255),round(self.left+x*s+shift),
+                         round(self.top+y*s-self.height*factor/2),text,factor))
 
     def paragraph(self,x,y,text,width,height,lines,size,color):
         # Wrap by measured glyph width. Reserve room for every warning before
@@ -82,61 +90,67 @@ class _Layout:
             self.text(x,center+leading*i,line,min(font_size,leading),color,width)
 
     def compose(self,page,index):
-        self.box(5,7,760,560,(0,0,0),120)
+        self.box(3,5,760,560,(0,0,0),108)
         self.box(0,0,760,560,_DARK)
-        self.box(0,0,760,4,_GOLD)
-        self.box(0,4,760,60,(21,32,46))
-        # Small stepped lightning mark, kept independent of icon fonts.
-        for i,(dx,w) in enumerate(((9,13),(6,13),(3,13),(0,22),(8,12),(7,9),(6,5))):
-            self.box(25+dx,17+i*5,w,5,_GOLD)
-        self.text(61,34,"BL2 MOD",24,_GOLD,125)
+        self.box(0,0,760,2,_GOLD)
+        self.box(24,64,712,1,_LINE)
+        self.text(26,34,"BL2 MOD",24,_GOLD,112)
+        message = page.message
         if page.title!="BL2 Mod":
-            self.box(188,20,2,28,(65,82,101))
-            self.text(207,34,page.title,23,_TEXT,490)
+            self.box(153,23,1,22,(70,90,110))
+            self.text(173,34,page.title,22,_TEXT,563)
         else:
-            self.text(191,34,"/   MOD E STRUMENTI",16,_DIM,300)
-            self.text(555,34,"v"+VERSION,16,_DIM,180,"right")
-        self.paragraph(27,66,page.message,706,70,4,19,_DIM)
+            self.text(148,35,"v"+VERSION,16,_DIM,140)
+            if len(page.buttons)==5 and "\n" in message:
+                context,message = message.split("\n",1)
+                self.text(300,34,context,18,_TEXT,434,"right")
+        self.paragraph(26,67,message,708,70,4,18,_DIM)
         for i,raw in enumerate(page.buttons):
             y = 142+i*62
             focus = i==index
             self.box(24,y,712,54,_SELECTED if focus else _ROW)
             if focus:
-                self.box(24,y,4,54,_GOLD)
-            self.box(40,y+12,30,30,_GOLD if focus else (45,61,80))
-            self.text(40,y+27,str(i+1),18,_DARK if focus else _DIM,30,"center")
+                self.box(24,y,3,54,_GOLD)
+            self.text(37,y+27,str(i+1),18,_GOLD if focus else _DIM,30,"center")
             name,sep,flag = raw.rpartition("  ·  ")
             toggle = sep and flag in ("ON","OFF")
             warning = sep and flag in ("PARZIALE","IN ATTESA")
-            self.text(87,y+27,name if toggle or warning else raw,21,_TEXT,502 if toggle or warning else 598)
+            self.text(81,y+27,name if toggle or warning else raw,21,_TEXT,507 if toggle or warning else 602)
             if warning:
                 self.box(600,y+12,119,30,(72,52,24))
                 self.text(600,y+27,flag,16,_GOLD,119,"center")
             elif toggle:
                 on = flag=="ON"
-                self.box(614,y+12,105,30,(20,78,68) if on else (23,33,46))
-                self.text(621,y+27,flag,17,_MINT if on else _DIM,43,"center")
-                self.box(671,y+20,36,14,_MINT if on else (90,105,122))
-                self.box(690 if on else 673,y+18,15,18,_TEXT if on else _DIM)
-            elif focus:
-                self.text(702,y+26,">",20,_GOLD,16,"center")
+                self.text(611,y+27,flag,17,_MINT if on else _DIM,52,"right")
+                self.box(678,y+24,36,6,(41,153,124) if on else (78,95,115))
+                self.box(704 if on else 678,y+19,10,16,_MINT if on else _DIM)
+            else:
+                self.text(699,y+26,">",20,_GOLD if focus else _DIM,16,"center")
         tips = getattr(page,"tips",())
         note = tips[index] if index<len(tips) else ""
         if note:
-            self.box(26,456,3,44,(64,94,119))
-            self.paragraph(42,451,note,690,54,3,17,_TEXT)
-        self.box(24,511,712,1,(54,71,91))
+            self.paragraph(26,451,note,708,54,3,17,_DIM)
+        self.box(24,511,712,1,_LINE)
         for x,key,label in ((25,"1-5","Voce"),(170,"INVIO","Seleziona"),
                             (397,"ESC","Indietro"),(596,"F8","Chiudi")):
             w = 67 if key=="INVIO" else 48
-            self.box(x,524,w,24,(38,51,67))
-            self.text(x,536,key,14,_GOLD,w,"center")
+            self.box(x,524,w,24,_ROW)
+            self.text(x,536,key,15,_TEXT,w,"center")
             self.text(x+w+10,536,label,16,_DIM,120)
 
 
 class Panel:
     def __init__(self):
         self._key = self._plan = self._font = None
+        self.face_name = "Canvas"
+
+    @staticmethod
+    def point(width,height,u,v):
+        """Invert the exact drawing transform, including client/canvas scaling."""
+        if width<100 or height<100:
+            return ()
+        left,top,scale = _placement(width,height)
+        return (u*width-left)/scale,(v*height-top)/scale
 
     def _face(self,canvas):
         font = self._font() if self._font else None
@@ -146,7 +160,14 @@ class Panel:
             try:
                 import unrealsdk
                 engine = unrealsdk.find_object("WillowGameEngine","Transient.WillowGameEngine_0")
-                font = engine.MediumFont or engine.GetMediumFont()
+                # MediumFont and LargeFont both resolve to the 16 px SmallFont
+                # in the Steam build. The subtitle font is already resident.
+                font = getattr(engine,"SubtitleFont",None)
+                if font is not None:
+                    self.face_name = "sottotitoli"
+                else:
+                    font = engine.MediumFont or engine.GetMediumFont()
+                    self.face_name = "standard"
                 if font is not None:
                     self._font = unrealsdk.unreal.WeakPointer(font)
             except (ImportError,RuntimeError,ValueError,AttributeError,TypeError):
@@ -182,11 +203,15 @@ class Panel:
                     rect(a,b,texture)
             if cursor is not None:
                 x,y = round(left+cursor[0]*scale),round(top+cursor[1]*scale)
-                for side,ink in ((12,_DARK),(8,_GOLD)):
-                    r = max(2,round(side*scale/2))
+                # Fine reticle only while the game hides the Windows pointer.
+                radius = max(5,round(6*scale))
+                for pad,ink in ((1,_DARK),(0,_GOLD)):
+                    r = radius+pad
                     set_color(*ink,255)
-                    set_pos(x-r,y-r,1.)
-                    rect(2*r,2*r,texture)
+                    set_pos(x-r,y-pad,1.)
+                    rect(2*r+1,2*pad+1,texture)
+                    set_pos(x-pad,y-r,1.)
+                    rect(2*pad+1,2*r+1,texture)
         finally:
             c.Font,c.bCenter = prev[:2]
             c.SetPos(*prev[2:5])

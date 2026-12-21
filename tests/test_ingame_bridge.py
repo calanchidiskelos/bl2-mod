@@ -37,6 +37,7 @@ def load_bridge():
 class BridgeTests(unittest.TestCase):
     def setUp(self):
         module = load_bridge()
+        self.pointer = self.enterContext(patch.object(module.system_pointer,"sample",return_value=None))
         self.map = module.map_target
         self.now = 10.
         module.monotonic = lambda: self.now
@@ -173,6 +174,70 @@ class BridgeTests(unittest.TestCase):
         self.assertIsNotNone(cursor)
         self.assertEqual(self.ui.panel.draw.call_args.args[2], 1)
         self.menu.select.assert_not_called()
+
+    def use_windows_mouse(self):
+        from test_ingame_panel import Canvas, load_panel
+        self.ui.panel = load_panel().Panel()
+        self.canvas = Canvas(1600,896)
+        # Visible client size 1600 x 900, Canvas 1600 x 896. Centers of rows 1 and 2.
+        self.row1 = (800/1600,324/900)
+        self.row2 = (1125/1600,394/900)
+        self.pointer.return_value = self.row2
+
+    def test_windows_arrow_is_the_only_pointer_and_tracks_click_between_frames(self):
+        self.use_windows_mouse()
+        self.draw()
+        self.pointer.assert_not_called()
+        self.press("F8")
+        self.draw()
+        self.assertEqual(self.ui.controls.index,1)
+        self.assertIsNone(self.ui.controls.drawn_cursor)
+        self.assertIn("mouse Windows",self.log.info.call_args.args[0])
+        self.assertEqual(len(self.canvas.calls),len(self.ui.panel._plan[0]))
+        self.fire("InputAxis",Key="MouseY",Delta=100.)
+        self.assertEqual(self.ui.controls.index,1)
+        self.pointer.return_value = self.row1
+        self.assertEqual(self.press("LeftMouseButton"),(self.hooks.Block,True))
+        self.tick()
+        self.menu.select.assert_called_once_with(0)
+
+    def test_native_pointer_idle_respects_keyboard_and_click_targets_real_position(self):
+        self.use_windows_mouse()
+        self.press("F8")
+        self.draw()
+        self.press("Up")
+        self.draw()
+        self.assertEqual(self.ui.controls.index,0)
+        self.press("LeftMouseButton")
+        self.tick()
+        self.menu.select.assert_called_once_with(1)
+
+    def test_native_pointer_outside_or_lost_never_clicks_last_hover(self):
+        self.use_windows_mouse()
+        self.press("F8")
+        self.draw()
+        for pos in ((.01,.36),(),None):
+            self.pointer.return_value = pos
+            self.press("LeftMouseButton")
+            self.tick()
+            self.menu.select.assert_not_called()
+        self.fire("InputAxis",Key="MouseX",Delta=7.)
+        self.draw()
+        self.assertIsNotNone(self.ui.controls.drawn_cursor)
+        self.pointer.return_value = self.row1
+        self.draw()
+        self.assertEqual(self.ui.controls.index,0)
+        self.assertIsNone(self.ui.controls.drawn_cursor)
+
+    def test_native_arrow_already_over_teleport_confirmation_keeps_cancel_selected(self):
+        self.use_windows_mouse()
+        self.preview()
+        self.draw()
+        self.draw()
+        self.assertEqual(self.ui.controls.index,0)
+        self.press("Enter")
+        self.tick()
+        self.runtime.request.assert_called_once_with("travel")
 
     def test_numeric_shortcut_opens_regular_row_on_next_tick(self):
         self.press("F8")

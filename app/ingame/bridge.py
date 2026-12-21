@@ -2,7 +2,7 @@
 from html import escape
 from time import monotonic
 
-from . import map_target
+from . import map_target, system_pointer
 from .menu import Page
 from .version import VERSION
 from .panel import Panel
@@ -23,6 +23,8 @@ class Bridge:
         self.handlers = []
         self.registered = self.stopped = False
         self.panel,self.controls = Panel(),PanelInput()
+        self.view_size = None
+        self.keep_choice = False
         self.page = self.waiting = None
         self.last_frame = self.opened_at = 0.
         self.preferred = 0
@@ -97,6 +99,7 @@ class Bridge:
         self.waiting = None
         if page is None:
             self.page = None
+            self.view_size = None
             self.controls.close()
             self.preferred = 0
             return
@@ -117,6 +120,18 @@ class Bridge:
         self.preferred = 0
         self.page = page
         self.controls.show(len(page.buttons),index)
+        self.keep_choice = page.buttons[0]=="Annulla"
+
+    def _pointer(self,*,click=False):
+        point = system_pointer.sample()
+        if point:
+            point = self.panel.point(*self.view_size,*point) if self.view_size else ()
+        previous = self.controls.index
+        self.controls.pointer(point,click=click)
+        if self.keep_choice and not click:
+            self.controls.index = previous
+        self.keep_choice = False
+        return "Windows" if point else "fuori finestra" if point==() else "gioco"
 
     def _frame(self,obj,args):
         # The worker is polled at most once per 45 ms. The Canvas is transient
@@ -131,10 +146,13 @@ class Bridge:
             self.page = self.waiting[0]
             self.controls.show(1)
         if self.page is not None:
-            self.panel.draw(args.Canvas,self.page,self.controls.index,self.controls.cursor)
+            self.view_size = args.Canvas.SizeX,args.Canvas.SizeY
+            mode = self._pointer()
+            self.panel.draw(args.Canvas,self.page,self.controls.index,self.controls.drawn_cursor)
             if first or self.opened_at:
                 self.log.info(f"BL2 Mod {VERSION} | F8 | pannello {self.seq} | "
-                              f"{args.Canvas.SizeX} x {args.Canvas.SizeY}")
+                              f"{args.Canvas.SizeX} x {args.Canvas.SizeY} | "
+                              f"mouse {mode} | font {self.panel.face_name}")
                 self.opened_at = 0.
 
     def _notice(self,msg):
@@ -174,6 +192,9 @@ class Bridge:
                 return self.hooks.Block,True
             return
         old = self.controls.index
+        if pressed and key.casefold()=="leftmousebutton" and not self.waiting:
+            # The user may have moved after the last PostRender.
+            self._pointer(click=True)
         handled,action = self.controls.key(key,int(event))
         if not handled:
             return
