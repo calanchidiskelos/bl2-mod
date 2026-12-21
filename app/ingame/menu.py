@@ -411,9 +411,22 @@ class Menu:
             return self._notice("Teletrasporto",reason,back)
         return self._request("travel",then=lambda:self._destinations(self.state.travel,back),back=back)
 
-    def _destinations(self,view,back=None):
+    def _destinations(self,view,back=None,*,retry=True):
         back = back or self._movement
-        again = partial(self._destinations,view,back)
+        # A failed scan has no origin. A valid but empty map does. Immediately
+        # after a jump, streamed destinations can also lag behind the pickups.
+        failed = view.origin is None and not view.points
+        only_echoes = view.can_return and all(p.category=="echo" for p in view.points)
+        if retry and (failed or only_echoes):
+            # Always request the list, even if this started with F7. A retry
+            # must never be allowed to jump or use a previously loaded point.
+            return self._request("travel",then=lambda:self._destinations(
+                self.state.travel,back,retry=False),back=back)
+        refresh = partial(self._travel,back)
+        if failed:
+            return self._page("Teletrasporto","Elenco non disponibile. "+_short(view.status,145),
+                              [("Aggiorna",refresh),("Indietro",back)],back)
+        again = partial(self._destinations,view,back,retry=False)
         # Show actual mission destinations first, even with no map screen open.
         diamonds = sorted((p for p in view.points if p.category=="objective"),
                           key=lambda p:(not p.allowed,p.distance))
@@ -431,14 +444,13 @@ class Menu:
             slots = max(1,slots-1)
         shown,rest = diamonds[:slots],diamonds[slots:]
         rows = [self._point_row(p,again) for p in shown]
-        tips = [p.reason for p in shown]
+        tips = [p.label+"\n"+p.reason if len(p.label)>38 else p.reason for p in shown]
         if rest:
             if groups and view.can_return:
                 groups.insert(0,("Altri rombi",rest))
             else:
                 rows.append((f"Altri rombi  ·  {len(rest)}",partial(self._points,"Altri rombi",rest,again)))
                 tips.append("")
-        refresh = partial(self._travel,back)
         rows.append((f"Registrazioni ECHO  ·  {len(echoes)}",partial(self._echoes,echoes,again,refresh)))
         tips.append("Scegli una registrazione ECHO. La raccolta resta manuale." if echoes else
                     "Nessuna registrazione ECHO attiva rilevata. Esplora la zona e premi Aggiorna.")
@@ -460,7 +472,7 @@ class Menu:
         if not view.points or not any(p.allowed for p in view.points):
             message = _short(view.status,168)
         elif not diamonds:
-            message = "Nessun rombo in questa zona. Segui una missione nel diario e premi Aggiorna."
+            message = "Nessun rombo verificato. Se il segnalino è visibile, attendi il caricamento della zona e premi Aggiorna."
         if any(not p.allowed for p in shown):
             message += "\nIl trattino indica un arrivo non verificato."
         return self._page("Teletrasporto",message,rows,back,tips=tips)

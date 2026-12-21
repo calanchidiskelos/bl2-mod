@@ -595,6 +595,327 @@ class TeleportTests(unittest.TestCase):
         s.mem.update({s.tracker+0x1DC:0, s.level+0x3C:(0x40000,1,1),
                       0x40000:(s.actor,), s.actor+0x28:s.level})
 
+    def _transition(self,fast=True,explicit=False):
+        """A last-slot transition whose diamond is offset from the station itself."""
+        s = self.s
+        kind = "FastTravelStation" if fast else "LevelTravelStation"
+        s.classes[s.actor] = kind
+        s.marker(0,(0.,0.,0.),objective=0)
+        s.slot = s.gri+0x1EC+5*24
+        s.diamond = (1096.,300.,200.)
+        s.arrival = (1270.,300.,200.)
+        s.stage,s.next_stage,s.definition,target,dest,s.walk,s.other,s.unlisted = range(0x41000,0x49000,0x1000)
+        for i,(ref,cls) in enumerate(((s.stage,"MissionObjectiveSetDefinition"),
+                (s.next_stage,"MissionObjectiveSetDefinition"),(s.definition,kind+"Definition"),
+                (target,kind+"Definition"),(dest,"StationTeleporterDestination"),
+                (s.walk,"StationTeleporterExitPoint"),(s.other,"MissionObjectiveDefinition"),
+                (s.unlisted,kind)),71):
+            s.classes[ref],s.ids[i],s.mem[ref+0x20] = cls,ref,i
+        for actor in (s.actor,s.unlisted,dest,s.walk):
+            s.mem[actor+0x28],s.mem[actor+0xE0] = s.level,s.world
+        s.component = 0x50000
+        s.ids[81],s.classes[s.component] = s.component,"LevelTransitionWaypointComponent"
+        s.journal = 0x49000
+        s.mem.update({
+            s.slot:(*s.diamond,s.actor,s.objective if explicit else 0,1),
+            s.tracker+0x194:(s.journal,1,1),s.journal:struct.pack("<IB15xI16x",s.mission,1,s.stage),
+            s.stage+0x28:s.mission,s.next_stage+0x28:s.mission,
+            s.stage+0x3C:(0x4A000,1,1),s.next_stage+0x3C:(0x4A000,1,1),0x4A000:(s.objective,),
+            s.objective+0x28:s.mission,s.other+0x28:s.mission,
+            s.objective+0x54:0,s.other+0x54:0,
+            s.level+0x3C:(0x4B000,1,1),0x4B000:(s.actor,),
+            s.actor+0x424:s.definition,s.actor+0x3BC:dest,
+            s.actor+0x48:(0x51000,1,1),s.actor+0x54:(0x51000,1,1),0x51000:(s.component,),
+            s.component+0x20:81,s.component+0x28:s.actor,s.component+0x50:s.actor,
+            s.component+0x54:1,s.component+0x5C:1,s.component+0x60:s.mission,
+            s.component+0x64:55863,s.component+0x68:0,
+            s.unlisted+0x60:s.target,s.unlisted+0x424:s.definition,s.unlisted+0x3BC:dest,
+            dest+0x198:1,dest+0x188:(0x4C000,1,1),0x4C000:(s.walk,),
+            s.walk+0x60:s.arrival,s.definition+0x78:target,
+            (s.definition+0x84 if fast else target+0x7C):(0x4D000,8,8),
+            0x4D000:"Rifugio\0".encode("utf-16le"),
+        })
+        return s
+
+    def test_transition_slot_without_objective_borrows_only_the_station_foot_exit(self):
+        s = self._transition()
+        points = self.nav.inspect(self.steam).points
+        self.assertEqual(len(points),2)
+        p, = [p for p in points if p.category=="objective"]
+        station, = [p for p in points if p.category=="fast"]
+        self.assertTrue(p.allowed and station.allowed)
+        self.assertEqual((p.kind,p.station_actor,p.position),("Viaggio rapido",s.actor,s.diamond))
+        self.assertEqual((p.landing,station.landing,station.position),(s.arrival,s.arrival,s.target))
+        self.assertIn("Trova Flynt",p.label)
+        self.assertNotEqual(p.key,station.key)
+        self.assertFalse(s.writes)
+        self.nav.move(self.steam,p)
+        self.assertEqual(s.writes,[s.arrival])
+        self.nav.move(self.steam,None)
+        self.assertEqual(s.writes,[s.arrival,s.origin])
+
+    def test_transition_multiple_or_optional_objectives_use_station_label(self):
+        s = self._transition(fast=False)
+        s.mem.update({s.mission+0xE0:(0x30000,2,2),0x30000:(s.objective,s.other),
+                      s.stage+0x3C:(0x4A000,2,2),0x4A000:(s.objective,s.other)})
+        for first,second,expected in ((0,0,"Rifugio"),(4,4,"Rifugio"),(0,4,"Trova Flynt")):
+            with self.subTest(first=first,second=second):
+                s.mem[s.objective+0x54],s.mem[s.other+0x54] = first,second
+                p, = [p for p in self.nav.inspect(self.steam).points if p.category=="objective"]
+                self.assertIn(expected,p.label)
+                self.assertEqual((p.kind,p.position,p.landing),("Uscita a piedi",s.diamond,s.arrival))
+                if first==second:
+                    self.assertNotIn("Trova Flynt",p.label)
+
+    def test_transition_rejects_unverified_marker_even_with_a_nearby_walkable_node(self):
+        s = self._transition()
+        for label,address,value in (
+                ("other flag",s.slot,(*s.diamond,s.actor,0,2)),
+                ("wrong actor at same position",s.slot,(*s.diamond,s.unlisted,0,1)),
+                ("not a mission objective",s.slot,(*s.diamond,s.actor,s.other,1)),
+                ("nonfinite marker",s.slot,(float("nan"),300.,200.,s.actor,0,1)),
+                ("too far",s.slot,(1601.,300.,200.,s.actor,0,1)),
+                ("no stage",s.tracker+0x194,(0,0,0)),("wrong stage owner",s.stage+0x28,s.other),
+                ("mission inactive",s.journal,struct.pack("<IB15xI16x",s.mission,3,s.stage)),
+                ("station hidden",s.actor+0xB8,4),("no local exit",s.walk+0x28,0),
+                ("unloaded",s.level+0x3C,(0,0,0))):
+            with self.subTest(case=label),patch.dict(s.mem,{address:value}):
+                self.assertFalse(any(p.allowed and p.category=="objective"
+                                     for p in self.nav.inspect(self.steam).points))
+        self.assertFalse(s.writes)
+
+    def test_duplicate_transition_slots_count_as_one_diamond(self):
+        s = self._transition()
+        s.mem[s.slot-24] = s.mem[s.slot]
+        points = self.nav.inspect(self.steam).points
+        self.assertCountEqual([p.category for p in points],["objective","fast"])
+        self.assertTrue(all(p.allowed for p in points))
+        s.marker(0,(995.,400.,200.))
+        mixed = self.nav.inspect(self.steam).points
+        self.assertCountEqual([p.position for p in mixed if p.category=="objective" and p.allowed],
+                              [s.diamond,(995.,400.,200.)])
+
+    def test_transition_component_must_be_live_attached_and_bound_to_the_tracked_mission(self):
+        s = self._transition()
+        comp = s.component
+        for field in (0x48,0x54):
+            with self.subTest(single_array=field),patch.dict(s.mem,{s.actor+field:(0,0,0)}):
+                points = self.nav.inspect(self.steam).points
+                self.assertEqual(sum(p.allowed and p.category=="objective" for p in points),1)
+        for label,address,value in (
+                ("stale slot",comp+0x20,71),("wrong owner",comp+0x50,s.unlisted),
+                ("detached",comp+0x54,2),("inactive",comp+0x5C,2),
+                ("different mission",comp+0x60,s.other),("empty mission level",comp+0x64,0),
+                ("not listed",0x51000,(s.walk,))):
+            with self.subTest(case=label),patch.dict(s.mem,{address:value}):
+                points = self.nav.inspect(self.steam).points
+                self.assertFalse(any(p.allowed and p.category=="objective" for p in points))
+                self.assertTrue(any(p.allowed and p.category=="fast" for p in points))
+        with patch.dict(s.classes,{comp:"WaypointComponent"}):
+            self.assertFalse(any(p.allowed and p.category=="objective"
+                                 for p in self.nav.inspect(self.steam).points))
+        self.assertFalse(s.writes)
+
+    def test_two_distinct_active_transition_components_are_ambiguous(self):
+        s = self._transition()
+        other = 0x52000
+        s.ids[82],s.classes[other] = other,"LevelTransitionWaypointComponent"
+        for offset in (0x28,0x50,0x54,0x5C,0x60,0x64,0x68):
+            s.mem[other+offset] = s.mem[s.component+offset]
+        s.mem.update({other+0x20:82,s.actor+0x54:(0x53000,2,2),0x53000:(s.component,other)})
+        self.assertFalse(any(p.allowed and p.category=="objective"
+                             for p in self.nav.inspect(self.steam).points))
+        self.assertFalse(s.writes)
+
+    def test_transition_with_real_objective_uses_validated_exit(self):
+        s = self._transition(fast=False,explicit=True)
+        points = self.nav.inspect(self.steam).points
+        self.assertCountEqual([p.category for p in points],["objective","exit"])
+        p, = [p for p in points if p.category=="objective"]
+        self.assertEqual((p.objective,p.position,p.landing),(s.objective,s.diamond,s.arrival))
+        self.assertTrue(p.allowed)
+        self.assertIn("Trova Flynt",p.label)
+        s.mem[s.slot] = (*s.diamond,s.actor,s.objective,0)
+        self.assertFalse(any(p.allowed and p.category=="objective"
+                             for p in self.nav.inspect(self.steam).points))
+        with self.assertRaises(PatchError):
+            self.nav.move(self.steam,p)
+        self.assertFalse(s.writes)
+
+    def test_transition_watch_tracks_flags_and_current_stage_with_same_actor(self):
+        s = self._transition()
+        s.mem[s.slot] = (*s.diamond,s.actor,0,0)
+        self.assertFalse(any(p.category=="objective" for p in self.nav.watch(self.steam).points))
+        s.mem[s.slot] = (*s.diamond,s.actor,0,1)
+        original, = [p for p in self.nav.watch(self.steam).points if p.category=="objective"]
+        s.mem[s.journal] = struct.pack("<IB15xI16x",s.mission,1,s.next_stage)
+        changed, = [p for p in self.nav.watch(self.steam).points if p.category=="objective"]
+        self.assertNotEqual(original.key,changed.key)
+        with self.assertRaises(PatchError):
+            self.nav.move(self.steam,original)
+        self.nav.watch(self.steam)
+        s.mem[s.slot] = (*s.diamond,s.actor,0,0)
+        self.assertFalse(any(p.category=="objective" for p in self.nav.watch(self.steam).points))
+        self.assertFalse(s.writes)
+
+    def test_transition_revalidated_before_final_position_write(self):
+        s = self._transition()
+        for label,address,value in (
+                ("flag",s.slot,(*s.diamond,s.actor,0,0)),
+                ("stage",s.journal,struct.pack("<IB15xI16x",s.mission,1,s.next_stage)),
+                ("deactivated",s.component+0x5C,0),("mission changed",s.component+0x60,0),
+                ("level name",s.component+0x64,55864),("level suffix",s.component+0x68,1),
+                ("walk exit",s.walk+0x60,(1275.,300.,200.)),("station gone",s.actor+0xB8,4)):
+            with self.subTest(case=label),patch.dict(s.mem):
+                p, = [p for p in self.nav.inspect(self.steam).points if p.category=="objective"]
+                s.before_write = lambda: s.mem.update({address:value})
+                with self.assertRaises(PatchError):
+                    self.nav.move(self.steam,p)
+                self.assertTrue(s.opens[-1])
+                self.assertFalse(s.writes)
+
+    def test_station_definition_change_invalidates_alias_at_identical_coordinates(self):
+        s = self._transition()
+        p, = [p for p in self.nav.inspect(self.steam).points if p.category=="objective"]
+        replacement = 0x4E000
+        s.ids[80],s.classes[replacement] = replacement,"FastTravelStationDefinition"
+        s.mem.update({replacement+0x20:80,replacement+0x84:s.mem[s.definition+0x84],
+                      s.actor+0x424:replacement})
+        current, = [p for p in self.nav.inspect(self.steam).points if p.category=="objective"]
+        self.assertEqual((p.label,p.position,p.landing),(current.label,current.position,current.landing))
+        self.assertNotEqual(p.key,current.key)
+        with self.assertRaises(PatchError):
+            self.nav.move(self.steam,p)
+        self.assertFalse(s.writes)
+
+    def _turn_in(self,kind="WillowAIPawn"):
+        s = self.s
+        s.classes[s.actor] = kind
+        s.marker(0,(0.,0.,0.),objective=0)
+        s.slot = s.gri+0x1EC+5*24
+        s.diamond = (950.,300.,257.)
+        s.previous,s.directive,s.unrelated,s.another = range(0x41000,0x45000,0x1000)
+        for i,(ref,cls) in enumerate(((s.previous,"MissionObjectiveSetDefinition"),
+                (s.directive,"MissionDirectiveWaypointComponent"),(s.unrelated,kind),
+                (s.another,"MissionDefinition")),71):
+            s.classes[ref],s.ids[i],s.mem[ref+0x20] = cls,ref,i
+        s.journal = 0x45000
+        s.title = "Salvaguardia della fauna selvatica"
+        text = (s.title+chr(0)).encode("utf-16le")
+        s.mem.update({
+            s.slot:(*s.diamond,s.actor,0,0),
+            s.tracker+0x194:(s.journal,1,1),s.journal:struct.pack("<IB15xI16x",s.mission,3,s.previous),
+            s.mission+0x48:(0x46000,len(text)//2,len(text)//2),0x46000:text,
+            s.previous+0x28:s.mission,s.actor+0x28:s.level,
+            s.unrelated+0x28:s.level,s.unrelated+0xE0:s.world,s.unrelated+0x60:s.target,
+            s.level+0x3C:(0x47000,2,2),0x47000:(s.actor,s.unrelated),
+            s.actor+0x48:(0x48000,1,1),s.actor+0x54:(0x48000,1,1),0x48000:(s.directive,),
+            s.directive+0x28:s.actor,s.directive+0x50:s.actor,s.directive+0x54:1,s.directive+0x5C:1,
+            s.directive+0x60:s.mission,s.directive+0x64:0,
+        })
+        return s
+
+    def test_turn_in_uses_mission_title_and_ordinary_landing_near_the_npc(self):
+        s = self._turn_in()
+        p, = self.nav.inspect(self.steam).points
+        self.assertTrue(p.allowed)
+        self.assertEqual((p.category,p.kind,p.position,p.objective,p.turnin_actor),
+                         ("objective","Consegna",s.diamond,0,s.actor))
+        self.assertIn(s.title,p.label)
+        self.assertEqual(p.landing,(1020.,310.,280.))
+        self.assertFalse(s.writes)
+        self.nav.move(self.steam,p)
+        self.assertEqual(s.writes,[p.landing])
+        self.assertEqual(s.mem[s.journal],struct.pack("<IB15xI16x",s.mission,3,s.previous))
+
+    def test_turn_in_object_without_previous_stage_or_title_can_use_static_floor(self):
+        s = self._turn_in("WillowInteractiveObject")
+        s.mem.update({s.world+0x3B0:0,s.mission+0x48:(0,0,0),
+                      s.journal:struct.pack("<IB15xI16x",s.mission,3,0)})
+        with patch.object(tp.travel_floor,"arrivals",return_value=[()]):
+            self.assertFalse(any(p.allowed for p in self.nav.inspect(self.steam).points))
+        foot = (1050.,300.,205.)
+        with patch.object(tp.travel_floor,"arrivals",return_value=[foot]):
+            p, = self.nav.inspect(self.steam).points
+            self.assertTrue(p.allowed)
+            self.assertEqual((p.turnin_actor,p.label,p.landing),(s.actor,"Consegna missione",foot))
+            self.nav.move(self.steam,p)
+        self.assertEqual(s.writes,[foot])
+
+    def test_turn_in_requires_the_exact_mission_actor_component_and_status(self):
+        s = self._turn_in()
+        comp = s.directive
+        for label,address,value in (
+                ("active",s.journal,struct.pack("<IB15xI16x",s.mission,1,s.previous)),
+                ("completed",s.journal,struct.pack("<IB15xI16x",s.mission,4,0)),
+                ("another mission",s.journal,struct.pack("<IB15xI16x",s.another,3,0)),
+                ("other NPC",s.slot,(*s.diamond,s.unrelated,0,0)),
+                ("station flag",s.slot,(*s.diamond,s.actor,0,1)),
+                ("hidden",s.actor+0xB8,4),("foreign level",s.actor+0x28,0),
+                ("stale",comp+0x20,71),("wrong owner",comp+0x50,s.unrelated),
+                ("detached",comp+0x54,0),("inactive",comp+0x5C,0),
+                ("different mission",comp+0x60,s.another),("branch ending",comp+0x64,1)):
+            with self.subTest(case=label),patch.dict(s.mem,{address:value}):
+                self.assertFalse(any(p.allowed for p in self.nav.inspect(self.steam).points))
+        for ref,kind in ((s.actor,"WillowPlayerPawn"),(comp,"LevelTransitionWaypointComponent")):
+            with self.subTest(kind=kind),patch.dict(s.classes,{ref:kind}):
+                self.assertFalse(any(p.allowed for p in self.nav.inspect(self.steam).points))
+        self.assertFalse(s.writes)
+
+    def test_turn_in_never_replaces_a_real_waypoint_objective(self):
+        s = self._turn_in()
+        s.marker(5,s.diamond,s.actor,s.objective)
+        p, = self.nav.inspect(self.steam).points
+        self.assertEqual((p.label,p.objective,p.turnin_actor),("Trova Flynt",s.objective,0))
+        self.assertTrue(p.allowed)
+        self.assertFalse(s.writes)
+
+    def test_turn_in_overlap_with_outgoing_objective_counts_once_in_either_order(self):
+        s = self._turn_in()
+        for i,j in ((5,0),(0,5)):
+            s.marker(i,s.diamond,s.actor,0)
+            s.marker(j,s.diamond,s.actor,s.objective)
+            p, = self.nav.inspect(self.steam).points
+            self.assertEqual((p.turnin_actor,p.objective,p.allowed),(0,s.objective,True))
+        self.assertFalse(s.writes)
+
+    def test_walking_recipient_does_not_cancel_preview_but_invalidates_an_old_jump(self):
+        s = self._turn_in()
+        original = tp._points
+        moved = (1290.,300.,257.)
+        def while_opening(*args):
+            points = original(*args)
+            s.mem[s.actor+0x60] = (1290.,300.,200.)
+            s.marker(5,moved,s.actor,0)
+            return points
+        with patch.object(tp,"_points",side_effect=while_opening):
+            first, = self.nav.inspect(self.steam).points
+        self.assertEqual(first.position,s.diamond)
+        current, = self.nav.watch(self.steam).points
+        self.assertEqual(current.position,moved)
+        with self.assertRaises(PatchError):
+            self.nav.move(self.steam,first)
+        self.assertFalse(s.writes)
+
+    def test_turn_in_watch_and_final_write_revalidate_status_and_directive(self):
+        s = self._turn_in()
+        pending = s.mem[s.journal]
+        completed = struct.pack("<IB15xI16x",s.mission,4,0)
+        p, = self.nav.watch(self.steam).points
+        s.mem[s.journal] = completed
+        self.assertFalse(any(p.allowed for p in self.nav.watch(self.steam).points))
+        s.mem[s.journal] = pending
+        self.assertTrue(self.nav.watch(self.steam).points[0].allowed)
+        for label,address,value in (("completed",s.journal,completed),
+                                    ("inactive",s.directive+0x5C,0),
+                                    ("different mission",s.directive+0x60,s.another)):
+            with self.subTest(case=label),patch.dict(s.mem):
+                s.before_write = lambda: s.mem.update({address:value})
+                with self.assertRaises(PatchError):
+                    self.nav.move(self.steam,p)
+                self.assertTrue(s.opens[-1])
+                self.assertFalse(s.writes)
+
     def test_station_without_active_mission_and_disappearance_before_write(self):
         s = self.s
         self._station_without_mission()

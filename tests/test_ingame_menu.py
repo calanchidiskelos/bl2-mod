@@ -185,7 +185,7 @@ class NativeMenuTests(unittest.TestCase):
             self.click(name)
             self.assertEqual(self.m.back().title,"Spostamenti")
         self.click("Teletrasporto")
-        self.display(self.answer("travel",travel=View("Nessuna destinazione")))
+        self.display(self.answer("travel",travel=View("Nessuna destinazione",origin=(1,2,3))))
         self.assertEqual(self.m.back().title,"Spostamenti")
         self.assertEqual(self.m.back().title,"BL2 Mod")
         self.assertEqual(self.click("Missioni e gestione","Missioni").title,"Missioni secondarie")
@@ -212,7 +212,7 @@ class NativeMenuTests(unittest.TestCase):
 
     def test_empty_echo_row_explains_loaded_area_and_refreshes(self):
         self.m.quick_travel(direct=False)
-        view = View("Nessuna destinazione")
+        view = View("Nessuna destinazione",origin=(1,2,3))
         page = self.display(self.answer("quick_travel",travel=view))
         self.assertIn("Registrazioni ECHO  ·  0",page.buttons)
         empty = self.display(self.click("Registrazioni ECHO"))
@@ -405,6 +405,51 @@ class NativeMenuTests(unittest.TestCase):
         self.assertIn("Rombo zona",page.buttons[0])
         self.click("Rombo zona","Conferma")
         self.request.assert_called_with("jump",point)
+
+    def test_incomplete_scan_retries_the_list_once_and_never_teleports(self):
+        point = Point("return",(100,20,10),"Consegna","Consegna",284,True,"Arrivo",(300,40,12),
+                      turnin_actor=17)
+        echo = replace(point,key="echo",category="echo",turnin_actor=0,label="ECHO perduta")
+        for direct in (True,False):
+            for first in (View("Zona in caricamento"),
+                          View("Zona",origin=(10,20,30),points=(echo,),can_return=True)):
+                with self.subTest(direct=direct,first=first):
+                    self.m.close()
+                    self.request.reset_mock()
+                    self.m.quick_travel(direct=direct)
+                    busy = self.display(self.answer("quick_travel",travel=first))
+                    self.assertTrue(busy.busy)
+                    page = self.display(self.answer("travel",travel=View("Zona",points=(point,))))
+                    self.assertIn("Consegna",page.buttons[0])
+                    self.assertEqual(self.request.call_args_list,[call("quick_travel",None),call("travel",None)])
+
+    def test_two_failed_scans_show_refresh_instead_of_a_false_empty_echo_count(self):
+        self.start(line="bl2 teleport")
+        failed = View("Cambio zona")
+        self.assertTrue(self.answer("travel",travel=failed).busy)
+        page = self.display(self.answer("travel",travel=failed))
+        self.assertEqual(page.buttons,("Aggiorna","Indietro"))
+        self.assertIn(failed.status,page.message)
+        self.assertEqual(self.request.call_args_list,[call("travel",None)]*2)
+
+    def test_f8_turnin_remains_first_after_f7_with_full_station_and_echo_list(self):
+        point = Point("return",(100,20,10),"Consegna · Salvaguardia della fauna selvatica",
+                      "Consegna",284,True,"Arrivo a circa 284 unità",(300,40,12),turnin_actor=17)
+        station = replace(point,key="station",category="fast",turnin_actor=0,label="Sanctuary")
+        echo = replace(station,key="echo",category="echo",label="ECHO perduta")
+        view = View("Zona",points=(station,echo,point),can_return=True)
+        self.m.quick_travel()
+        self.answer("quick_travel",travel=view)
+        self.request.assert_called_with("jump",point)
+        self.request.reset_mock()
+        self.start()
+        self.m.quick_travel(direct=False)
+        page = self.display(self.answer("quick_travel",travel=view))
+        self.assertIn("Consegna",page.buttons[0])
+        self.assertIn(point.label,page.tips[0])
+        self.assertIn("Torna alla partenza",page.buttons)
+        self.assertEqual(len(page.buttons),5)
+        self.assertFalse(any(c.args[0]=="jump" for c in self.request.call_args_list))
 
     def test_unknowns_are_informational_and_distant_offers_need_confirmation(self):
         q = Quest("A","Secondaria","Bacheca",200,False)

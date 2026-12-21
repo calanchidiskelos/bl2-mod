@@ -5,7 +5,7 @@ WillowGameReplicationInfo waypoint structs in WillowGame_structs.h,
 https://github.com/RobChiocchio/BL2-SDK/tree/master/bl2-sdk
 """
 from dataclasses import dataclass
-from math import isfinite
+from math import dist, isfinite
 
 
 _STATIONS = {"LevelTravelStation": "exit", "FastTravelStation": "fast",
@@ -21,6 +21,9 @@ class Selection:
     radius: int
     # Keep only scalar identities for the second check, never Unreal objects.
     identity: tuple
+    station_actor: int = 0
+    objective: int = 0
+    turnin_actor: int = 0
 
 
 def _xyz(v):
@@ -32,6 +35,42 @@ def _valid(pos):
             and all(isfinite(x) and abs(x) < 1_000_000 for x in pos))
 
 
+def _actor_waypoint(icon, slot, world, identity):
+    """Some mission diamonds sit above a terminal or a turn-in character."""
+    transition = slot.bCanTransition
+    objective = slot.WaypointObjective
+    if transition is True:
+        kinds = ("FastTravelStation", "LevelTravelStation")
+    elif transition is False and objective is None:
+        kinds = ("WillowAIPawn", "WillowInteractiveObject")
+    else:
+        return None
+    actor = slot.WaypointActor
+    if (icon.bWaypoint is not True or actor is None or actor.Class.Name not in kinds
+            or actor.WorldInfo != world or actor.bDeleteMe or actor.bHidden):
+        return None
+    address = actor._get_address()
+    bound = icon.ClientInteractiveObject
+    if (type(address) is not int or not 0 < address < 2**32
+            or bound is not None and bound._get_address() != address):
+        return None
+    location = _xyz(actor.Location)
+    pos = _xyz(slot.WaypointLocation)
+    if not any(pos):
+        pos = location
+    custom = _xyz(icon.CustomObjectLoc)
+    if (not _valid(location) or not _valid(pos) or dist(location, pos) > 650
+            or (any(custom) and custom not in (pos, location))):
+        return None
+    source = identity + (icon.WaypointIndex,)
+    if not transition:
+        return Selection("objective", pos, 0, source, turnin_actor=address)
+    ref = objective._get_address() if objective is not None else 0
+    if objective is not None and (type(ref) is not int or not 0 < ref < 2**32):
+        return None
+    return Selection("objective", pos, 0, source, station_actor=address, objective=ref)
+
+
 def _waypoint(icon, world, identity):
     area = icon.bAreaWaypoint
     gri = world.GRI
@@ -41,7 +80,11 @@ def _waypoint(icon, world, identity):
         return None
     slot = slots[index]
     objective = slot.WaypointObjective
-    if objective is None or objective.Class.Name != "MissionObjectiveDefinition":
+    if objective is not None and objective.Class.Name != "MissionObjectiveDefinition":
+        return None
+    if not area and (objective is None or getattr(slot, "bCanTransition", False) is True):
+        return _actor_waypoint(icon, slot, world, identity)
+    if objective is None or icon.ClientInteractiveObject is not None:
         return None
     pos = _xyz(slot.WaypointLocation)
     radius = slot.WaypointRadius if area else 0
@@ -49,7 +92,8 @@ def _waypoint(icon, world, identity):
         return None
     actor = None if area else slot.WaypointActor
     if actor is not None:
-        if actor.WorldInfo != world or actor.bDeleteMe:
+        kind = getattr(getattr(actor, "Class", None), "Name", "")
+        if actor.WorldInfo != world or actor.bDeleteMe or "Travel" in kind or "Transition" in kind:
             return None
         # Match teleport._mission, which uses the actor only for an empty slot location.
         if not any(pos):
@@ -87,7 +131,7 @@ def capture(movie):
         actor = icon.ClientInteractiveObject
         landmark = icon.Landmark
         if icon.bWaypoint or icon.bAreaWaypoint:
-            if actor is not None or landmark is not None:
+            if landmark is not None:
                 return None
             return _waypoint(icon, world, identity)
         if actor is not None and landmark is None:
@@ -113,7 +157,11 @@ def match(selection, view):
     if selection is None or view is None or view.origin is None:
         return None
     found = [p for p in view.points if p.category == selection.category
-             and p.position == selection.position and p.radius == selection.radius]
+             and p.position == selection.position and p.radius == selection.radius
+             and getattr(p, "station_actor", 0) == selection.station_actor
+             and getattr(p, "turnin_actor", 0) == selection.turnin_actor
+             and (not selection.turnin_actor or p.objective == 0)
+             and (not selection.station_actor or p.objective == selection.objective)]
     if len(found) != 1:
         return None
     point = found[0]

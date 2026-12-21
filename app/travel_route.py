@@ -23,19 +23,28 @@ def _is(s,ref,kind):
     return ref and s._object(s._uint(ref+0x20))==ref and s._class(ref)==kind
 
 
-def current_stage(s,tracker,mission):
-    """Same 40-byte journal entries as mission_offer. Require a unique active row."""
+def journal_state(s,tracker,mission):
+    """Keep turn-in (3) distinct from an active stage (1), even with a stale stage pointer."""
     header = s._unpack("III",tracker+0x194)
     ptr,n,cap = header
     if not ptr or not 1<=n<=cap<=8192:
         raise PatchError(_STALE)
     matches = [(status,stage) for ref,status,stage in struct.iter_unpack(
         "<IB15xI16x",s._read(ptr,n*40)) if ref==mission]
-    if len(matches)!=1 or matches[0][0]!=1:
+    if len(matches)!=1 or s._unpack("III",tracker+0x194)!=header:
         raise PatchError(_STALE)
-    stage = matches[0][1]
-    if (not _is(s,stage,"MissionObjectiveSetDefinition") or s._uint(stage+0x28)!=mission
-            or s._unpack("III",tracker+0x194)!=header):
+    status,stage = matches[0]
+    if status==3:
+        return status,0
+    if (status!=1 or not _is(s,stage,"MissionObjectiveSetDefinition")
+            or s._uint(stage+0x28)!=mission):
+        raise PatchError(_STALE)
+    return status,stage
+
+
+def current_stage(s,tracker,mission):
+    status,stage = journal_state(s,tracker,mission)
+    if status!=1:
         raise PatchError(_STALE)
     return stage
 
@@ -180,7 +189,7 @@ def review(s,identity,origin,points,triggers,size):
     """Keep the original diamond for T. Only a confirmed jump can use an approach."""
     (_,level,_,path),_,pawn,world,gri = identity
     candidates = {p.objective for p in points if p.allowed and p.category=="objective"
-                  and p.objective and p.kind!="Passaggio di Tannis"}
+                  and p.objective and not p.station_actor and p.kind!="Passaggio di Tannis"}
     if not triggers or not candidates:
         return points
     try:
@@ -198,7 +207,7 @@ def review(s,identity,origin,points,triggers,size):
     events = tuple(_crossings(s,world,sectors,triggers,mission,stage,candidates))
     changes,targets = {},[]
     for i,p in enumerate(points):
-        if not p.allowed or p.objective not in candidates or p.kind=="Passaggio di Tannis":
+        if not p.allowed or p.station_actor or p.objective not in candidates or p.kind=="Passaggio di Tannis":
             continue
         hits = {}
         for objective,region,event,rank,(center,extent) in events:

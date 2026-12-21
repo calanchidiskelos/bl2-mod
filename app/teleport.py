@@ -41,6 +41,8 @@ class Point:
     radius: int = 0
     notice: str = ""
     objective: int = field(default=0,repr=False)
+    station_actor: int = field(default=0,repr=False)
+    turnin_actor: int = field(default=0,repr=False)
 
 
 @dataclass(frozen=True)
@@ -159,11 +161,69 @@ def _objective_set(s, tracker, mission):
     return s._name(travel_route.current_stage(s,tracker,mission))
 
 
-def _stage_key(s, tracker, mission):
+def _journal_key(s, tracker, mission):
     try:
-        return travel_route.current_stage(s,tracker,mission)
+        return travel_route.journal_state(s,tracker,mission)
     except _ERRORS:
-        return 0
+        return 0,0
+
+
+def _waypoint_link(s, identity, actor, mission, transition):
+    """Some HUD diamonds carry the mission on the actor, not in WaypointObjective."""
+    (_,level,_,_),_,_,world,_ = identity
+    try:
+        kinds = (("FastTravelStation","LevelTravelStation") if transition else
+                 ("WillowAIPawn","WillowInteractiveObject"))
+        if (s._class(actor) not in kinds or s._uint(actor+0xB8)&4
+                or not travel_stations._actor(s,actor,world,travel_stations._levels(s,world,level))):
+            return ()
+        component = "LevelTransitionWaypointComponent" if transition else "MissionDirectiveWaypointComponent"
+        refs = set()
+        for offset in (0x48,0x54):  # Components and AllComponents overlap.
+            refs.update(travel_stations._pointers(s,actor+offset,256))
+        links = []
+        for ref in refs:
+            if (not ref or s._class(ref)!=component or s._uint(ref+0x50)!=actor
+                    or not s._uint(ref+0x54)&1 or not s._uint(ref+0x5C)&1
+                    or s._uint(ref+0x60)!=mission):
+                continue
+            _identity(s,ref,component)
+            # MissionLevel is an FName. A directive instead has an optional
+            # BranchEnding, which cannot be inferred from the ordinary journal row.
+            value = s._uint(ref+0x64)
+            if bool(value)!=transition:
+                return ()
+            links.append((ref,s._uint(ref+0x20),value,s._uint(ref+0x68) if transition else 0))
+        if len(links)==1:
+            return s._uint(actor+0x20),s._uint(actor+0x28),links[0]
+    except _ERRORS:
+        pass
+    return ()
+
+
+def _station_diamond(s, origin, stations, actor, pos, objective, definitions, stage, binding):
+    """Use only the pedestrian arrival of the exact station scanned in this level."""
+    station, = [p for p in stations if p.category in ("fast","exit") and p.key[2]==actor]
+    pos = station.position if pos==(0.,0.,0.) else pos
+    _check(_vector(pos) and dist(pos,station.position)<=650)
+    refs = travel_stations._pointers(s,stage+0x3C,512)
+    if objective:
+        _check(objective in definitions and objective in refs)
+        primary = objective
+    else:
+        required = [ref for ref in refs if ref and ref in definitions and not s._uint(ref+0x54)&4]
+        primary = required[0] if len(required)==1 else 0
+    title = _text(s,_identity(s,primary,"MissionObjectiveDefinition")) if primary else station.label
+    fast = station.category=="fast"
+    kind = "Viaggio rapido" if fast else "Uscita a piedi"
+    label = kind+" · "+title
+    reason = ("Arrivi alla stazione. Premi E e scegli la destinazione." if fast else
+              "Arrivi davanti all’uscita. Premi E per cambiare mappa.")
+    if not station.landing:
+        reason = "Nessun arrivo a piedi verificato per questo passaggio."
+    key = sha256(repr((binding,station.key,pos,primary)).encode()).hexdigest()
+    return Point(key,pos,label,kind,round(dist(origin,station.landing or pos)),bool(station.landing),
+                 reason,station.landing,objective=objective,station_actor=actor)
 
 
 def _tannis_entry(s, identity, actor):
@@ -219,7 +279,7 @@ def _cells(s, identity, origin, tracker, mission, actor, point):
     return replace(point,kind=_TANNIS,landing=(),allowed=False,reason=tip)
 
 
-def _mission(s, identity, origin, nodes):
+def _mission(s, identity, origin, nodes, stations=()):
     _, _, pawn, world, gri = identity
     tracker = _identity(s,s._uint(gri+0x354),"MissionTracker")
     mission = s._uint(tracker+0x1DC)
@@ -227,17 +287,36 @@ def _mission(s, identity, origin, nodes):
         return ()
     _identity(s,mission,"MissionDefinition")
     ptr,n,cap = s._unpack("III",mission+0xE0)
-    _check(ptr and 1 <= n <= cap <= 512, _UNAVAILABLE)
-    definitions = set(s._unpack(f"{n}I",ptr))
-    stage = _stage_key(s,tracker,mission)
+    _check(n <= cap <= 512 and (not n or ptr), _UNAVAILABLE)
+    definitions = set(s._unpack(f"{n}I",ptr)) if n else set()
+    status,stage = _journal_key(s,tracker,mission)
     results = []
+    linked = set()
+    ordinary = set()
     for index in range(6):
         try:
             x,y,z,actor,objective,flags = s._unpack("fffIII",gri+0x1EC+24*index)
-            if not objective or objective not in definitions or actor == pawn:
+            if actor == pawn or (objective and objective not in definitions):
                 continue
-            _identity(s,objective,"MissionObjectiveDefinition")
             pos = (x,y,z)
+            turnin = not objective and not flags and status==3
+            transition = bool(flags&1 and actor and s._class(actor) in ("FastTravelStation","LevelTravelStation"))
+            if transition or turnin:
+                if not actor or actor in linked or (transition and not stage):
+                    continue
+                link = _waypoint_link(s,identity,actor,mission,transition)
+                if not link:
+                    continue
+                binding = identity,mission,status,stage,index,actor,objective,flags,link
+                if transition:
+                    point = _station_diamond(s,origin,stations,actor,pos,objective,definitions,stage,binding)
+                    results.append((point,0))
+                    linked.add(actor)
+                    continue
+            elif objective:
+                _identity(s,objective,"MissionObjectiveDefinition")
+            else:
+                continue
             kind = "Punto fisso"
             valid = True
             if actor:
@@ -253,11 +332,22 @@ def _mission(s, identity, origin, nodes):
                     valid = False
             if not _vector(pos):
                 continue
-            key = sha256(repr((identity,mission,stage,index,objective,actor)).encode()).hexdigest()
             landing = _landing(pos,nodes) if valid else ()
             length = round(dist(origin,pos))
+            if turnin:
+                if valid:
+                    title = travel_stations._label(s,mission+0x48,"")
+                    label = "Consegna · "+title if title else "Consegna missione"
+                    key = sha256(repr(binding).encode()).hexdigest()
+                    results.append((Point(key,pos,label,"Consegna",length,bool(landing),"",landing,
+                                          turnin_actor=actor),1600))
+                    linked.add(actor)
+                continue
+            key = sha256(repr((identity,mission,stage,index,objective,actor)).encode()).hexdigest()
             point = Point(key,pos,_text(s,objective),kind,length,bool(landing),"",landing,
                           objective=objective)
+            if actor and valid:
+                ordinary.add((actor,pos))
             if (valid and actor and identity[0][3]==_PRESERVE
                     and s._path(objective)==_EPISODE+".FindHoldingCells"
                     and s._path(actor)==_DYNAMIC+".WillowInteractiveObject"
@@ -269,6 +359,10 @@ def _mission(s, identity, origin, nodes):
             results.append((point,1600 if valid else 0))
         except _ERRORS:
             continue
+    # BL2 can expose the outgoing objective and the turn-in together for one frame.
+    # Keep one destination for F7, irrespective of the order of those two slots.
+    if linked and ordinary:
+        results = [(p,limit) for p,limit in results if (p.turnin_actor,p.position) not in ordinary]
     # Search zones are separate from the six single-coordinate objectives.
     for index in range(4):
         try:
@@ -296,15 +390,15 @@ def _points(s, identity, origin, echoes=None):
         nodes = tuple(_nodes(s,world))
     except _ERRORS:
         nodes = ()
+    triggers = []
+    stations = travel_stations.stations(s,world,level,triggers=triggers)
     try:
-        points = list(_mission(s,identity,origin,nodes))
+        points = list(_mission(s,identity,origin,nodes,stations))
     except _ERRORS:
         points = []
     kinds = {"exit":"Uscita a piedi","fast":"Viaggio rapido","ride":"Terminale veicoli",
              "echo":"Registrazione"}
-    triggers = []
-    local = (travel_stations.stations(s,world,level,triggers=triggers)
-             + travel_echo.recordings(s,world,level))
+    local = stations + travel_echo.recordings(s,world,level)
     for st in local:
         if echoes is not None and st.category == "echo":
             echoes.append(st.key)
@@ -388,7 +482,14 @@ def _selection(s, identity):
     areas = tuple((i,pos,radius,objective,_anchor(s,objective))
                   for i,(pos,radius,objective) in enumerate(struct.iter_unpack("<12sII",raw[144:]))
                   if objective and objective in definitions)
-    return vehicle,tracker,mission,definitions,markers,areas,_stage_key(s,tracker,mission)
+    journal = _journal_key(s,tracker,mission)
+    # A recipient may walk while we inspect the floor. Bind the preview to the
+    # directive and actor, then re-read its location on every preview and jump.
+    links = tuple((i,pos if flags&1 else None,actor,objective,flags,
+                   _waypoint_link(s,identity,actor,mission,bool(flags&1)))
+                  for i,(pos,actor,objective,flags) in enumerate(struct.iter_unpack("<12sIII",raw[:144]))
+                  if actor and actor!=pawn and (flags&1 or (not objective and journal[0]==3)))
+    return vehicle,tracker,mission,definitions,markers,areas,journal,links
 
 
 def _echoes_present(s, echoes):
@@ -459,7 +560,7 @@ class Navigator:
                     key = steam["folder"],identity,selection
                     # The same diamond can remain active after crossing a trigger.
                     if (reuse and previous and previous[0] == key
-                            and not any(p.kind==_TANNIS or p.notice for p in previous[2].points)
+                            and not any(p.kind==_TANNIS or p.notice or p.turnin_actor for p in previous[2].points)
                             and _echoes_present(s,previous[1])):
                         self._preview = previous
                         return previous[2]
