@@ -1,14 +1,16 @@
-# BL2 Mod 0.8.14 · Prova server
+# BL2 Mod 0.8.15 · Prova server
 
 Menu interno sperimentale per **Borderlands 2 su Steam, Windows, build 9218157**. Il desktop serve per installare, verificare, aggiornare e rimuovere i file. Durante la partita basta avviare il gioco da Steam.
 
 ## Server su un secondo PC
 
-Per la prova con gli amici usa la versione **0.8.14** sul server. **F8** apre il menu interno. Se il desktop remoto intercetta i tasti funzione, usa **Ins** mentre il monitor è collegato.
+Per la prova con gli amici usa la versione **0.8.15** sul server. **F8** apre il menu interno. Se il desktop remoto intercetta i tasti funzione, usa **Ins** mentre il monitor è collegato.
 
-La 0.8.14 riconosce i due formati del nome della mappa dopo Continua. Un abbinamento già effettuato nella 0.8.13 resta valido. Se entri a mano senza aver abbinato il personaggio, usa **Salva ed esci** per tornare al menu principale. In cooperativa questo scollega gli ospiti.
+Dopo un cambio mappa, la 0.8.15 aspetta che la nuova zona sia stabile per due secondi e verifica la partita e il personaggio abbinato. Se il caricamento ha spento delle mod, prova a riattivare una volta quelle del profilo che erano accese. Rispetta le disattivazioni manuali. Se **Nemici e bottino** funziona solo in parte, il monitor lo segnala. Gli abbinamenti precedenti restano validi.
 
-**BL2-Mod-Server-0.8.14.exe** è il programma portatile per il PC che ospita la partita. Include l’installazione delle mod e il monitor. La copia di Steam, la sessione Windows e BL2 devono rimanere aperti su quel PC. Puoi scollegare il desktop remoto e spegnere il PC da cui giochi. Il personaggio dell’host occupa un posto, resta vulnerabile e può subire danni. Lasciarlo al sicuro è compito di chi gestisce la partita.
+Se entri a mano senza aver abbinato il personaggio, usa **Salva ed esci** per tornare al menu principale. In cooperativa questo scollega gli ospiti.
+
+**BL2-Mod-Server-0.8.15.exe** è il programma portatile per il PC che ospita la partita. Include l’installazione delle mod e il monitor. La copia di Steam, la sessione Windows e BL2 devono rimanere aperti su quel PC. Puoi scollegare il desktop remoto e spegnere il PC da cui giochi. Il personaggio dell’host occupa un posto, resta vulnerabile e può subire danni. Lasciarlo al sicuro è compito di chi gestisce la partita.
 
 1. Con BL2 chiuso, apri Steam con il profilo del server. Avvia il programma, verifica il percorso e conferma **Installa BL2 Mod** o **Aggiorna BL2 Mod**. Il monitor lascia intatti i comandi della console. In caso di conflitti o vecchi file si ferma.
 2. Premi **Avvia host**. Al menu principale scegli un personaggio già salvato e la difficoltà. Verifica la spunta su **Opzioni di rete → Modalità rete → Solo amici online** e torna al menu principale senza premere Continua. Il monitor controlla la spunta anche prima dell’avvio automatico e si ferma se la modalità è diversa. Gli amici del profilo del server potranno entrare e contribuire alla progressione. Se serve un nuovo personaggio, crealo e salvalo manualmente prima di configurare il server.
@@ -21,7 +23,7 @@ L’abbinamento risiede in `%LOCALAPPDATA%\BL2 Mod\Server` come impronta del per
 
 ### Aggiornare il monitor da GitHub
 
-1. Scarica [Updater-Server.exe](https://github.com/calanchidiskelos/bl2-mod/releases/download/server-v0.8.14/Updater-Server.exe) una volta sul PC host. Tienilo nella stessa cartella di **BL2-Mod-Server-0.8.14.exe** e conserva i nomi originali. Se manca il monitor, puoi scaricarlo anche da una cartella vuota con il solo updater.
+1. Scarica [Updater-Server.exe](https://github.com/calanchidiskelos/bl2-mod/releases/download/server-v0.8.15/Updater-Server.exe) una volta sul PC host. Tienilo nella stessa cartella di **BL2-Mod-Server-0.8.15.exe** e conserva i nomi originali. Se manca il monitor, puoi scaricarlo anche da una cartella vuota con il solo updater.
 2. Apri **Updater-Server.exe**. Il controllo usa il profilo GitHub CLI del PC host con accesso al repository privato. Se manca, seleziona **Usa token temporaneo** e inserisci sul server un token GitHub fine-grained limitato a `calanchidiskelos/bl2-mod`, con **Contents** in sola lettura. Premi **Verifica**. L’updater tiene il token in memoria per questa operazione. Evita di condividere il token o di salvarlo nella cartella del programma.
 3. Confronta la versione locale con quella disponibile. **Aggiorna** scarica il nuovo monitor accanto al precedente, verifica dimensioni e SHA-256 e conserva gli altri file. Questo passaggio si può fare anche durante una partita. Il controllo parte solo quando apri l’updater o premi **Verifica**.
 4. Quando puoi interrompere la sessione, salva e chiudi BL2 sul server e chiudi il vecchio monitor. Premi **Apri monitor**. Se serve aggiornare il menu F8 in Steam, conferma **Aggiorna BL2 Mod** dal nuovo monitor, quindi **Avvia host**. Il personaggio rimane abbinato.
@@ -121,7 +123,7 @@ Lascia BL2 aperto, fuori dai menu e con il personaggio al sicuro. L’host parte
 - Attiva il raduno con un giocatore quando arriva un compagno. Se tutti escono, attende il rientro di un compagno nella stessa sessione. In una nuova sessione riattiva l’opzione. Le altre mod rimangono a scelta dell’host.
 - Spegnendo Host permanente, il raduno torna alla condizione precedente. Spegnendo il raduno manualmente si disattiva anche Host permanente. Le fasi già avviate restano attive.
 - BL2 gestisce i progressi e i salvataggi. La mod verifica una copia dell’ultimo salvataggio locale su disco all’attivazione e ogni 15 minuti, fino a 8 copie distinte per attivazione. I file identici riutilizzano la stessa copia. Il salvataggio più recente potrebbe appartenere a un altro personaggio. Non vengono creati salvataggi per gli ospiti.
-- I compagni possono usare le uscite e le stazioni consentite da BL2. Con **Viaggio con E** attivo, la mod prova ad accelerare il conto alla rovescia di un viaggio già iniziato da un compagno riconosciuto, con i menu chiusi. Se manca il nome di chi ha iniziato il viaggio o un requisito, resta il tempo normale. Gli ospiti non possono forzare il cambio mappa.
+- I compagni possono usare le uscite e le stazioni consentite da BL2. Con **Viaggio con E** attivo, la mod prova ad accelerare il conto alla rovescia di un viaggio già iniziato da un compagno riconosciuto, con i menu chiusi. Per le sole uscite tra mappe, se BL2 non indica chi ha avviato il viaggio, la mod verifica due volte gruppo, destinazione e conto alla rovescia. Se i controlli falliscono, resta il tempo normale. Gli ospiti non possono forzare il cambio mappa.
 - Alcune missioni possono richiedere un’azione specifica dell’host. La mod ricontrolla i raduni compatibili e lascia l’avanzamento della storia al gioco.
 
 ### 2 · Quinto giocatore

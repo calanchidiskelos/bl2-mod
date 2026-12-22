@@ -468,6 +468,9 @@ class Runtime:
             if reply==self._last:
                 return
             self._last = reply
+        else:
+            # A command can change the state between otherwise identical polls.
+            self._last = None
         if action in ("tick","close") or self._escape:
             with self._lock:
                 self._replies.append(reply)

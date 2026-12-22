@@ -119,6 +119,16 @@ class RuntimeTest(unittest.TestCase):
     def host(self):
         self.info.return_value = ("host","Axton")
 
+    def test_reset_after_command_is_not_deduplicated_against_previous_poll(self):
+        self.app._emit("tick","")
+        self.app._emit("tick","")
+        first, = self.app.drain()
+        self.core.farm_active = True
+        self.app._emit("farm","Bottino")
+        self.core.farm_active = False
+        self.app._emit("tick","")
+        self.assertEqual(self.app.drain(), (first,))
+
     def test_idle_until_requested_and_replies_are_frozen(self):
         self.probe.assert_not_called()
         self.assertEqual(self.app.drain(),())

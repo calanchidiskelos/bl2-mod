@@ -15,10 +15,11 @@ def _address(obj):
 
 
 @dataclass(frozen=True)
-class _Guest:
+class _Observed:
     session: tuple
     station: int
-    initiator: int
+    kind: str
+    initiator: int | None
     members: tuple
 
 
@@ -29,7 +30,7 @@ def _session(pc):
 
 
 def _game(pc,ticket):
-    if isinstance(ticket,_Guest):
+    if isinstance(ticket,_Observed):
         expected = ticket.session
     else:
         level,player,pawn,world_id,gri = ticket.identity
@@ -38,12 +39,20 @@ def _game(pc,ticket):
         return pc.WorldInfo.Game
 
 
-def _guest_route(pc,game):
-    """Observe only a native travel request already attributed to a connected guest."""
+def _observed_route(pc,game):
+    """Observe a guest request or a level exit that BL2 did not attribute to anyone."""
     origin,station = game.TravelInstigator,game.TravelStationDef
-    if (origin is None or _address(origin)==_address(pc) or not _address(station)
-            or station.Class.Name not in ("LevelTravelStationDefinition","FastTravelStationDefinition")
-            or game.Class.Name!="WillowCoopGameInfo" or game.TravelPostCountdownTime):
+    if (not _address(station) or game.Class.Name!="WillowCoopGameInfo" or game.TravelPostCountdownTime):
+        return None
+    kind = station.Class.Name
+    if kind not in ("LevelTravelStationDefinition","FastTravelStationDefinition"):
+        return None
+    # BL2 can leave TravelInstigator empty throughout a normal [E] exit.
+    # Never infer a player from proximity or apply this exception to fast travel.
+    if origin is None:
+        if kind!="LevelTravelStationDefinition":
+            return None
+    elif _address(origin)==_address(pc):
         return None
     session = _session(pc)
     if (not session or not all(session) or session[-1]!=_address(game) or pc.IsPaused()
@@ -54,15 +63,21 @@ def _guest_route(pc,game):
     players = gri.PRIArray
     if not valid_size(pc,len(players)) or any(gri.PotentialDuels) or any(gri.ActiveDuels):
         return None
+    if origin is None and (game.NumPlayers!=len(players) or game.TravelCountdownInProcess() is not True
+                           or game.TravelPostCountdownInProcess() is not False):
+        return None
     members = []
     for pri in players:
-        if (pri is None or pri.bGFxMenuOpen or pri.bIsSaving or not pri.bSaveGameLoaded
+        if (pri is None or pri.bGFxMenuOpen!=0 or pri.bIsSaving or not pri.bSaveGameLoaded
                 or pri.InjuredState or pri.InjuredDeadState):
             return None
         owner = pri.Owner
         if owner is None or owner.TradeManager is not None:
             return None
         pawn = owner.Pawn
+        if origin is None and (owner.CurrentThirdPersonMovie is not None or owner.bViewingThirdPersonMenu
+                               or pawn is None or pawn.bViewingThirdPersonMenu):
+            return None
         identity = _address(pri),_address(owner),_address(pawn)
         if owner==pc:
             if (pri!=pc.PlayerReplicationInfo or pri.bDeleteMe or pri.WorldInfo!=world
@@ -76,8 +91,9 @@ def _guest_route(pc,game):
     if any(0 in ids or len(set(ids))!=len(players) for ids in zip(*members)):
         return None
     owners = {member[1] for member in members}
-    if _address(pc) in owners and _address(origin) in owners:
-        return _Guest(session,_address(station),_address(origin),tuple(members))
+    initiator = None if origin is None else _address(origin)
+    if _address(pc) in owners and (origin is None or initiator in owners):
+        return _Observed(session,_address(station),kind,initiator,tuple(members))
 
 
 def _timer(game):
@@ -104,9 +120,9 @@ def _route(pc,game,ticket):
     remaining = game.TravelCountdownTime
     if type(remaining) is not int or not 1<=remaining<=5 or game.TravelPostCountdownTime:
         return None
-    if isinstance(ticket,_Guest):
+    if isinstance(ticket,_Observed):
         try:
-            return ticket if _guest_route(pc,game)==ticket else None
+            return ticket if _observed_route(pc,game)==ticket else None
         except Exception:
             return None
     station = _address(game.TravelStationDef)
@@ -119,20 +135,19 @@ class FastTravel:
     """Worker tickets have priority over passive observation on the game thread."""
     def __init__(self):
         self._request = self._seen = self._changed = None
-        self._guest = self._candidate = None
+        self._observed = self._candidate = None
         self._used = False
+        self._reported = False
 
     def arm(self,ticket):
-        self._guest = self._candidate = None
+        self._observed = self._candidate = None
         self._request = (ticket,monotonic())
 
     def cancel(self):
         self._request = None
-        self._guest = self._candidate = None
+        self._observed = self._candidate = None
 
-    def _observe_guest(self,pc):
-        # A missing instigator on a level exit cannot be attributed to a guest.
-        # Never infer one from proximity or initiate a trip on their behalf.
+    def _observe(self,pc):
         previous,self._candidate = self._candidate,None
         world = getattr(pc,"WorldInfo",None)
         if world is None or world.NetMode!=2 or world.Game is None:
@@ -140,30 +155,49 @@ class FastTravel:
         game = world.Game
         remaining = game.TravelCountdownTime
         if remaining==0 and not game.TravelPostCountdownTime:
-            self._used = False
+            self._used = self._reported = False
             return
         if self._used or type(remaining) is not int or not 2<=remaining<=5:
             return
-        ticket = _guest_route(pc,game)
-        if ticket is None or not _running(_timer(game),1.):
+        try:
+            ticket = _observed_route(pc,game)
+            timer = _timer(game) if ticket is not None else None
+            if not _running(timer,1.):
+                # Log at most once, late enough to ignore transient setup frames.
+                if (remaining==2 and not self._reported and game.TravelInstigator is None
+                        and game.TravelStationDef is not None
+                        and game.TravelStationDef.Class.Name=="LevelTravelStationDefinition"):
+                    self._reported = True
+                    reason = ("Timer di viaggio non riconosciuto." if ticket is not None
+                              else "Gruppo o stato del viaggio non confermati.")
+                    return "Uscita tra mappe. "+reason+" Durata normale."
+                return
+            rate = timer.Rate
+        except Exception as exc:
+            if not self._reported:
+                self._reported = True
+                return "Viaggio del gruppo non verificato · "+type(exc).__name__+". Durata normale."
             return
         now = monotonic()
-        if previous and previous[0]==ticket and now-previous[1]<.4:
-            self._guest = ticket,now
+        if (previous and previous[0]==ticket and now-previous[1]<.4
+                and previous[2]-remaining in (0,1) and previous[3]==rate):
+            self._observed = ticket,now
             self._used = True
         else:
-            self._candidate = ticket,now
+            self._candidate = ticket,now,remaining,rate
 
     def _current(self):
-        return self._request or self._guest
+        return self._request or self._observed
 
     def update(self,get_pc,*,team=False):
         if team is not True or self._request is not None:
-            self._guest = self._candidate = None
+            self._observed = self._candidate = None
         elif self._changed is None:
-            self._guest = None
+            self._observed = None
             try:
-                self._observe_guest(get_pc())
+                notice = self._observe(get_pc())
+                if notice:
+                    return notice
             except Exception:
                 # Incomplete SDK data during loading must leave native timing intact.
                 self._candidate = None
@@ -212,7 +246,7 @@ class FastTravel:
                 return "Accelerazione del timer non confermata."
             same = _route(pc,game,ticket)==route
             blocked = _host_in_menu(pc,ticket)
-            if blocked or (isinstance(ticket,_Guest) and not same):
+            if blocked or (isinstance(ticket,_Observed) and not same):
                 game.ResetTimerTimeDilation(_NAME,game)
                 self._changed = None
                 return ("Menu dell’host aperto. Durata normale." if blocked

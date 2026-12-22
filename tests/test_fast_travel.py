@@ -309,6 +309,9 @@ class GuestTravelTests(_TravelScene):
         self.game.TravelStationDef.Class = Record(Name="FastTravelStationDefinition")
         self.game.TravelCountdown = Mock()
         self.game.InitiateTravel = Mock()
+        self.game.TravelCountdownInProcess = Mock(return_value=True)
+        self.game.TravelPostCountdownInProcess = Mock(return_value=False)
+        self.game.TravelPostCountdown = Mock()
         self.gri = self.world.GRI
         self.gri.PotentialDuels = [None]*6
         self.gri.ActiveDuels = [None]*2
@@ -323,12 +326,15 @@ class GuestTravelTests(_TravelScene):
             owner = obj(addr+1,WorldInfo=self.world,Pawn=obj(addr+2))
         owner.Class = Record(Name="WillowPlayerController")
         owner.TradeManager = None
+        owner.CurrentThirdPersonMovie = None
+        owner.bViewingThirdPersonMenu = False
         owner.bDeleteMe = False
         pri = obj(addr,Class=Record(Name="WillowPlayerReplicationInfo"),WorldInfo=self.world,
                   Owner=owner,bGFxMenuOpen=0,bIsSaving=False,bSaveGameLoaded=True,InjuredState=0,
                   InjuredDeadState=0,bDeleteMe=False,bIsSpectator=False,bOnlySpectator=False,
                   bIsInactive=False,bFromPreviousLevel=False,bBot=False)
         self.gri.PRIArray.append(pri)
+        self.game.NumPlayers = len(self.gri.PRIArray)
         owner.PlayerReplicationInfo = pri
         pawn = owner.Pawn
         pawn.Class = Record(Name="WillowPlayerPawn")
@@ -336,6 +342,7 @@ class GuestTravelTests(_TravelScene):
         pawn.Controller = owner
         pawn.PlayerReplicationInfo = pri
         pawn.InjuredState = 0
+        pawn.bViewingThirdPersonMenu = False
         pawn.bDeleteMe = False
         pawn.GetHealth = Mock(return_value=100)
         return owner
@@ -346,6 +353,7 @@ class GuestTravelTests(_TravelScene):
 
     def tearDown(self):
         self.game.TravelCountdown.assert_not_called()
+        self.game.TravelPostCountdown.assert_not_called()
         self.game.InitiateTravel.assert_not_called()
 
     def test_guest_requires_explicit_opt_in_and_two_matching_samples(self):
@@ -388,7 +396,114 @@ class GuestTravelTests(_TravelScene):
         self.tick()
         self.game.ResetTimerTimeDilation.assert_called_once_with("TravelCountdown",self.game)
 
-    def test_never_accelerate_unattributed_busy_or_non_native_travel(self):
+    def level_exit(self):
+        self.game.TravelStationDef.Class.Name = "LevelTravelStationDefinition"
+        self.game.TravelInstigator = None
+
+    def test_unattributed_exit_only_shortens_existing_native_countdown(self):
+        self.level_exit()
+        self.game.remaining = 0
+        self.tick()
+        self.tick()
+        self.game.remaining = 4
+        self.tick(False)
+        self.tick(False)
+        self.tick()
+        self.untouched()
+        self.game.set_countdown.assert_not_called()
+        self.game.remaining = 3
+        self.assertIn("ridotto a 1",self.tick())
+        self.game.ModifyTimerTimeDilation.assert_called_once_with("TravelCountdown",FACTOR,self.game)
+        self.game.set_countdown.assert_called_once_with(1)
+        self.assertIsNone(self.game.TravelInstigator)
+        self.assertEqual(self.game.TravelPostCountdownTime,0)
+        self.tick(False)
+        self.game.ResetTimerTimeDilation.assert_called_once_with("TravelCountdown",self.game)
+
+    def test_unattributed_exit_rejects_menus_partial_group_or_non_native_state(self):
+        self.level_exit()
+        for owner,field,value in (
+                (self.game,"TravelCountdownInProcess",lambda:False),
+                (self.game,"TravelPostCountdownInProcess",lambda:True),
+                (self.game,"TravelPostCountdownTime",1),(self.game,"NumPlayers",3),
+                (self.game,"TravelInstigator",obj(0)),(self.game,"TravelInstigator",self.pc),
+                (self.game,"TravelStationDef",None),(self.game,"Timers",[]),
+                (self.game,"IsTimerActive",lambda *_:False),(self.timer,"bPaused",True),
+                (self.timer,"FuncName","TravelPostCountdown"),
+                (self.world,"NetMode",3),(self.world,"PreparingLevelNames",["Next"]),
+                (self.guest,"CurrentThirdPersonMovie",obj(70)),(self.guest,"bViewingThirdPersonMenu",True),
+                (self.pc.Pawn,"bViewingThirdPersonMenu",True),(self.guest.Pawn,"bViewingThirdPersonMenu",True),
+                (self.guest.PlayerReplicationInfo,"bGFxMenuOpen",2),(self.pc.PlayerReplicationInfo,"bGFxMenuOpen",1),
+                (self.guest.PlayerReplicationInfo,"bIsSaving",True),(self.pc,"TradeManager",obj(11))):
+            with self.subTest(field=field),patch.object(owner,field,value):
+                self.tick()
+                self.tick()
+                self.untouched()
+                self.game.set_countdown.assert_not_called()
+                self.assertIs(getattr(owner,field),value)
+
+    def test_unattributed_exit_requires_stable_session_route_and_timer(self):
+        self.level_exit()
+        station = obj(71,Class=Record(Name="LevelTravelStationDefinition"))
+        for owner,field,value in ((self.game,"TravelStationDef",station),
+                                  (self.game,"TravelInstigator",self.guest),
+                                  (self.world,"CommittedPersistentLevel",obj(72)),
+                                  (self.timer,"Rate",.5),(self.game,"remaining",2)):
+            with self.subTest(field=field):
+                self.fast = FastTravel()
+                self.tick()
+                with patch.object(owner,field,value):
+                    self.tick()
+                self.tick()
+                self.untouched()
+                self.game.set_countdown.assert_not_called()
+
+    def test_unattributed_exit_rechecks_guest_before_shortening(self):
+        self.level_exit()
+        set_speed = self.game.ModifyTimerTimeDilation.side_effect
+        def reopen(*args):
+            set_speed(*args)
+            self.guest.PlayerReplicationInfo.bGFxMenuOpen = 1
+        self.game.ModifyTimerTimeDilation.side_effect = reopen
+        self.tick()
+        self.assertIn("Durata normale",self.tick())
+        self.game.set_countdown.assert_not_called()
+        self.assertEqual(self.timer.TimerTimeDilation,1.)
+        self.assertEqual(self.guest.PlayerReplicationInfo.bGFxMenuOpen,1)
+        self.assertIsNone(self.game.TravelInstigator)
+
+    def test_unreadable_level_exit_reports_once_per_countdown_without_sdk_details(self):
+        self.level_exit()
+        self.game.TravelCountdownInProcess.side_effect = RuntimeError("private")
+        for _ in range(2):
+            message = self.tick()
+            self.assertIn("RuntimeError",message)
+            self.assertNotIn("private",message)
+            self.assertIsNone(self.tick())
+            self.game.remaining = 0
+            self.tick()
+            self.game.remaining = 4
+        self.untouched()
+        self.game.set_countdown.assert_not_called()
+
+    def test_skip_note_distinguishes_invalid_timer_from_group_and_does_not_repeat(self):
+        self.level_exit()
+        self.timer.bPaused = True
+        self.assertIsNone(self.tick())
+        self.game.remaining = 2
+        self.assertIn("Timer",self.tick())
+        self.assertIsNone(self.tick())
+        self.game.remaining = 0
+        self.tick()
+        self.timer.bPaused = False
+        self.game.remaining = 2
+        self.guest.PlayerReplicationInfo.bGFxMenuOpen = 1
+        self.assertIn("Gruppo",self.tick())
+        self.assertIsNone(self.tick())
+        self.untouched()
+        self.game.set_countdown.assert_not_called()
+
+    def test_never_accelerate_unattributed_fast_travel_busy_or_non_native_travel(self):
         guest = self.guest.PlayerReplicationInfo
         for owner,field,value in (
                 (self.game,"TravelInstigator",None),(self.game,"TravelInstigator",self.pc),

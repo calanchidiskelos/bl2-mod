@@ -14,21 +14,22 @@ _WAIT = "Attendo la partita. Verifica eventuali richieste di BL2 sul server."
 _TIMEOUT = "Caricamento non confermato. Profilo sospeso. Verifica BL2."
 _NO_REPLY = "Attivazione non confermata. Controlla il registro di F8."
 _LEVELS = ("TheWorld:PersistentLevel", "TheWorld.PersistentLevel")
+_VERIFY = "Verifico la nuova mappa prima di ripristinare il profilo."
 
 
-def _level_status(world, in_game):
+def _level(world, in_game):
     """The SDK separates subobjects with a colon. Some builds report dots."""
     level = world.CommittedPersistentLevel
-    if level is None or len(world.PreparingLevelNames):
-        return "Caricamento della mappa in corso."
+    if level is None:
+        return "", "Caricamento della mappa in corso."
     package, _, suffix = str(level._path_name()).partition(".")
     if package == "MenuMap":
-        return _LOST if in_game else _WAIT
-    if package == "Loader":
-        return "Caricamento della mappa in corso."
+        return "", _LOST if in_game else _WAIT
+    if package == "Loader" or len(world.PreparingLevelNames):
+        return "", "Caricamento della mappa in corso."
     if not package or suffix not in _LEVELS:
-        return "Livello della mappa non riconosciuto. Mod automatiche in attesa."
-    return ""
+        return "", "Livello della mappa non riconosciuto. Mod automatiche in attesa."
+    return package, ""
 
 
 def connect(runtime, bind):
@@ -65,6 +66,12 @@ class Session:
         self.since = 0.
         self.identity = None
         self.todo = list(_PLAN)
+        # A successful action, not an incidental worker snapshot, records intent.
+        self.enabled = set()
+        self.zone = self.candidate = None
+        self.ready_at = self.reset_until = 0.
+        self.recheck, self.recheck_until = set(), 0.
+        self.detected = set()
         self.pending, self.last = "", None
         self.deadline = 0.
         self.distance, self.next_distance = "", 0.
@@ -79,19 +86,72 @@ class Session:
             return
         self.last = result
         action = result.action
+        if self.attempted and result.role == "guest":
+            self.problem = _LOST
+            return
         if action == "stop" or (action in ("hosting", "gate") and action != self.pending
                                 and not result.hosting):
             self.problem = "Profilo automatico fermato da F8. Controlla lo stato delle mod."
-        elif action == self.pending:
+            return
+        # A successful poll may carry a rollback failure in a module note,
+        # while its headline describes the current mission.
+        if any("Ripristino" in note for note in (result.message, result.gate_note, *result.notes)):
+            self.problem = "Ripristino non confermato. Controlla il registro di F8 prima di riprovare."
+            return
+        if action == self.pending:
             self.pending = ""
             if action == "hosting" and (not result.ok or not result.hosting):
                 self.problem = "Host permanente non attivo. Controlla il backup e il registro in F8."
         elif action in self.todo:
             # Manual changes always take priority, even before the first guest joins.
             self.todo.remove(action)
-        elif self.identity and action == "tick" and "hosting" not in self.todo and not self.pending:
-            if result.role == "guest" or not result.hosting:
-                self.problem = _LOST
+        if action in _PLAN:
+            self.recheck.discard(action)
+            self.detected.discard(action)
+            if self.attempted and result.ok and getattr(result, action) and not (
+                    action == "fifth" and self.runtime.lobby.closing is True):
+                self.enabled.add(action)
+            else:
+                self.enabled.discard(action)
+        # Remember a reset observed within the window even if F8 stays open.
+        # Only _world, after checking the host and character again, may act.
+        if self.recheck and monotonic() < self.recheck_until:
+            self.detected.update(key for key in self.recheck if not getattr(result, key))
+
+    def _after_travel(self, zone, now):
+        """Recover once per verified map change, never on a mere pawn replacement."""
+        if self.zone is None:
+            self.zone = zone
+        if zone != self.zone:
+            if zone != self.candidate:
+                # The worker can report its final reset after the new level appears.
+                self.candidate, self.ready_at = zone, now + 2.
+            if now < self.ready_at or self.pending:
+                return _VERIFY
+            self.zone = zone
+            # A slow poll can finish after the map is already playable. Consume
+            # each confirmed preference at most once, even on repeated failures.
+            self.recheck, self.recheck_until = self.enabled.copy(), now + 8.
+            self.detected.clear()
+        if self.recheck and (self.detected or now < self.recheck_until):
+            eligible = self.recheck if now < self.recheck_until else self.detected
+            missing = {key for key in eligible if not getattr(self.last, key)}
+            self.detected.clear()
+            if missing:
+                self.recheck.difference_update(missing)
+                self.todo = [key for key in _PLAN if key in missing or key in self.todo]
+                if "hosting" in missing:
+                    self.deadline = now + 45
+        self.candidate = None
+        # A failed monitor tick may precede the engine's first loading indication.
+        # Do not retry on the old map or infer that the user disabled the profile.
+        if ("hosting" in self.enabled and not self.last.hosting
+                and "hosting" not in self.todo and self.pending != "hosting"):
+            if not self.reset_until:
+                self.reset_until = now + 60
+            return _VERIFY if now < self.reset_until else _LOST
+        self.reset_until = 0.
+        return ""
 
     def _menu(self, pc, idle, now):
         digest, message = self.front.inspect(pc)
@@ -99,7 +159,7 @@ class Session:
             self.stable = ""
             if idle and message == server_frontend._WAIT:
                 try:
-                    if pc.Pawn is not None and pc.WorldInfo.NetMode in (0, 2) and not _level_status(pc.WorldInfo, False):
+                    if pc.Pawn is not None and pc.WorldInfo.NetMode in (0, 2) and _level(pc.WorldInfo, False)[0]:
                         message = "Partita avviata a mano. Per l’avvio automatico torna al menu principale con Salva ed esci."
                 except Exception:
                     pass  # The hint is optional during level transitions.
@@ -130,33 +190,49 @@ class Session:
 
     def _world(self, pc, idle, now):
         world = pc.WorldInfo
-        if pc.bReturningToMenu or world.NetMode == 3:
+        if pc.bReturningToMenu or world.NetMode not in (0, 2):
             return _LOST
         if "hosting" in self.todo and now >= self.deadline:
             return _TIMEOUT
-        level_status = _level_status(world, self.identity is not None)
+        zone, level_status = _level(world, self.identity is not None)
         if level_status:
+            self.candidate = None
             return level_status
         stamp = lobby._identity(pc)[:4]
         if self.identity and self.identity != stamp:
             return _LOST
         if pc.Pawn is None or pc.Pawn.bDeleteMe or pc.Pawn.Class.Name != "WillowPlayerPawn":
+            self.candidate = None
             return "Attendo che l’host sia in mappa e a piedi."
         digest = server_frontend.character(pc)
         if digest and digest != self.expected:
             return _LOST
-        if not self.identity and not digest:
+        if not digest:
+            self.candidate = None
             return "Attendo la conferma del personaggio caricato. Verifica il salvataggio in BL2."
         members = lobby._members(pc)
         count = len(members)
         if count != world.Game.NumPlayers or any(p.bIsSaving for p in members) or world.Game.TravelCountdownTime:
+            self.candidate = None
             return "Partita in transizione. Attendo la fine del salvataggio o del viaggio."
-        self.identity = stamp
         if self.pending and now >= self.deadline:
             return _NO_REPLY
+        if (self.zone != zone or (self.todo and (self.todo[0] != "exit_key" or count > 1))
+                or self.detected or (self.recheck and now < self.recheck_until)):
+            if self.client.expected() != self.expected:
+                return _LOST
+            if not idle or pc.IsLoadingMoviePlaying() or pc.PlayerReplicationInfo.bGFxMenuOpen:
+                self.candidate = None
+                return "Chiudi i menu e attendi la fine del caricamento per completare il profilo."
+        self.identity = stamp
+        waiting = self._after_travel(zone, now)
+        if waiting:
+            return waiting
         if self.todo and not self.pending and idle:
             action = self.todo[0]
-            if action != "exit_key" or count > 1:
+            if self.last and getattr(self.last, action):
+                self.todo.pop(0)
+            elif action != "exit_key" or count > 1:
                 if self.runtime.request(action, _PLAN[action][1], server_session=stamp):
                     self.pending = self.todo.pop(0)
                     self.deadline = now+45
@@ -170,7 +246,10 @@ class Session:
                if (key != "exit_key" or count > 1) and not getattr(self.last, key)]
         if count > 1 and not self.last.gate:
             off.append("Raduno")
-        status = ("Controlla in F8 le mod spente • "+", ".join(off) if off else
+        if self.last.farm and self.last.farm_warning:
+            state = "in attesa" if self.last.farm_warning.startswith("Caricamento") else "parziale"
+            off.append(f"Nemici e bottino ({state})")
+        status = ("Controlla in F8 • "+", ".join(off) if off else
                   "Mod attive. Raduno e viaggio con E in attesa di ospiti." if count == 1 else
                   "Mod del gruppo attive.")
         roster = "Solo l’host" if count == 1 else f"{count} giocatori"
@@ -207,6 +286,7 @@ class Session:
             pc = None
         if pc is None:
             self.stable = ""
+            self.candidate = None
             self.client.publish(_WAIT)
         elif not self.attempted:
             self._menu(pc, idle, now)
@@ -214,6 +294,7 @@ class Session:
             try:
                 status = self._world(pc, idle, now)
             except Exception:
+                self.candidate = None
                 status = "Attendo i dati della partita. Verifica la mappa in BL2."
             if status in (_LOST, _TIMEOUT, _NO_REPLY):
                 self.problem = status

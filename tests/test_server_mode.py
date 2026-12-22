@@ -29,6 +29,7 @@ class HostPresetTests(unittest.TestCase):
                          CommittedPersistentLevel=Obj(_path_name=lambda:"City_P.TheWorld.PersistentLevel"),
                          Game=Obj(NumPlayers=1, TravelCountdownTime=0))
         self.pc = Obj(WorldInfo=self.world, bReturningToMenu=False,
+                      IsLoadingMoviePlaying=lambda:False, PlayerReplicationInfo=Obj(bGFxMenuOpen=False),
                       Pawn=Obj(bDeleteMe=False, Class=Obj(Name="WillowPlayerPawn")))
         self.identity = self.enterContext(patch.object(mode.lobby,"_identity",return_value=STAMP+(105,)))
         self.enterContext(patch.object(mode.lobby,"_members",return_value=self.members))
@@ -42,6 +43,286 @@ class HostPresetTests(unittest.TestCase):
         self.tick()
         self.tick(4)
         self.front.launch.assert_called_once_with(self.pc,SAVE)
+
+    def coop(self):
+        self.start()
+        self.world.NetMode = 2
+        self.world.Game.NumPlayers = 2
+        self.members.append(Obj(bIsSaving=False))
+        flags = {"gate": True}
+        for action in ("hosting", "fifth", "farm", "missions", "exit_key"):
+            self.tick()
+            self.assertEqual(self.mode.pending, action)
+            flags[action] = True
+            self.mode.reply(runtime.Reply(action, True, "", role="host", **flags))
+        self.tick()
+        self.runtime.request.reset_mock()
+        return flags
+
+    def change_zone(self, package="Ash_P"):
+        self.world.CommittedPersistentLevel = Obj(_path_name=lambda:package+".TheWorld:PersistentLevel")
+
+    def reset_tick(self):
+        self.mode.reply(runtime.Reply("tick", False, "Dati di gioco non riconosciuti.",
+                                      role="waiting", fifth=True))
+
+    def test_partial_farm_is_reported_without_toggling_it(self):
+        flags = self.coop()
+        for warning, state in (("Funzioni inattive - nemici.", "parziale"),
+                               ("Caricamento mappa.", "in attesa")):
+            self.mode.reply(runtime.Reply("tick", True, "", role="host", farm_warning=warning, **flags))
+            self.tick()
+            status = self.client.publish.call_args.args[0]
+            self.assertIn(f"Nemici e bottino ({state})", status)
+            self.assertNotIn("Mod del gruppo attive", status)
+        self.runtime.request.assert_not_called()
+
+    def test_map_reset_while_hosting_restores_only_missing_toggles_in_order(self):
+        self.coop()
+        self.reset_tick()  # The worker may stop before the SDK sees travel.
+        self.tick()
+        self.world.PreparingLevelNames = ["Ash_P"]
+        self.tick()
+        self.world.PreparingLevelNames = []
+        self.change_zone("Loader")
+        self.tick()
+        self.change_zone()
+        self.tick()
+        self.tick()
+        self.runtime.request.assert_not_called()
+        flags = {"fifth": True, "gate": True}
+        for action in ("hosting", "farm", "missions", "exit_key"):
+            self.tick()
+            self.runtime.request.assert_called_with(action, mode._FARM if action=="farm" else True,
+                                                    server_session=STAMP)
+            flags[action] = True
+            self.mode.reply(runtime.Reply(action, True, "", role="host", **flags))
+        self.tick(10)
+        self.assertEqual(self.runtime.request.call_count, 4)
+        self.assertIn("Mod del gruppo attive", self.client.publish.call_args.args[0])
+        self.front.launch.assert_called_once()
+
+    def test_manual_off_before_and_during_recovery_has_priority(self):
+        flags = self.coop()
+        for action in ("farm", "exit_key"):
+            flags[action] = False
+            self.mode.reply(runtime.Reply(action, True, "", role="host", **flags))
+        self.change_zone()
+        self.tick()
+        self.reset_tick()
+        self.tick(2)
+        self.runtime.request.assert_called_once_with("hosting", True, server_session=STAMP)
+        self.mode.reply(runtime.Reply("hosting", True, "", role="host", hosting=True, fifth=True))
+        self.mode.reply(runtime.Reply("missions", True, "", role="host", hosting=True, fifth=True))
+        self.tick(4)
+        self.runtime.request.assert_called_once()
+        self.assertIn("Nemici e bottino", self.client.publish.call_args.args[0])
+
+    def test_partial_reset_and_subsequent_unchanged_map_do_not_duplicate_requests(self):
+        flags = self.coop()
+        self.change_zone()
+        self.tick()
+        flags["farm"] = False
+        self.mode.reply(runtime.Reply("tick", True, "", role="host", **flags))
+        self.tick(3)
+        self.runtime.request.assert_called_once_with("farm", mode._FARM, server_session=STAMP)
+        flags["farm"] = True
+        self.mode.reply(runtime.Reply("farm", True, "", role="host", **flags))
+        self.change_zone("New_P")
+        self.tick()
+        self.tick(3)
+        self.runtime.request.assert_called_once()
+
+    def test_slow_tick_after_travel_can_rearm_only_once(self):
+        flags = self.coop()
+        self.change_zone()
+        self.tick()
+        self.tick(3)
+        self.tick(3)
+        self.runtime.request.assert_not_called()
+        self.reset_tick()
+        self.tick()
+        self.runtime.request.assert_called_once_with("hosting", True, server_session=STAMP)
+        self.mode.reply(runtime.Reply("hosting", True, "", role="host", **flags))
+        self.reset_tick()
+        self.tick()
+        self.tick(3)
+        self.runtime.request.assert_called_once()
+
+    def test_delayed_worker_reset_cannot_override_manual_setting_or_expiry(self):
+        flags = self.coop()
+        self.change_zone()
+        self.tick()
+        self.tick(2)
+        flags["farm"] = False
+        self.mode.reply(runtime.Reply("farm", True, "", role="host", **flags))
+        self.tick()
+        self.tick(9)
+        self.reset_tick()
+        self.tick()
+        self.runtime.request.assert_not_called()
+
+    def test_f8_can_delay_but_not_lose_a_detected_reset(self):
+        self.coop()
+        self.change_zone()
+        self.tick()
+        self.tick(2)
+        self.reset_tick()
+        self.tick(1, idle=False)
+        self.tick(12, idle=False)
+        self.runtime.request.assert_not_called()
+        self.tick()
+        self.runtime.request.assert_called_once_with("hosting", True, server_session=STAMP)
+
+    def test_manual_off_clears_a_reset_detected_with_f8_open(self):
+        flags = self.coop()
+        self.change_zone()
+        self.tick()
+        self.tick(2)
+        flags["farm"] = False
+        self.mode.reply(runtime.Reply("tick", True, "", role="host", **flags))
+        self.tick(idle=False)
+        self.mode.reply(runtime.Reply("farm", True, "", role="host", **flags))
+        self.tick(10)
+        self.runtime.request.assert_not_called()
+
+    def test_failed_backup_during_reactivation_never_starts_remaining_toggles(self):
+        self.coop()
+        self.change_zone()
+        self.reset_tick()
+        self.tick()
+        self.tick(2)
+        self.mode.reply(runtime.Reply("hosting", False, "Backup non disponibile.", role="host"))
+        self.tick(5)
+        self.change_zone("Another_P")
+        self.tick()
+        self.tick(3)
+        self.runtime.request.assert_called_once_with("hosting", True, server_session=STAMP)
+        self.assertIn("backup", self.mode.problem)
+
+    def test_same_map_reset_is_not_a_license_to_retry(self):
+        self.coop()
+        self.reset_tick()
+        self.tick()
+        self.change_zone("City_P")  # delimiter change alone is not travel
+        self.pc.Pawn = Obj(bDeleteMe=False, Class=Obj(Name="WillowPlayerPawn"))
+        self.tick(61)
+        self.change_zone()
+        self.tick()
+        self.tick(4)
+        self.runtime.request.assert_not_called()
+        self.assertEqual(self.mode.problem, mode._LOST)
+
+    def test_recovery_waits_for_confirmed_save_closed_menus_and_idle_world(self):
+        self.coop()
+        self.reset_tick()
+        self.change_zone()
+        self.tick()
+        self.character.return_value = ""
+        self.tick(3)
+        self.character.return_value = SAVE
+        self.members[1].bIsSaving = True
+        self.tick()
+        self.members[1].bIsSaving = False
+        self.world.Game.TravelCountdownTime = 1
+        self.tick()
+        self.world.Game.TravelCountdownTime = 0
+        self.pc.IsLoadingMoviePlaying = lambda:True
+        self.tick()
+        self.pc.IsLoadingMoviePlaying = lambda:False
+        self.pc.PlayerReplicationInfo.bGFxMenuOpen = True
+        self.tick()
+        self.pc.PlayerReplicationInfo.bGFxMenuOpen = False
+        self.tick(idle=False)
+        self.tick()
+        self.runtime.request.assert_not_called()
+        self.tick(2)
+        self.runtime.request.assert_called_once_with("hosting", True, server_session=STAMP)
+
+    def test_changed_difficulty_or_character_blocks_reactivation(self):
+        self.coop()
+        self.change_zone()
+        self.reset_tick()
+        self.tick()
+        # server_frontend.character includes save GUID, class, slot and playthrough.
+        self.character.return_value = "b"*64
+        self.tick(2)
+        self.character.return_value = SAVE
+        self.tick(5)
+        self.runtime.request.assert_not_called()
+        self.assertEqual(self.mode.problem, mode._LOST)
+
+    def test_saved_pair_must_still_match_at_reactivation(self):
+        self.coop()
+        self.change_zone()
+        self.reset_tick()
+        self.tick()
+        self.client.expected.return_value = ""
+        self.tick(2)
+        self.runtime.request.assert_not_called()
+        self.assertEqual(self.mode.problem, mode._LOST)
+
+    def test_guest_worker_reply_is_terminal_even_if_sdk_later_reports_host(self):
+        self.coop()
+        self.change_zone()
+        self.mode.reply(runtime.Reply("tick", False, "", role="guest"))
+        self.tick()
+        self.tick(3)
+        self.runtime.request.assert_not_called()
+        self.assertEqual(self.mode.problem, mode._LOST)
+
+    def test_travel_must_keep_controller_world_gri_and_host(self):
+        self.coop()
+        self.change_zone()
+        self.reset_tick()
+        self.tick()
+        self.identity.return_value = STAMP[:3]+(999,105)
+        self.tick(3)
+        self.runtime.request.assert_not_called()
+        self.assertEqual(self.mode.problem, mode._LOST)
+
+    def test_return_to_menu_while_preparing_stops_recovery(self):
+        self.coop()
+        self.reset_tick()
+        self.change_zone("MenuMap")
+        self.world.PreparingLevelNames = ["New_P"]
+        self.tick()
+        self.world.PreparingLevelNames = []
+        self.change_zone()
+        self.tick()
+        self.tick(3)
+        self.runtime.request.assert_not_called()
+        self.assertEqual(self.mode.problem, mode._LOST)
+
+    def test_manual_gate_shutdown_cancels_travel_recovery(self):
+        self.coop()
+        self.reset_tick()
+        self.change_zone()
+        self.tick()
+        self.mode.reply(runtime.Reply("gate", True, "", role="host", fifth=True))
+        self.tick(3)
+        self.runtime.request.assert_not_called()
+        self.assertIn("F8", self.mode.problem)
+
+    def test_no_retry_after_failed_rollback(self):
+        self.coop()
+        self.mode.reply(runtime.Reply("tick", False, "Ripristino non confermato.", fifth=True))
+        self.change_zone()
+        self.tick()
+        self.tick(3)
+        self.runtime.request.assert_not_called()
+        self.assertIn("Ripristino", self.mode.problem)
+
+    def test_module_rollback_failure_takes_priority_over_successful_mission_poll(self):
+        self.coop()
+        self.mode.reply(runtime.Reply("tick", True, "In attesa di un dialogo.", role="host",
+                                      hosting=True, fifth=True, missions=True, exit_key=True,
+                                      notes=("Ripristino del bottino incompleto.",)))
+        self.change_zone()
+        self.tick()
+        self.tick(3)
+        self.runtime.request.assert_not_called()
+        self.assertIn("Ripristino", self.mode.problem)
 
     def test_wait_for_explicit_pairing_and_friends_only_match(self):
         self.client.expected.return_value = ""
