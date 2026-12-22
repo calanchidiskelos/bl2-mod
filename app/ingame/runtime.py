@@ -19,7 +19,7 @@ import solo_bl2 as live
 import steam_bl2
 import teleport
 from deathtrap import PatchError
-from .fast_travel import FastTravel
+from .fast_travel import FastTravel, HostMenu
 from .container_loot import ContainerLoot
 from .enemy_drops import EnemyDrops
 from . import arena_gather, hosting
@@ -141,6 +141,7 @@ class Runtime:
         self._hosting = self._seat = None
         self.lobby = Lobby()
         self._fast_travel = FastTravel()
+        self._host_menu = HostMenu()
         self._containers = ContainerLoot()
         self._enemy_drops = EnemyDrops()
         self._drop_rules = None
@@ -265,6 +266,15 @@ class Runtime:
 
     def service_travel(self,get_pc):
         return self._fast_travel.update(get_pc,team=self._can_travel())
+
+    def allow_host_menu(self):
+        self._fast_travel.host_menu = True
+
+    def begin_travel_check(self,event,get_pc,game,args):
+        self._host_menu.begin(event,get_pc,game,args,self._can_travel)
+
+    def end_travel_check(self,event,get_pc):
+        self._host_menu.end(event,get_pc)
 
     def service_lobby(self,get_pc):
         """Only this thread touches SDK objects. The worker sends addresses."""

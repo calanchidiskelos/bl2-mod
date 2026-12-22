@@ -93,6 +93,19 @@ class BridgeTests(unittest.TestCase):
         self.menu.visible = True
         return Page("BL2 Mod", "Una <zona>\n& un’uscita", ("Stato", "Mappa"))
 
+    def test_host_menu_assist_registers_restore_hook_first_and_never_blocks_native_travel(self):
+        for event in ("CheckMapChangeConditions", "InitiateTravel", "TravelCountdown"):
+            calls = [(phase,handler) for (name,phase,_,handler),_ in self.hooks.add_hook.call_args_list
+                     if name=="WillowGame.WillowGameInfo:"+event]
+            self.assertEqual([phase for phase,_ in calls],
+                             [self.hooks.Type.POST_UNCONDITIONAL,self.hooks.Type.PRE])
+            game,args = object(),object()
+            self.assertIsNone(calls[1][1](game,args,None,None))
+            self.runtime.begin_travel_check.assert_called_with(event,self.ui._pc,game,args)
+            self.assertIsNone(calls[0][1](game,args,None,None))
+            self.runtime.end_travel_check.assert_called_with(event,self.ui._pc)
+        self.runtime.allow_host_menu.assert_called_once_with()
+
     def fire(self, event, obj=None, **args):
         return self.events[event](obj, Record(ControllerId=0, **args), None, None)
 

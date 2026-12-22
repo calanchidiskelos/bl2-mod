@@ -210,7 +210,26 @@ def _pickups(pc):
     live = pc.GetWillowGlobals().PickupList
     if len(live)>4096:
         raise ValueError("Troppi oggetti a terra per verificare il rilascio.")
-    return {_address(p):p for p in live if p is not None and not p.bDeleteMe}
+    return live
+
+
+def _new_pickups(pc,previous):
+    # BL2 can reorder or replace entries. Compare the entire list by address,
+    # but only read the SDK deletion flag again for potential new drops.
+    current = {}
+    for pickup in _pickups(pc):
+        if pickup is None:
+            continue
+        try:
+            key = _address(pickup)
+        except _ERRORS:
+            # A discarded wrapper may no longer expose a usable address.
+            if pickup.bDeleteMe:
+                continue
+            raise
+        if key not in previous and not pickup.bDeleteMe:
+            current[key] = pickup
+    return current.values()
 
 
 def _grade(item,world,blocked):
@@ -282,11 +301,8 @@ def _scatter(pawn,items,blocked,offset,known):
 def _multiply(pawn,pc,sdk,previous,resources,count,blocked,tier):
     # Snapshot before creating anything. Our own bonus must never feed back
     # into the multiplier, even if the native list changes on every DropFrom.
-    current = _pickups(pc)
     grades,known = [],set()
-    for key,pickup in current.items():
-        if key in previous:
-            continue
+    for pickup in _new_pickups(pc,previous):
         try:
             grade = _resource(pickup,pawn,resources,blocked)
             if grade is not None:
@@ -310,10 +326,14 @@ def _multiply(pawn,pc,sdk,previous,resources,count,blocked,tier):
     # One additional batch per rank, independent of the original rolls. Only
     # ordinary ammo/cash fills this bonus, never extra copies of rare drops.
     target = max(1,len(grades))*count + 1 - len(grades) + tier*(count+1)
-    pools = [_pool(sdk,_ALWAYS,blocked),_pool(sdk,stock._BIG,blocked)]
+    # Resolve the fallback only if ammo fails. Never reuse SDK objects across kills.
+    pools = {}
     while placed<target:
         start = placed
-        for pool in pools:
+        for name in (_ALWAYS,stock._BIG):
+            if name not in pools:
+                pools[name] = _pool(sdk,name,blocked)
+            pool = pools[name]
             if pool is None:
                 continue
             ok,items = api.SpawnBalancedInventoryFromPool(pool,stage,0,pc,[],None,1.,False)
@@ -357,7 +377,7 @@ class EnemyDrops:
         if not source:
             return
         resources,gear,tier = source
-        previous = frozenset(_pickups(pc))
+        previous = frozenset(_address(p) for p in _pickups(pc) if p is not None and not p.bDeleteMe)
         signature = None
         if gear is not None:
             # WrappedArray.extend can grow this array with empty structs on

@@ -15,6 +15,8 @@ from controls import VERSION
 import game_install
 import server_link
 import server_watch
+import telegram_panel
+import telegram_service
 
 
 BG, CARD, SOFT = "#10151d", "#192331", "#29394c"
@@ -91,6 +93,8 @@ class Server:
         self.stop = Event()
         self.request_vc = self.closing = False
         self.next_poll = 0
+        self.telegram = telegram_service.Service(self.write)
+        self.telegram_panel = telegram_panel.Panel(root, self.telegram)
         root.title(f"BL2 Mod Server  ·  {VERSION}")
         root.configure(bg=BG)
         root.protocol("WM_DELETE_WINDOW", self.close)
@@ -167,6 +171,9 @@ class Server:
         activity = row(main, BG, 17)
         label(activity, "Attività", 18, TEXT, True, side="left")
         button(activity, "Licenze", self.licenses)
+        tk.Frame(activity, bg=BG, width=px(10)).pack(side="right")
+        self.alerts_button = button(activity, "Telegram", self.telegram_panel.show)
+        self.telegram_badge = None
         self.log = ScrolledText(main, height=5, width=1, bg=CARD, fg=TEXT, wrap="word",
                                 state="disabled", bd=0, padx=px(13), pady=px(9),
                                 font=("Segoe UI", -px(15)), selectbackground="#30517a")
@@ -250,6 +257,8 @@ class Server:
         except (ValueError, OSError) as exc:
             bound, candidate = None, ""
             message = str(exc) if isinstance(exc, ValueError) else _INVALID
+        if self.pid and self.job == "watch" and not self.stop.is_set():
+            self.telegram.observe("status", message)
         if not refresh and (bound, message, candidate) == (self.bound, self.message, self.candidate):
             return
         if message and message != self.message:
@@ -258,17 +267,26 @@ class Server:
         self.render()
 
     def receive(self):
+        self.telegram.drain()
+        badge = ("Verifica" if self.telegram.problem else "ON" if self.telegram.enabled else "OFF")
+        if badge != self.telegram_badge:
+            self.telegram_badge = badge
+            self.alerts_button.configure(text="Telegram  ·  "+badge, fg={"Verifica": GOLD, "ON": GREEN, "OFF": TEXT}[badge])
         while True:
             try:
                 kind, value = self.events.get_nowait()
             except Empty:
                 break
+            if self.job == "watch" and not self.stop.is_set() and kind in ("log", "session"):
+                self.telegram.observe(kind, value)
             if kind == "log":
                 self.write(value)
             elif kind == "session":
                 self.pid = value
                 self.poll()
             elif kind == "done":
+                if self.job == "watch":
+                    self.telegram.observe("stop")
                 self.info, self.job, self.pid = value, "", None
                 if self.closing:
                     self.root.destroy()
@@ -283,6 +301,7 @@ class Server:
 
     def action(self):
         if self.job == "watch":
+            self.telegram.observe("stop")
             self.stop.set()
             self.render()
         elif not self.job and self.need_vc:

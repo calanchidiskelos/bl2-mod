@@ -1,4 +1,4 @@
-"""Accelerate one verified UE3 travel timer. Only update() touches SDK objects."""
+"""Assist native travel only from game-thread hooks on an opted-in host."""
 from dataclasses import dataclass
 from time import monotonic
 
@@ -21,6 +21,7 @@ class _Observed:
     kind: str
     initiator: int | None
     members: tuple
+    host_menu: bool = False
 
 
 def _session(pc):
@@ -39,7 +40,7 @@ def _game(pc,ticket):
         return pc.WorldInfo.Game
 
 
-def _observed_route(pc,game):
+def _observed_route(pc,game,*,host_menu=False):
     """Observe a guest request or a level exit that BL2 did not attribute to anyone."""
     origin,station = game.TravelInstigator,game.TravelStationDef
     if (not _address(station) or game.Class.Name!="WillowCoopGameInfo" or game.TravelPostCountdownTime):
@@ -54,9 +55,17 @@ def _observed_route(pc,game):
             return None
     elif _address(origin)==_address(pc):
         return None
+    group = _group(pc,game,origin,host_menu)
+    if group:
+        session,members = group
+        return _Observed(session,_address(station),kind,_address(origin) if origin is not None else None,
+                         members,host_menu)
+
+
+def _group(pc,game,origin,host_menu):
     session = _session(pc)
     if (not session or not all(session) or session[-1]!=_address(game) or pc.IsPaused()
-            or pc.CurrentThirdPersonMovie is not None or pc.bViewingThirdPersonMenu):
+            or not host_menu and (pc.CurrentThirdPersonMovie is not None or pc.bViewingThirdPersonMenu)):
         return None
     world = pc.WorldInfo
     gri = world.GRI
@@ -68,14 +77,17 @@ def _observed_route(pc,game):
         return None
     members = []
     for pri in players:
-        if (pri is None or pri.bGFxMenuOpen!=0 or pri.bIsSaving or not pri.bSaveGameLoaded
+        if (pri is None or pri.bIsSaving or not pri.bSaveGameLoaded
                 or pri.InjuredState or pri.InjuredDeadState):
             return None
         owner = pri.Owner
         if owner is None or owner.TradeManager is not None:
             return None
         pawn = owner.Pawn
-        if origin is None and (owner.CurrentThirdPersonMovie is not None or owner.bViewingThirdPersonMenu
+        allow = host_menu and owner==pc
+        if pri.bGFxMenuOpen not in ((0,1,2) if allow else (0,)):
+            return None
+        if origin is None and not allow and (owner.CurrentThirdPersonMovie is not None or owner.bViewingThirdPersonMenu
                                or pawn is None or pawn.bViewingThirdPersonMenu):
             return None
         identity = _address(pri),_address(owner),_address(pawn)
@@ -93,7 +105,58 @@ def _observed_route(pc,game):
     owners = {member[1] for member in members}
     initiator = None if origin is None else _address(origin)
     if _address(pc) in owners and (origin is None or initiator in owners):
-        return _Observed(session,_address(station),kind,initiator,tuple(members))
+        return session,tuple(members)
+
+
+class HostMenu:
+    """Temporarily exclude only the host's UI depth from BL2's synchronous travel check.
+
+    Never open/close a movie, synthesize a request or override BL2's return value.
+    Install the unconditional post-hook first. Calls may be nested by the game.
+    """
+    def __init__(self):
+        self.stack = []
+
+    def begin(self, name, get_pc, game, args, allowed):
+        self.stack.append((name,None))
+        if allowed() is not True:
+            return
+        pc = get_pc()
+        pri = pc.PlayerReplicationInfo
+        depth = pri.bGFxMenuOpen
+        if (type(depth) is not int or depth not in (1,2)
+                or game.Class.Name!="WillowCoopGameInfo" or game.TravelPostCountdownTime
+                or game.NumPlayers!=len(pc.WorldInfo.GRI.PRIArray) or pc.bReturningToMenu
+                or pc.IsLoadingMoviePlaying()):
+            return
+        origin = None if name=="TravelCountdown" else getattr(args,"InstigatingPlayer",None)
+        if name=="TravelCountdown" or origin is None:
+            if (not 1<=game.TravelCountdownTime<=5 or not game.TravelCountdownInProcess()
+                    or not _observed_route(pc,game,host_menu=True)):
+                return
+        elif (_address(origin)==_address(pc) or not _group(pc,game,origin,True)):
+            return
+        if allowed() is not True or pri.bGFxMenuOpen!=depth:
+            return
+        stamp = (_address(pc),_address(pc.WorldInfo),_address(game),_address(pri))
+        self.stack[-1] = name,(stamp,depth)
+        pri.bGFxMenuOpen = 0
+
+    def end(self, name, get_pc):
+        if not self.stack or self.stack[-1][0]!=name:
+            return
+        _,change = self.stack.pop()
+        if change is None:
+            return
+        stamp,depth = change
+        pc = get_pc()
+        pri = pc.PlayerReplicationInfo
+        world = pc.WorldInfo
+        if (stamp==tuple(map(_address,(pc,world,world.Game,pri))) and not pri.bDeleteMe
+                and pri.Owner==pc and pri.bGFxMenuOpen==0):
+            pri.bGFxMenuOpen = depth
+            if pri.bGFxMenuOpen!=depth:
+                raise ValueError("Ripristino del menu dell’host non confermato.")
 
 
 def _timer(game):
@@ -122,7 +185,7 @@ def _route(pc,game,ticket):
         return None
     if isinstance(ticket,_Observed):
         try:
-            return ticket if _observed_route(pc,game)==ticket else None
+            return ticket if _observed_route(pc,game,host_menu=ticket.host_menu)==ticket else None
         except Exception:
             return None
     station = _address(game.TravelStationDef)
@@ -135,6 +198,7 @@ class FastTravel:
     """Worker tickets have priority over passive observation on the game thread."""
     def __init__(self):
         self._request = self._seen = self._changed = None
+        self.host_menu = False
         self._observed = self._candidate = None
         self._used = False
         self._reported = False
@@ -160,7 +224,7 @@ class FastTravel:
         if self._used or type(remaining) is not int or not 2<=remaining<=5:
             return
         try:
-            ticket = _observed_route(pc,game)
+            ticket = _observed_route(pc,game,host_menu=self.host_menu)
             timer = _timer(game) if ticket is not None else None
             if not _running(timer,1.):
                 # Log at most once, late enough to ignore transient setup frames.

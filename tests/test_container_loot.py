@@ -21,6 +21,16 @@ def pos(x=0., y=0., z=0.):
     return Record(X=x, Y=y, Z=z)
 
 
+class CountedLocation:
+    def __init__(self,point):
+        self.original,self.reads = point,0
+
+    def __getattr__(self,name):
+        if name in ("X","Y","Z"):
+            self.reads += 1
+        return getattr(self.original,name)
+
+
 class Actor:
     """Keep UObject-like identity semantics even when coordinates are identical."""
     addresses = count(0x100000, 0x1000)
@@ -305,6 +315,89 @@ class ContainerLootTests(unittest.TestCase):
             pri.Owner = player.Pawn.Controller = player
             player.PlayerReplicationInfo = player.Pawn.PlayerReplicationInfo = pri
         return controllers[1:]
+
+    def test_distant_batch_reads_each_player_and_pickup_xyz_only_once(self):
+        with patch.object(party_size,"_host",None):
+            for count in (2,3,4,5):
+                with self.subTest(players=count):
+                    self.pickups.clear()
+                    players = [self.pc]+self.team(count)
+                    if count==5:
+                        party_size.authorize((self.pc.addr,self.world.addr,self.world.GRI.addr))
+                    locations = []
+                    for i,pc in enumerate(players):
+                        pc.Pawn.Location = CountedLocation(pos(100+1500*i,100))
+                        locations.append(pc.Pawn.Location)
+                    for i in range(48):
+                        item = self.ground(AMMO,20000+i)
+                        item.Location = CountedLocation(item.Location)
+                        locations.append(item.Location)
+                    self.step()
+                    self.assertEqual([p.reads for p in locations],[3]*(48+count))
+                    for pc in players:
+                        pc.PickupPickupable.assert_not_called()
+
+    def test_unreadable_guest_position_does_not_starve_host_or_other_guest(self):
+        stale,other = self.team(3)
+        class InvalidLocation:
+            @property
+            def X(self):
+                raise ReferenceError("stale pawn")
+        stale.Pawn.Location = InvalidLocation()
+        self.ground(AMMO,1550)
+        money = self.item(MONEY,3100)
+        host = self.ground(ERIDIUM,100)
+        self.step()
+        self.take.assert_called_once_with(host,False)
+        other.PickupPickupable.assert_called_once_with(money,False)
+        stale.PickupPickupable.assert_not_called()
+
+    def test_guest_moved_after_sample_still_needs_live_range(self):
+        guest, = self.team()
+        pickup = self.item(AMMO,1550)
+        def move():
+            guest.Pawn.Location = pos(9000,100)
+            guest.Pawn.GetPawnViewLocation.return_value = pos(9000,100,75)
+            return pickup.addr
+        pickup._get_address = move
+        self.step()
+        guest.PickupPickupable.assert_not_called()
+        self.take.assert_not_called()
+
+    def test_native_pickup_refreshes_positions_within_same_pass(self):
+        guest, = self.team()
+        first = self.item()
+        second = self.item(AMMO,3100)
+        def move(*_):
+            guest.Pawn.Location = pos(3100,100)
+            guest.Pawn.GetPawnViewLocation.return_value = pos(3100,100,75)
+        self.take.side_effect = move
+        self.step()
+        self.take.assert_called_once_with(first,False)
+        guest.PickupPickupable.assert_called_once_with(second,False)
+
+    def test_idle_scan_resamples_guest_and_tie_breaks_by_roster_order(self):
+        first,second = self.team(3)
+        item = self.item(AMMO,700)
+        self.step()
+        self.take.assert_not_called()
+        first.PickupPickupable.assert_not_called()
+        second.PickupPickupable.assert_not_called()
+        for guest,x in ((first,700),(second,900)):
+            guest.Pawn.Location = pos(x,100)
+            guest.Pawn.GetPawnViewLocation.return_value = pos(x,100,75)
+        self.step()
+        first.PickupPickupable.assert_called_once_with(item,False)
+        second.PickupPickupable.assert_not_called()
+
+    def test_unreadable_guest_at_final_check_cancels_only_its_request(self):
+        guest, = self.team()
+        self.ground(AMMO,1550)
+        host = self.ground(MONEY,100)
+        with patch.object(loot,"_guest",side_effect=[guest,ReferenceError("stale guest"),None,None]):
+            self.step()
+        guest.PickupPickupable.assert_not_called()
+        self.take.assert_called_once_with(host,False)
 
     def test_team_radius_follows_each_guest_with_one_scan_and_shared_cooldown(self):
         for count in (2,3,4):

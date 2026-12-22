@@ -504,6 +504,66 @@ class EnemyDropTests(unittest.TestCase):
         self.spawn.assert_called_once_with(ammo, 2, 14, 0, self.pc, [])
         self.assertEqual(len(self.pickups), 9)
 
+    def test_crowded_map_checks_old_flags_once_and_finds_new_pickup_after_reorder(self):
+        class OldPickup:
+            reads = 0
+
+            def __init__(self, address):
+                self.address = address
+
+            def _get_address(self):
+                return self.address
+
+            @property
+            def bDeleteMe(self):
+                OldPickup.reads += 1
+                return False
+
+        self.pickups.extend(OldPickup(i) for i in range(1,1001))
+        pawn = self.enemy()
+        self.drops.before(pawn, self.pc, self.sdk, self.rules)
+        self.assertEqual(OldPickup.reads, 1000)
+        ammo = self.balances[_SMG[1]]
+        self.pickup(self.item(ammo))
+        self.pickups.reverse()
+        self.assertEqual(self.drops.after(pawn,self.pc,self.sdk,self.rules), (1,3,3,0))
+        self.assertEqual(OldPickup.reads, 1000)
+        self.spawn.assert_called_once_with(ammo, 2, 14, 0, self.pc, [])
+        self.sdk.find_object.assert_called_once_with("WillowGame.ItemPoolDefinition", _ALWAYS)
+
+    def test_same_size_replacement_duplicates_and_deleted_entries(self):
+        pawn = self.enemy()
+        cash,ammo = (self.balances[path] for _,path in (_CASH,_SMG))
+        old = self.pickup(self.item(cash))
+        deleted = self.pickup(self.item(cash))
+        deleted.bDeleteMe = True
+        self.pickups.extend([None, None, None])
+        self.drops.before(pawn, self.pc, self.sdk, self.rules)
+        self.pickups.clear()
+        fresh = self.pickup(self.item(ammo))
+        fresh.addr = deleted.addr
+        self.pickups.extend([fresh, None])
+        self.pickup(self.item(cash)).addr = old.addr
+        self.pickup(self.item(cash)).bDeleteMe = True
+        self.assertEqual(self.drops.after(pawn,self.pc,self.sdk,self.rules), (1,3,3,0))
+        self.spawn.assert_called_once_with(ammo, 2, 14, 0, self.pc, [])
+
+    def test_full_list_limit_applies_before_and_after_native_drop(self):
+        pawn = self.enemy()
+        original = snapshot(pawn)
+        self.pickups.extend([None]*4097)
+        with self.assertRaises(ValueError):
+            self.drops.before(pawn, self.pc, self.sdk, self.rules)
+        self.assertEqual(snapshot(pawn), original)
+        self.pickups.pop()
+        self.drops.before(pawn, self.pc, self.sdk, self.rules)
+        self.pickup(self.item(self.balances[_CASH[1]]))
+        with self.assertRaises(ValueError):
+            self.drops.after(pawn, self.pc, self.sdk, self.rules)
+        self.assertEqual(snapshot(pawn), original)
+        self.spawn.assert_not_called()
+        self.roll.assert_not_called()
+
     def test_two_successful_resource_drops_are_both_multiplied_gear_remains_single(self):
         pawn = self.enemy()
         self.drops.before(pawn, self.pc, self.sdk, self.rules)
@@ -600,6 +660,7 @@ class EnemyDropTests(unittest.TestCase):
         self.drops.after(pawn, self.pc, self.sdk, self.rules)
         self.assertEqual(len(self.pickups), 4)
         self.assertEqual({c.args[0].path for c in self.roll.call_args_list}, {stock._BIG})
+        self.assertEqual([c.args[1] for c in self.sdk.find_object.call_args_list], [_ALWAYS, stock._BIG])
         self.assertEqual(snapshot(pawn), original)
 
     def test_preserve_foreign_changes_to_tail_and_restore_other_enemy_independently(self):

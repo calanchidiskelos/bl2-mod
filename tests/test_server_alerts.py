@@ -1,0 +1,189 @@
+"""Replay monitor events with a synthetic clock. No processes, network or credentials."""
+from pathlib import Path
+import sys
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
+from server_alerts import Alerts
+
+
+_SOLO = "Solo l’host in partita. Mod attive. Raduno e viaggio con E in attesa di ospiti."
+_GROUP = "3 giocatori in partita. Mod del gruppo attive. Compagno più lontano a 7894 unità."
+_ISSUE = "2 giocatori in partita. Controlla in F8 • Quinto posto, Nemici e bottino (parziale)"
+_LINK = "BL2 non risponde al monitor. Verifica il gioco."
+_SUSPENDED = "Sessione cambiata. Profilo sospeso fino al prossimo avvio."
+_VERIFY = "Verifico la nuova mappa prima di ripristinare il profilo."
+_LOADING = "Caricamento della mappa in corso."
+_RESTORED = "Mod ripristinate dopo il cambio mappa. "
+_REQUEST = "Avvio di Borderlands 2 richiesto a Steam."
+_CRASH = "Arresto anomalo di BL2 (0xC0000005). Riavvio 1/3 tra 15 s."
+
+
+class AlertTests(unittest.TestCase):
+    def setUp(self):
+        self.time = 0.
+        self.alerts = Alerts(clock=lambda:self.time)
+        self.alerts.session(987654)
+
+    def poll(self, message, delay=1):
+        self.time += delay
+        result = self.alerts.status(message)
+        self.assertIsInstance(result, tuple)
+        for item in result:
+            self.assertTrue(item.startswith("BL2 Mod Server\n"))
+            self.assertNotIn("987654", item)
+            self.assertNotIn("7894", item)
+        return result
+
+    def test_only_a_confirmed_game_announces_start(self):
+        self.assertFalse(self.alerts.log("BL2 in esecuzione. Verifica nel gioco che la partita sia pronta."))
+        for status in ("BL2 in avvio. Attendo il collegamento al menu del gioco.",
+                       "Solo amici online. Salvataggio 3, partita 1. Abbina questo personaggio nel monitor.",
+                       "Partita avviata a mano. Per l’avvio automatico torna al menu principale con Salva ed esci.",
+                       "Continua richiesto. Attendo il caricamento della mappa.",
+                       "Attivo Host permanente.", "Attivo Viaggio con E."):
+            self.assertFalse(self.poll(status))
+        self.assertIn("Partita avviata", self.poll(_SOLO)[0])
+        self.alerts.session(987654)
+        for status in (_SOLO, _GROUP, _GROUP.replace("7894", "187"), _SOLO):
+            self.assertFalse(self.poll(status))
+        self.alerts.session(None)
+        self.assertFalse(self.poll(_SOLO))
+        self.alerts.session(987654)  # Windows can reuse a PID.
+        self.assertIn("Partita avviata", self.poll(_GROUP)[0])
+
+    def test_normal_map_transition_and_intentional_pauses_are_silent(self):
+        self.poll(_SOLO)
+        for status in (_LOADING, _VERIFY, _LINK, "Attivo Nemici e bottino.", _SOLO,
+                       "Chiudi F8 per completare il profilo.",
+                       "Profilo automatico fermato da F8. Controlla lo stato delle mod."):
+            self.assertFalse(self.poll(status))
+            self.assertFalse(self.poll(status, 8))
+        self.assertFalse(self.poll(_SOLO, 240))
+
+    def test_first_game_with_partial_mods_does_not_claim_success(self):
+        start, = self.poll(_ISSUE)
+        self.assertIn("Partita avviata", start)
+        self.assertNotIn("sono attive", start)
+        self.assertFalse(self.poll(_ISSUE, 19))
+        warning, = self.poll(_ISSUE + " Compagno più lontano a 7894 unità.", 1)
+        self.assertIn("Nemici e bottino (parziale)", warning)
+        self.assertIn("Quinto posto", warning)
+        self.assertFalse(self.poll(_ISSUE.replace("2 giocatori", "5 giocatori"), 90))
+        self.assertFalse(self.poll(_ISSUE.replace("parziale", "in attesa"), 60))
+
+    def test_persistent_conditions_recover_only_after_stable_health(self):
+        for issue, delay in ((_ISSUE, 20), (_LINK, 45), (_SUSPENDED, 20), (_LOADING, 120)):
+            with self.subTest(issue=issue):
+                self.alerts.stop()
+                self.alerts.session(987654)
+                self.poll(_GROUP)
+                self.assertFalse(self.poll(issue))
+                self.assertFalse(self.poll(issue, delay-1))
+                self.assertEqual(len(self.poll(issue)), 1)
+                self.assertFalse(self.poll(issue, 3600))
+                self.assertFalse(self.poll(_SOLO))
+                self.assertFalse(self.poll(_GROUP, 4))
+                self.assertFalse(self.poll(issue))
+                self.assertFalse(self.poll(issue, 3600))
+                self.assertFalse(self.poll(_GROUP))
+                self.assertIn("operativa", self.poll(_SOLO, 5)[0])
+                self.assertFalse(self.poll(_SOLO, 3600))
+                self.assertFalse(self.poll(issue))
+                self.assertTrue(self.poll(issue, delay))
+
+    def test_multiple_loading_stages_share_one_timer(self):
+        self.poll("Continua richiesto. Attendo il caricamento della mappa.")
+        self.assertFalse(self.poll(_LOADING, 80))
+        self.assertFalse(self.poll(_VERIFY, 39))
+        self.assertIn("due minuti", self.poll("Attendo i dati della partita. Verifica la mappa in BL2.")[0])
+        self.assertFalse(self.poll(_LOADING, 180))
+        start, = self.poll(_SOLO)
+        self.assertIn("Partita avviata", start)
+        self.assertFalse(self.poll(_GROUP, 45))
+
+    def test_transient_issue_and_normal_termination_do_not_warn(self):
+        self.poll(_SOLO)
+        self.assertFalse(self.poll(_ISSUE))
+        self.assertFalse(self.poll(_SOLO, 25))
+        self.assertFalse(self.poll(_ISSUE))
+        self.assertFalse(self.poll(_ISSUE, 19))
+        self.assertFalse(self.poll(_SUSPENDED))
+        self.assertFalse(self.alerts.session(None))
+        self.assertFalse(self.alerts.log("BL2 chiuso normalmente. Monitoraggio terminato."))
+        self.assertFalse(self.poll(_SUSPENDED, 180))
+        self.assertFalse(self.alerts.log(_CRASH))
+
+    def test_only_confirmed_map_restoration_is_reported_once(self):
+        self.poll(_GROUP)
+        self.assertFalse(self.poll(_VERIFY))
+        self.assertFalse(self.poll(_GROUP))
+        self.assertFalse(self.poll(_RESTORED + _ISSUE))
+        notice, = self.poll(_RESTORED + _SOLO)
+        self.assertIn("cambio mappa", notice)
+        self.assertFalse(self.poll(_RESTORED + _GROUP))
+        self.assertFalse(self.poll(_GROUP))
+        self.assertFalse(self.poll(_VERIFY))
+        self.assertTrue(self.poll(_RESTORED + _GROUP))
+
+    def test_confirmed_restart_and_retry_limit(self):
+        self.poll(_SOLO)
+        for attempt, delay in enumerate((15, 45, 120), 1):
+            self.assertFalse(self.alerts.session(None))
+            event = f"Arresto anomalo di BL2 (0xE06D7363). Riavvio {attempt}/3 tra {delay} s."
+            text, = self.alerts.log(event)
+            self.assertIn(f"{attempt}/3", text)
+            self.assertIn(f"{delay} secondi", text)
+            self.assertNotIn("E06D7363", text)
+            self.assertFalse(self.alerts.log(event))
+            self.assertFalse(self.alerts.log(_REQUEST))
+            self.assertFalse(self.alerts.session(1200+attempt))
+            self.assertFalse(self.poll(_LOADING))
+            self.assertIn("riavvio automatico", self.poll(_SOLO)[0])
+        self.alerts.session(None)
+        event = "Raggiunto il limite di riavvii. Controlla BL2."
+        self.assertIn("Esauriti", self.alerts.log(event)[0])
+        self.assertFalse(self.alerts.log(event))
+
+    def test_unknown_exit_does_not_claim_a_crash_or_restart(self):
+        self.alerts.session(None)
+        text, = self.alerts.log("Uscita di BL2 non riconosciuta (0xC000013A). Nessun riavvio.")
+        self.assertIn("esito sconosciuto", text)
+        self.assertNotIn("anomalo", text)
+        self.assertNotIn("0x", text)
+
+    def test_failed_restart_reports_failure_without_claiming_recovery(self):
+        self.alerts.session(None)
+        self.alerts.log(_CRASH)
+        self.alerts.log(_REQUEST)
+        event = "BL2 non rilevato entro due minuti. Controlla la finestra di Steam."
+        self.assertIn("fermato", self.alerts.log(event)[0])
+        self.assertFalse(self.alerts.log(event))
+        self.assertFalse(self.poll(_GROUP))
+
+    def test_stop_clears_queued_events_and_allows_reuse(self):
+        self.poll(_GROUP)
+        self.alerts.session(None)
+        self.alerts.log(_CRASH)
+        self.assertFalse(self.alerts.stop())
+        self.assertFalse(self.alerts.log(_CRASH))
+        self.assertFalse(self.poll(_SUSPENDED, 300))
+        self.assertFalse(self.poll(_GROUP))
+        self.alerts.session(987654)
+        self.assertIn("Partita avviata", self.poll(_SOLO)[0])
+
+    def test_unknown_text_private_identifiers_and_malformed_inputs_are_not_relayed(self):
+        secret = r"private C:\Users\player\game 987654"
+        for status in (None, {}, "", "x"*500, secret, _RESTORED + secret, _GROUP + secret,
+                       _SOLO + "\n" + secret, "2 giocatori in partita. Controlla in F8 • " + secret,
+                       "1 giocatori in partita. Mod del gruppo attive.", _SUSPENDED + secret):
+            self.assertFalse(self.poll(status))
+            self.assertFalse(self.poll(status, 200))
+            self.assertFalse(self.alerts.log(status))
+        self.alerts.session(None)
+        self.assertFalse(self.alerts.log(_CRASH + secret))
+        self.assertFalse(self.alerts.log(_CRASH.replace("15 s.", "120 s.")))
+        self.assertFalse(self.alerts.log(_CRASH.replace("1/3", "7/3")))
+        for pid in (None, 0, True, 2**32, secret):
+            self.assertFalse(self.alerts.session(pid))
+            self.assertFalse(self.poll(_SOLO))

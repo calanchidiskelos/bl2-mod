@@ -97,7 +97,10 @@ class HostPresetTests(unittest.TestCase):
                                                     server_session=STAMP)
             flags[action] = True
             self.mode.reply(runtime.Reply(action, True, "", role="host", **flags))
+        self.tick()
+        self.assertTrue(self.client.publish.call_args.args[0].startswith("Mod ripristinate dopo il cambio mappa. "))
         self.tick(10)
+        self.assertNotIn("Mod ripristinate", self.client.publish.call_args.args[0])
         self.assertEqual(self.runtime.request.call_count, 4)
         self.assertIn("Mod del gruppo attive", self.client.publish.call_args.args[0])
         self.front.launch.assert_called_once()
@@ -486,6 +489,26 @@ class HostPresetTests(unittest.TestCase):
         self.tick()
         self.assertEqual(self.runtime.request.call_count,2)
         self.assertEqual(self.mode.pending,"hosting")
+
+    def test_guest_join_arms_travel_even_if_host_has_a_popup(self):
+        self.start()
+        flags = {}
+        for action in ("hosting","fifth","farm","missions"):
+            self.tick()
+            flags[action] = True
+            self.mode.reply(runtime.Reply(action,True,"",role="solo",**flags))
+        self.tick()
+        self.runtime.request.reset_mock()
+        self.pc.PlayerReplicationInfo.bGFxMenuOpen = 1
+        self.world.NetMode = 2
+        self.world.Game.NumPlayers = 2
+        self.members.append(Obj(bIsSaving=True))
+        self.tick()
+        self.runtime.request.assert_not_called()
+        self.members[1].bIsSaving = False
+        self.tick()
+        self.runtime.request.assert_called_once_with("exit_key", True, server_session=STAMP)
+        self.assertEqual(self.pc.PlayerReplicationInfo.bGFxMenuOpen, 1)
 
     def test_worker_checks_identity_and_whitelist(self):
         rt = runtime.Runtime()

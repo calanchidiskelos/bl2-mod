@@ -1,0 +1,181 @@
+"""Translate local monitor events into a small set of anonymous Italian notices."""
+import re
+from time import monotonic
+
+
+_HEADER = "BL2 Mod Server\n"
+_RESTORED = "Mod ripristinate dopo il cambio mappa. "
+_IN_GAME = re.compile(r"(Solo l’host|[2-5] giocatori) in partita\. (.+?)(?: Compagno più lontano a [0-9]+ unità\.)?")
+_SOLO = "Mod attive. Raduno e viaggio con E in attesa di ospiti."
+_GROUP = "Mod del gruppo attive."
+_CHECK = "Controlla in F8 • "
+_MODS = ("Host permanente", "Quinto posto", "Nemici e bottino", "Missioni in dialogo",
+         "Viaggio con E", "Raduno", "Nemici e bottino (parziale)", "Nemici e bottino (in attesa)")
+
+_LINK = {
+    "BL2 non risponde al monitor. Verifica il gioco.",
+    "Dati del monitor non validi. Verifica la cartella Server.",
+    "Verifica le cartelle di Steam e BL2 Mod e i permessi di accesso.",
+}
+_SUSPENDED = {
+    "Sessione cambiata. Profilo sospeso fino al prossimo avvio.",
+    "Menu di BL2 non disponibile. Profilo sospeso.",
+    "Caricamento non confermato. Profilo sospeso. Verifica BL2.",
+    "Attivazione non confermata. Controlla il registro di F8.",
+    "Ripristino non confermato. Controlla il registro di F8 prima di riprovare.",
+    "Host permanente non attivo. Controlla il backup e il registro in F8.",
+    "Menu di BL2 non riconosciuto. Avvio automatico sospeso.",
+    "Continua non confermato. Verifica il menu sul server.",
+    "Personaggio o partita diversi da quelli scelti per il server.",
+}
+_LOADING = {
+    "Continua richiesto. Attendo il caricamento della mappa.",
+    "Attendo la partita. Verifica eventuali richieste di BL2 sul server.",
+    "Caricamento della mappa in corso.",
+    "Livello della mappa non riconosciuto. Mod automatiche in attesa.",
+    "Attendo la conferma del personaggio caricato. Verifica il salvataggio in BL2.",
+    "Partita in transizione. Attendo la fine del salvataggio o del viaggio.",
+    "Verifico la nuova mappa prima di ripristinare il profilo.",
+    "Attendo i dati della partita. Verifica la mappa in BL2.",
+    "Attendo BL2.",
+}
+_PROBLEMS = {
+    "mods": (20, "Alcune mod sono spente o incomplete. Controlla F8 sul server."),
+    "suspended": (20, "Profilo automatico sospeso. Verifica il gioco e il monitor sul server."),
+    "link": (45, "Il monitor non riceve dati validi da BL2. Verifica il gioco sul server."),
+    "loading": (120, "La partita è ancora in caricamento dopo due minuti. Controlla la finestra di BL2."),
+}
+_REQUEST = "Avvio di Borderlands 2 richiesto a Steam."
+_RETRY = re.compile(r"Arresto anomalo di BL2 \(0x[0-9A-F]{8}\)\. Riavvio ([123])/3 tra (15|45|120) s\.")
+_UNKNOWN = re.compile(r"Uscita di BL2 non riconosciuta \(0x[0-9A-F]{8}\)\. Nessun riavvio\.")
+_LIMIT = "Raggiunto il limite di riavvii. Controlla BL2."
+_STOP = {
+    "BL2 chiuso normalmente. Monitoraggio terminato.",
+    "Monitoraggio interrotto. Nessun comando di chiusura inviato a BL2.",
+}
+_FAILED = {
+    "Apri Steam con il profilo del server in questa sessione di Windows.",
+    "Steam ha rifiutato l’avvio di BL2.",
+    "BL2 non rilevato entro due minuti. Controlla la finestra di Steam.",
+    "Controllo della sessione non riuscito. Nessun riavvio automatico.",
+    "Impossibile verificare i file o i processi di Windows. Monitoraggio sospeso.",
+    "Più copie di BL2 rilevate. Monitoraggio sospeso.",
+    "Percorso o sessione Windows del processo inattesi. Monitoraggio sospeso.",
+    "Processo terminato durante il controllo.",
+    "BL2 risulta già aperto. Nessun avvio o collegamento alla partita esistente.",
+    "Controlla il percorso locale del gioco e di Steam.",
+    "Questa versione di BL2 non è supportata. Serve la build Steam 9218157.",
+    "Installazione di Steam non trovata nel registro di Windows.",
+}
+
+
+def _state(message):
+    """Return only closed categories and known labels. Never forward a raw message."""
+    if message in _LINK:
+        return "link", ()
+    if message in _SUSPENDED:
+        return "suspended", ()
+    if message in _LOADING:
+        return "loading", ()
+    match = _IN_GAME.fullmatch(message.removeprefix(_RESTORED))
+    if match:
+        roster, status = match.groups()
+        if status == (_SOLO if roster == "Solo l’host" else _GROUP):
+            return "ready", ()
+        if status.startswith(_CHECK):
+            names = status[len(_CHECK):].split(", ")
+            allowed = tuple(name for name in _MODS if name in names)
+            if len(allowed) == len(names):
+                return "mods", allowed
+    return "", ()
+
+
+class Alerts:
+    """One instance per monitor. Call status on every poll, even if the text is unchanged."""
+    def __init__(self, clock=monotonic):
+        self._clock = clock
+        self.stop()
+
+    def _reset_game(self, pid):
+        self._pid = pid
+        self._announced = self._map_notice = False
+        self._phase, self._since = "", 0.
+        self._warned = set()
+
+    def stop(self) -> tuple[str, ...]:
+        self._reset_game(None)
+        self._ended = self._retry = self._requested = False
+        return ()
+
+    def session(self, pid) -> tuple[str, ...]:
+        if pid is not None and (type(pid) is not int or not 0 < pid < 2**32):
+            return ()
+        if pid != self._pid:
+            # on_ended precedes the exit code. Losing the PID alone is never a crash.
+            self._ended = pid is None
+            self._requested = False
+            self._reset_game(pid)
+        return ()
+
+    def status(self, message) -> tuple[str, ...]:
+        if self._pid is None:
+            return ()
+        if type(message) is not str or len(message) > 360 or not message.isprintable():
+            message = ""
+        phase, missing = _state(message)
+        now = self._clock()
+        if self._phase != phase:
+            self._phase, self._since = phase, now
+        elapsed = now - self._since
+        notice = ""
+        if phase in ("ready", "mods") and not self._announced:
+            self._announced = True
+            notice = "Partita ripresa dopo il riavvio automatico." if self._retry else "Partita avviata."
+            self._retry = False
+            if phase == "ready":
+                self._warned.clear()
+                notice += " Le mod previste sono attive."
+        if phase == "ready":
+            # A normal transition followed by a healthy roster is not proof
+            # that the worker actually needed to restore any mod.
+            marked = message.startswith(_RESTORED)
+            if marked and not self._map_notice and not notice:
+                notice = "Mod riattivate automaticamente dopo il cambio mappa."
+                self._warned.clear()
+            self._map_notice = marked
+            if self._warned and elapsed >= 5:
+                self._warned.clear()
+                notice = "Partita operativa. Il monitor riceve i dati e le mod previste sono attive."
+        elif phase in _PROBLEMS and phase not in self._warned:
+            delay, text = _PROBLEMS[phase]
+            if elapsed >= delay:
+                self._warned.add(phase)
+                notice = text + (" Verifica " + ", ".join(missing) + "." if missing else "")
+        return (_HEADER + notice,) if notice else ()
+
+    def log(self, message) -> tuple[str, ...]:
+        if type(message) is not str or len(message) > 360:
+            return ()
+        if message in _STOP:
+            return self.stop()
+        if message == _REQUEST:
+            self._requested = True
+            return ()
+        if self._ended:
+            match = _RETRY.fullmatch(message)
+            if match:
+                attempt, delay = map(int, match.groups())
+                if delay == (15, 45, 120)[attempt - 1]:
+                    self._retry, self._ended = True, False
+                    return (_HEADER + f"BL2 si è arrestato in modo anomalo. "
+                            f"Tentativo di riavvio {attempt}/3 tra {delay} secondi.",)
+            if message == _LIMIT:
+                self.stop()
+                return (_HEADER + "Nuovo arresto anomalo. Esauriti i tre riavvii. Controlla BL2 sul server.",)
+            if _UNKNOWN.fullmatch(message):
+                self.stop()
+                return (_HEADER + "BL2 si è chiuso con esito sconosciuto. Nessun riavvio automatico.",)
+        if message in _FAILED and (self._retry or self._requested or self._ended or self._pid):
+            self.stop()
+            return (_HEADER + "Il monitor si è fermato. Controlla BL2 e Steam sul server.",)
+        return ()

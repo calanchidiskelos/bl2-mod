@@ -102,14 +102,38 @@ def _collectors(host):
     return collectors
 
 
-def _nearby(collectors,pickup):
-    """Avoid running the pickup checks for every distant object per guest."""
+def _sample(host):
+    """Copy the coordinates used for ranking only, until the next native pickup."""
+    collectors = _collectors(host)
     if len(collectors)==1:
+        return collectors,None
+    positions = []
+    for index,(player,guest) in enumerate(collectors):
+        try:
+            pos = player.Pawn.Location
+            x,y,z = pos.X,pos.Y,pos.Z
+            if isfinite(x) and isfinite(y) and isfinite(z):
+                positions.append((index,x,y,z))
+        except Exception:
+            # A stale guest must not prevent the rest of the party collecting.
+            if guest is None:
+                raise
+    return collectors,positions
+
+
+def _nearby(sample,pickup):
+    """Shortlist by distance. Eligibility and authority are still checked live."""
+    collectors,positions = sample
+    if positions is None:
         return collectors
     pos = pickup.Location
-    ranked = [(_distance2(player.Pawn.Location,pos),index)
-              for index,(player,_) in enumerate(collectors)]
-    return (collectors[i] for distance,i in sorted(ranked) if distance<=_RADIUS**2)
+    x,y,z = pos.X,pos.Y,pos.Z
+    ranked = []
+    for index,px,py,pz in positions:
+        distance = (px-x)**2+(py-y)**2+(pz-z)**2
+        if distance<=_RADIUS**2:
+            ranked.append((distance,index))
+    return (collectors[i] for _,i in sorted(ranked))
 
 
 def _shared_reach(pc,pickup,distance2,host):
@@ -216,7 +240,7 @@ class ContainerLoot:
             start = self._offset%size
             batch = tuple(live[(start+i)%size] for i in range(min(size,_SCAN)))
             self._retry = {key:end for key,end in self._retry.items() if now<end}
-            collectors = _collectors(pc)
+            sample = _sample(pc)
             attempts = 0
             unreadable = False
             for i,pickup in enumerate(batch):
@@ -229,7 +253,7 @@ class ContainerLoot:
                         continue
                     # The closest eligible player gets one native request. BL2
                     # itself shares the resource with the team where appropriate.
-                    for player,guest in _nearby(collectors,pickup):
+                    for player,guest in _nearby(sample,pickup):
                         if _eligible(player,pickup,min(limit,_RADIUS),host=pc):
                             break
                     else:
@@ -243,15 +267,21 @@ class ContainerLoot:
                     continue
                 if not _current(get_pc(),identity):
                     break
-                if guest and (not _roster(pc) or _guest(pc,guest)!=player):
-                    collectors = _collectors(pc)
-                    continue
+                if guest:
+                    try:
+                        valid = _roster(pc) and _guest(pc,guest)==player
+                    except Exception:
+                        valid = False
+                        unreadable = True
+                    if not valid:
+                        sample = _sample(pc)
+                        continue
                 self._retry[key] = now+_COOLDOWN
                 player.PickupPickupable(pickup,False)
                 attempts += 1
                 if attempts>=_MAX_ATTEMPTS or not _current(get_pc(),identity):
                     break
-                collectors = _collectors(pc)
+                sample = _sample(pc)
             if attempts:
                 return self._once(_ATTEMPT)
             if unreadable:

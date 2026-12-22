@@ -362,7 +362,7 @@ class Menu:
              partial(self._instant,"exit_key",enable,self._session))
         ],self._movement,tips=(
             "Solo per le uscite dirette. Mira a [E] Spostamento e verifica dove andrà la squadra.",
-            "Accelera anche i viaggi riconosciuti degli ospiti a menu chiusi. Solo l’host può partire con compagni nei menu."))
+            "Anche un compagno può avviare il viaggio con l’host nei menu. Attendi la fine di scambi e salvataggi."))
 
     def _exit(self):
         reason = self._denied("exit",None)

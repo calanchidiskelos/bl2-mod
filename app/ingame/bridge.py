@@ -11,6 +11,7 @@ from .panel_input import PRESS, RELEASE, PanelInput
 
 _VIEW = "WillowGame.WillowGameViewportClient:"
 _DEATH = "WillowGame.WillowPawn:DropLootOnDeath"
+_TRAVEL = "WillowGame.WillowGameInfo:"
 _DROP_RANKS = ("Comune","Élite o Badass","Super Badass","Ultimate Badass")
 
 
@@ -43,7 +44,7 @@ class Bridge:
 
     def _bind(self,name,call,*,post=False,required=True):
         phase = self.hooks.Type.POST if post else self.hooks.Type.PRE
-        if name==_DEATH and post:
+        if (name==_DEATH or name.startswith(_TRAVEL)) and post:
             phase = self.hooks.Type.POST_UNCONDITIONAL
         ident = "bl2_mod."+call.__name__
         def guarded(obj,args,ret,func):
@@ -56,7 +57,7 @@ class Bridge:
                 if name not in self.errors:
                     self.errors.add(name)
                     self.log.error(f"BL2 Mod | {name} | {type(exc).__name__} | {str(exc)[:96]}")
-                if name!=_DEATH:
+                if name!=_DEATH and not name.startswith(_TRAVEL):
                     self._dismiss()
         try:
             if self.hooks.add_hook(name,phase,ident,guarded):
@@ -80,6 +81,8 @@ class Bridge:
         self._bind("WillowGame.StatusMenuExGFxMovie:HandleMapInputKey",self._map_key,required=False)
         self._bind("WillowGame.FastTravelStationGFxMovie:extActivate",self._station,required=False)
         self._bind("Engine.PlayerController:PlayerTick",self._tick,post=True)
+        for event in ("CheckMapChangeConditions","InitiateTravel","TravelCountdown"):
+            self._travel_hooks(event)
         early = self._bind("WillowGame.WillowPlayerController:ServerInitClientFlags",
                            self._joined,required=False)
         late = self._bind("WillowGame.WillowCoopGameInfo:PostLogin",
@@ -94,6 +97,16 @@ class Bridge:
             self.server = connect(self.runtime,self._bind)
         except Exception as exc:
             self.log.warning("BL2 Mod | Monitor non disponibile | "+type(exc).__name__)
+
+    def _travel_hooks(self,event):
+        def finish(game,args):
+            self.runtime.end_travel_check(event,self._pc)
+        def begin(game,args):
+            self.runtime.begin_travel_check(event,self._pc,game,args)
+        if (self._bind(_TRAVEL+event,finish,post=True,required=False)
+                and self._bind(_TRAVEL+event,begin,required=False)
+                and event=="TravelCountdown"):
+            self.runtime.allow_host_menu()
 
     def shutdown(self,*,exiting=False):
         if self.stopped:

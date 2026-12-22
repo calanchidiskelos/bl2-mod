@@ -7,7 +7,7 @@ from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
 import party_size
-from ingame.fast_travel import FastTravel, FACTOR
+from ingame.fast_travel import FastTravel, FACTOR, HostMenu
 
 
 def obj(address, **fields):
@@ -369,6 +369,83 @@ class GuestTravelTests(_TravelScene):
         self.game.set_countdown.assert_called_once_with(1)
         self.tick(False)
         self.game.ResetTimerTimeDilation.assert_called_once_with("TravelCountdown",self.game)
+
+    def host_menu(self):
+        self.pc.bReturningToMenu = False
+        self.pc.IsLoadingMoviePlaying = lambda: False
+        self.pc.PlayerReplicationInfo.bGFxMenuOpen = 1
+        self.pc.CurrentThirdPersonMovie = obj(71)
+        self.pc.bViewingThirdPersonMenu = True
+        self.pc.Pawn.bViewingThirdPersonMenu = True
+        return HostMenu()
+
+    def test_guest_can_pass_initial_check_and_nested_countdown_while_host_in_menu(self):
+        guard = self.host_menu()
+        args = Record(InstigatingPlayer=self.guest)
+        for depth in (1,2):
+            pri = self.pc.PlayerReplicationInfo
+            pri.bGFxMenuOpen = depth
+            guard.begin("InitiateTravel",self.get_pc,self.game,args,lambda:True)
+            self.assertEqual(pri.bGFxMenuOpen,0)
+            guard.begin("CheckMapChangeConditions",self.get_pc,self.game,args,lambda:True)
+            guard.end("CheckMapChangeConditions",self.get_pc)
+            self.assertEqual(pri.bGFxMenuOpen,0)
+            guard.end("InitiateTravel",self.get_pc)
+            self.assertEqual(pri.bGFxMenuOpen,depth)
+            guard.begin("TravelCountdown",self.get_pc,self.game,Record(),lambda:True)
+            self.assertEqual(pri.bGFxMenuOpen,0)
+            guard.end("TravelCountdown",self.get_pc)
+            self.assertEqual(pri.bGFxMenuOpen,depth)
+            self.assertTrue(self.pc.bViewingThirdPersonMenu)
+            self.assertEqual(self.guest.PlayerReplicationInfo.bGFxMenuOpen,0)
+        self.assertEqual(guard.stack,[])
+        self.untouched()
+
+    def test_host_menu_guard_never_touches_unverified_or_unsafe_request(self):
+        guard = self.host_menu()
+        pri = self.pc.PlayerReplicationInfo
+        args = Record(InstigatingPlayer=self.guest)
+        for target,field,value in (
+                (self.world,"NetMode",3),(self.game,"NumPlayers",3),
+                (self.pc,"bReturningToMenu",True),(self.pc,"IsLoadingMoviePlaying",lambda:True),
+                (self.pc,"TradeManager",obj(210)),(self.guest,"TradeManager",obj(211)),
+                (pri,"bIsSaving",True),(self.guest.PlayerReplicationInfo,"bIsSaving",True),
+                (self.gri,"ActiveDuels",[True]),(args,"InstigatingPlayer",self.pc),
+                (args,"InstigatingPlayer",obj(217)),(self.game,"TravelPostCountdownTime",1)):
+            with self.subTest(field=field),patch.object(target,field,value):
+                guard.begin("CheckMapChangeConditions",self.get_pc,self.game,args,lambda:True)
+                self.assertEqual(pri.bGFxMenuOpen,1)
+                guard.end("CheckMapChangeConditions",self.get_pc)
+        guard.begin("CheckMapChangeConditions",self.get_pc,self.game,args,lambda:False)
+        self.assertEqual(pri.bGFxMenuOpen,1)
+        guard.end("CheckMapChangeConditions",self.get_pc)
+        self.untouched()
+
+    def test_guard_does_not_overwrite_new_menu_or_new_host(self):
+        guard = self.host_menu()
+        pri = self.pc.PlayerReplicationInfo
+        guard.begin("TravelCountdown",self.get_pc,self.game,Record(),lambda:True)
+        self.assertEqual(pri.bGFxMenuOpen,0)
+        pri.bGFxMenuOpen = 2
+        guard.end("TravelCountdown",self.get_pc)
+        self.assertEqual(pri.bGFxMenuOpen,2)
+        guard.begin("TravelCountdown",self.get_pc,self.game,Record(),lambda:True)
+        self.pc.PlayerReplicationInfo = obj(512,bGFxMenuOpen=0)
+        guard.end("TravelCountdown",self.get_pc)
+        self.assertEqual(self.pc.PlayerReplicationInfo.bGFxMenuOpen,0)
+
+    def test_unattributed_native_level_countdown_with_host_menu_and_verified_group(self):
+        self.level_exit()
+        guard = self.host_menu()
+        pri = self.pc.PlayerReplicationInfo
+        self.fast.host_menu = True
+        self.tick()
+        self.assertIn("ridotto a 1",self.tick())
+        self.assertEqual(pri.bGFxMenuOpen,1)
+        guard.begin("TravelCountdown",self.get_pc,self.game,Record(),lambda:True)
+        self.assertEqual(pri.bGFxMenuOpen,0)
+        guard.end("TravelCountdown",self.get_pc)
+        self.assertEqual(pri.bGFxMenuOpen,1)
 
     def test_exit_validates_all_four_players_and_the_specific_initiator(self):
         self.game.TravelStationDef.Class.Name = "LevelTravelStationDefinition"

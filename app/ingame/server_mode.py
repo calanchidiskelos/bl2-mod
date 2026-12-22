@@ -72,6 +72,8 @@ class Session:
         self.ready_at = self.reset_until = 0.
         self.recheck, self.recheck_until = set(), 0.
         self.detected = set()
+        self.recovering = set()
+        self.restored_until = 0.
         self.pending, self.last = "", None
         self.deadline = 0.
         self.distance, self.next_distance = "", 0.
@@ -100,12 +102,15 @@ class Session:
             return
         if action == self.pending:
             self.pending = ""
+            if action in self.recovering and result.ok and getattr(result, action):
+                self.restored_until = monotonic() + 6.
             if action == "hosting" and (not result.ok or not result.hosting):
                 self.problem = "Host permanente non attivo. Controlla il backup e il registro in F8."
         elif action in self.todo:
             # Manual changes always take priority, even before the first guest joins.
             self.todo.remove(action)
         if action in _PLAN:
+            self.recovering.discard(action)
             self.recheck.discard(action)
             self.detected.discard(action)
             if self.attempted and result.ok and getattr(result, action) and not (
@@ -133,11 +138,14 @@ class Session:
             # each confirmed preference at most once, even on repeated failures.
             self.recheck, self.recheck_until = self.enabled.copy(), now + 8.
             self.detected.clear()
+            self.recovering.clear()
+            self.restored_until = 0.
         if self.recheck and (self.detected or now < self.recheck_until):
             eligible = self.recheck if now < self.recheck_until else self.detected
             missing = {key for key in eligible if not getattr(self.last, key)}
             self.detected.clear()
             if missing:
+                self.recovering.update(missing)
                 self.recheck.difference_update(missing)
                 self.todo = [key for key in _PLAN if key in missing or key in self.todo]
                 if "hosting" in missing:
@@ -221,7 +229,11 @@ class Session:
                 or self.detected or (self.recheck and now < self.recheck_until)):
             if self.client.expected() != self.expected:
                 return _LOST
-            if not idle or pc.IsLoadingMoviePlaying() or pc.PlayerReplicationInfo.bGFxMenuOpen:
+            # A native popup can be open when the first guest joins. Arming
+            # the already authorized travel key does not itself start a trip.
+            travel_only = (self.zone == zone and self.todo == ["exit_key"] and count > 1
+                           and self.last and self.last.hosting and not self.detected)
+            if not idle or pc.IsLoadingMoviePlaying() or (pc.PlayerReplicationInfo.bGFxMenuOpen and not travel_only):
                 self.candidate = None
                 return "Chiudi i menu e attendi la fine del caricamento per completare il profilo."
         self.identity = stamp
@@ -231,6 +243,7 @@ class Session:
         if self.todo and not self.pending and idle:
             action = self.todo[0]
             if self.last and getattr(self.last, action):
+                self.recovering.discard(action)
                 self.todo.pop(0)
             elif action != "exit_key" or count > 1:
                 if self.runtime.request(action, _PLAN[action][1], server_session=stamp):
@@ -257,7 +270,9 @@ class Session:
             self.distance, self.next_distance = "", 0.
         elif now >= self.next_distance:
             self.distance, self.next_distance = _distance(pc), now+5
-        return roster+" in partita. "+status+self.distance
+        prefix = ("Mod ripristinate dopo il cambio mappa. "
+                  if not off and now < self.restored_until else "")
+        return prefix+roster+" in partita. "+status+self.distance
 
     def tick(self, get_pc, idle):
         now = monotonic()
