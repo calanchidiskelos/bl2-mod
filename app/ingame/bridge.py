@@ -39,6 +39,7 @@ class Bridge:
         self.errors = set()
         self.drop_depth = 0
         self.logged_drops = set()
+        self.server = None
 
     def _bind(self,name,call,*,post=False,required=True):
         phase = self.hooks.Type.POST if post else self.hooks.Type.PRE
@@ -88,6 +89,11 @@ class Bridge:
             self._bind(_DEATH,self._before_drop,required=False)
         if not self.commands.has_command("bl2"):
             self.registered = self.commands.add_command("bl2",self._command)
+        try:
+            from .server_mode import connect
+            self.server = connect(self.runtime,self._bind)
+        except Exception as exc:
+            self.log.warning("BL2 Mod | Monitor non disponibile | "+type(exc).__name__)
 
     def shutdown(self,*,exiting=False):
         if self.stopped:
@@ -256,6 +262,11 @@ class Bridge:
             elif event==RELEASE:
                 self.last_quick = None
             return self.hooks.Block,True
+        # Remote desktop clients can consume function keys. Only a monitored
+        # host gets this extra shortcut, never while typing in game chat.
+        if (key=="Insert" and self.server is not None and self.server.started
+                and (self.controls.opened or not getattr(self._pc(),"bIsTyping",True))):
+            key = "F8"
         if key=="F8":
             if pressed:
                 self._toggle()
@@ -471,6 +482,8 @@ class Bridge:
             operation,self.pending = self.pending,None
             self._dispatch(*operation)
         for reply in self.runtime.drain():
+            if self.server is not None:
+                self.server.reply(reply)
             if reply.action=="assist_exit":
                 self.log.info("BL2 Mod | Viaggio con E | "+reply.message)
             elif reply.action=="station_exit":
@@ -488,3 +501,12 @@ class Bridge:
                 continue
             elif not self.menu.visible and not self.controls.opened and reply.action not in ("status","tick"):
                 self._notice(reply.message)
+        if self.server is not None:
+            try:
+                idle = not (self.pending or self.menu.visible or self.controls.opened
+                            or self.target or self.waiting)
+                if not self.server.tick(self._pc,idle):
+                    self.server = None
+            except Exception as exc:
+                self.server = None
+                self.log.warning("BL2 Mod | Monitor sospeso | "+type(exc).__name__)

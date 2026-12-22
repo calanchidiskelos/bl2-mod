@@ -1,0 +1,302 @@
+"""Foreground supervisor for one local BL2 Steam session, started on request.
+
+Run server_watch.py --run <absolute path to Borderlands2.exe> or call watch().
+Ctrl+C or the caller's Event detaches. Nothing closes Steam or the game.
+"""
+from contextlib import contextmanager
+import ctypes as ct
+from ctypes import wintypes as w
+from hashlib import sha256
+import os
+from pathlib import Path
+import subprocess
+from time import monotonic
+
+
+_GAME = "borderlands2.exe"
+_STEAM = "steam.exe"
+_HASH = "1231b384aea791bc51286664627d03e27d6a77ffd4ec3bb5001186c136504c17"
+_START_TIMEOUT = 120
+_BACKOFF = (15, 45, 120)
+# Specific fatal exceptions. In particular, do not interpret End Task, logoff,
+# a Steam error, or every nonzero exit as permission to relaunch the game.
+_CRASHES = frozenset({
+    0xC0000005,  # access violation
+    0xC000001D,  # illegal instruction
+    0xC0000094,  # integer divide by zero
+    0xC00000FD,  # stack overflow
+    0xC0000374,  # heap corruption
+    0xC0000409,  # fail fast
+    0xE06D7363,  # unhandled C++ exception
+})
+_NO_STEAM = "Apri Steam con il profilo del server in questa sessione di Windows."
+_GAME_OPEN = "BL2 risulta già aperto. Nessun avvio o collegamento alla partita esistente."
+_PATH = "Controlla il percorso locale del gioco e di Steam."
+_STOPPED = "Monitoraggio interrotto. Nessun comando di chiusura inviato a BL2."
+
+
+class _Refused(Exception):
+    """Only these messages are suitable for display to the operator."""
+
+
+def _require(test, message):
+    if not test:
+        raise _Refused(message)
+
+
+def _local_file(path):
+    _require(path.is_absolute() and not path.drive.startswith("\\\\")
+             and ".." not in path.parts and path.is_file()
+             and path.resolve(strict=True) == path, _PATH)
+    return path
+
+
+def _check_game(exe):
+    _require(exe.name.casefold() == _GAME and exe.parent.name.casefold() == "win32"
+             and exe.parent.parent.name.casefold() == "binaries", _PATH)
+    _local_file(exe)
+    _require(exe.stat().st_size == 27452248 and sha256(exe.read_bytes()).hexdigest() == _HASH,
+             "Questa versione di BL2 non è supportata. Serve la build Steam 9218157.")
+
+
+def _steam_exe():
+    import winreg
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Valve\Steam", 0,
+                            winreg.KEY_READ | winreg.KEY_WOW64_32KEY) as key:
+            root, kind = winreg.QueryValueEx(key, "InstallPath")
+        _require(kind == winreg.REG_SZ, _NO_STEAM)
+        return _local_file(Path(root) / "Steam.exe")
+    except OSError:
+        raise _Refused("Installazione di Steam non trovata nel registro di Windows.") from None
+
+
+class _Entry(ct.Structure):
+    _fields_ = [
+        ("dwSize", w.DWORD), ("cntUsage", w.DWORD),
+        ("th32ProcessID", w.DWORD), ("th32DefaultHeapID", ct.c_size_t),
+        ("th32ModuleID", w.DWORD), ("cntThreads", w.DWORD),
+        ("th32ParentProcessID", w.DWORD), ("pcPriClassBase", w.LONG),
+        ("dwFlags", w.DWORD), ("szExeFile", w.WCHAR * 260),
+    ]
+
+
+class _Windows:
+    def __init__(self):
+        _require(os.name == "nt", "Il monitor del server richiede Windows.")
+        dll = ct.WinDLL("kernel32", use_last_error=True)
+
+        def bind(name, result, *args):
+            fn = getattr(dll, name)
+            fn.argtypes, fn.restype = args, result
+            return fn
+
+        handle, dword, boolean = w.HANDLE, w.DWORD, w.BOOL
+        out = ct.POINTER(dword)
+        self._mutex = bind("CreateMutexW", handle, ct.c_void_p, boolean, w.LPCWSTR)
+        self._close = bind("CloseHandle", boolean, handle)
+        self._snapshot = bind("CreateToolhelp32Snapshot", handle, dword, dword)
+        self._first = bind("Process32FirstW", boolean, handle, ct.POINTER(_Entry))
+        self._next = bind("Process32NextW", boolean, handle, ct.POINTER(_Entry))
+        self._open = bind("OpenProcess", handle, dword, boolean, dword)
+        self._image = bind("QueryFullProcessImageNameW", boolean, handle, dword, w.LPWSTR, out)
+        self._session = bind("ProcessIdToSessionId", boolean, dword, out)
+        self._wait = bind("WaitForSingleObject", dword, handle, dword)
+        self._exit = bind("GetExitCodeProcess", boolean, handle, out)
+
+    @contextmanager
+    def lock(self):
+        # Presence of the named object, not thread ownership, is the lock.
+        ct.set_last_error(0)
+        handle = self._mutex(None, False, r"Global\BL2Mod.Server.49520")
+        if not handle:
+            raise ct.WinError(ct.get_last_error())
+        try:
+            _require(ct.get_last_error() != 183, "Un altro monitor BL2 è già attivo.")
+            yield
+        finally:
+            self._close(handle)
+
+    def processes(self):
+        """Return all BL2 and Steam PIDs. A failed scan is never an empty result."""
+        handle = self._snapshot(2, 0)  # TH32CS_SNAPPROCESS
+        if handle in (None, ct.c_void_p(-1).value):
+            raise ct.WinError(ct.get_last_error())
+        try:
+            entry = _Entry()
+            entry.dwSize = ct.sizeof(entry)
+            if not self._first(handle, ct.byref(entry)):
+                raise ct.WinError(ct.get_last_error())
+            games, clients = [], []
+            while True:
+                name = entry.szExeFile.casefold()
+                if name == _GAME:
+                    games.append(entry.th32ProcessID)
+                elif name == _STEAM:
+                    clients.append(entry.th32ProcessID)
+                if not self._next(handle, ct.byref(entry)):
+                    error = ct.get_last_error()
+                    if error != 18:  # ERROR_NO_MORE_FILES
+                        raise ct.WinError(error)
+                    return games, clients
+        finally:
+            self._close(handle)
+
+    def session(self, pid):
+        session = w.DWORD()
+        if not self._session(pid, ct.byref(session)):
+            raise ct.WinError(ct.get_last_error())
+        return session.value
+
+    @contextmanager
+    def process(self, pid, path):
+        # Query and wait only. Keep the handle across polling and callbacks
+        # so a later process with the same name cannot supply the exit code.
+        handle = self._open(0x00101000, False, pid)  # SYNCHRONIZE | QUERY_LIMITED_INFORMATION
+        if not handle:
+            raise ct.WinError(ct.get_last_error())
+        try:
+            buf = ct.create_unicode_buffer(32768)
+            size = w.DWORD(len(buf))
+            if not self._image(handle, 0, buf, ct.byref(size)):
+                raise ct.WinError(ct.get_last_error())
+            _require(Path(buf.value) == path and self.session(pid) == self.session(os.getpid()),
+                     "Percorso o sessione Windows del processo inattesi. Monitoraggio sospeso.")
+            _require(self.exit_code(handle) is None, "Processo terminato durante il controllo.")
+            yield handle
+        finally:
+            self._close(handle)
+
+    def exit_code(self, handle):
+        state = self._wait(handle, 0)
+        if state == 258:  # WAIT_TIMEOUT
+            return None
+        code = w.DWORD()
+        if state != 0 or not self._exit(handle, ct.byref(code)):
+            raise ct.WinError(ct.get_last_error())
+        return code.value
+
+
+def _launch(steam):
+    # Steam owns the game process. This short-lived client just dispatches the request.
+    return subprocess.Popen([str(steam), "-applaunch", "49520", "-NoLauncher"],
+                            cwd=steam.parent, stdin=subprocess.DEVNULL,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                            creationflags=subprocess.CREATE_NO_WINDOW)
+
+
+def _wait_for_game(win, stop, client, request):
+    deadline = monotonic() + _START_TIMEOUT
+    while not stop.is_set():
+        games, _ = win.processes()
+        _require(len(games) <= 1, "Più copie di BL2 rilevate. Monitoraggio sospeso.")
+        _require(win.exit_code(client) is None, _NO_STEAM)
+        if games:
+            return games[0]
+        _require(request.poll() in (None, 0), "Steam ha rifiutato l’avvio di BL2.")
+        remaining = deadline - monotonic()
+        _require(remaining > 0, "BL2 non rilevato entro due minuti. Controlla la finestra di Steam.")
+        stop.wait(min(.5, remaining))
+    return None
+
+
+def _notify(callback, *args):
+    if callback is None:
+        return
+    try:
+        if callback(*args) is not False:
+            return
+    except Exception:
+        pass
+    raise _Refused("Controllo della sessione non riuscito. Nessun riavvio automatico.")
+
+
+def _observe(win, game, pid, stop, log, on_started, on_ended):
+    try:
+        _notify(on_started, pid)
+        log("BL2 in esecuzione. Verifica nel gioco che la partita sia pronta.")
+        while not stop.is_set():
+            code = win.exit_code(game)
+            if code is not None:
+                return code
+            stop.wait(1)
+    finally:
+        _notify(on_ended)
+
+
+def _run(win, exe, stop, log, on_started, on_ended):
+    games, clients = win.processes()
+    _require(not games, _GAME_OPEN)
+    _require(len(clients) == 1, _NO_STEAM)
+    steam = _steam_exe()
+    with win.process(clients[0], steam) as client:
+        retries = 0
+        while not stop.is_set():
+            _check_game(exe)
+            games, active = win.processes()
+            _require(not games, _GAME_OPEN)
+            _require(active == clients and win.exit_code(client) is None
+                     and _steam_exe() == steam, _NO_STEAM)
+            if stop.is_set():
+                break
+            request = _launch(steam)
+            log("Avvio di Borderlands 2 richiesto a Steam.")
+            pid = _wait_for_game(win, stop, client, request)
+            if pid is None or stop.is_set():
+                break
+            with win.process(pid, exe) as game:
+                if stop.is_set():
+                    break
+                code = _observe(win, game, pid, stop, log, on_started, on_ended)
+            if stop.is_set():
+                break
+            if code == 0:
+                log("BL2 chiuso normalmente. Monitoraggio terminato.")
+                return
+            _require(code in _CRASHES, f"Uscita di BL2 non riconosciuta (0x{code:08X}). Nessun riavvio.")
+            _require(retries < len(_BACKOFF), "Raggiunto il limite di riavvii. Controlla BL2.")
+            delay = _BACKOFF[retries]
+            retries += 1
+            log(f"Arresto anomalo di BL2 (0x{code:08X}). Riavvio {retries}/{len(_BACKOFF)} tra {delay} s.")
+            if stop.wait(delay):
+                break
+    log(_STOPPED)
+
+
+def watch(exe, stop, log, *, on_started=None, on_ended=None):
+    """Run on a worker thread. Return True on stop/clean exit, False on refusal.
+
+    stop is a threading.Event. log(text), on_started(pid), on_ended() run on
+    this thread. on_ended runs even if on_started fails. Returning False from
+    either lifecycle callback prevents any restart. No credentials are needed.
+    """
+    try:
+        if stop.is_set():
+            log(_STOPPED)
+            return True
+        win = _Windows()
+        with win.lock():
+            _run(win, Path(exe), stop, log, on_started, on_ended)
+        return True
+    except _Refused as exc:
+        log(str(exc))
+    except (OSError, ValueError, TypeError, RuntimeError, ct.ArgumentError):
+        log("Impossibile verificare i file o i processi di Windows. Monitoraggio sospeso.")
+    return False
+
+
+def main():
+    import argparse
+    from threading import Event
+    parser = argparse.ArgumentParser(description="Avvia BL2 da Steam e monitora gli arresti anomali.")
+    parser.add_argument("--run", required=True, metavar="PERCORSO", type=Path,
+                        help="Percorso completo di Borderlands2.exe. Ctrl+C ferma solo il monitor.")
+    try:
+        return 0 if watch(parser.parse_args().run, Event(), print) else 1
+    except KeyboardInterrupt:
+        print(_STOPPED)
+        return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

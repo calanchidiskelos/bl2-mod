@@ -12,10 +12,11 @@ _CORE = frozenset("""
     auto_collect bl2_objects bl2_sdk deathtrap den_scale drop_chance enemy_loot engine
     gear_pools loot_filter lzo1x map_bl2 mission_auto mission_keys mission_loot mission_map
     mission_offer mission_remote mission_unknown mission_use mob_observer mod_config party_exit
-    party_gate party_size save_backup single_quest solo_bl2 standard_ammo standard_money steam_bl2 teleport travel_echo
+    party_gate party_size save_backup server_link single_quest solo_bl2 standard_ammo standard_money steam_bl2 teleport travel_echo
     travel_floor travel_route travel_stations willow_console
 """.split())
-_EXCLUDE = {"engine":{"EnginePanel"}, "steam_bl2":{"_process_id","probe","_roots","_libraries"},
+_EXCLUDE = {"engine":{"EnginePanel"}, "server_link":{"Control","_close"},
+            "steam_bl2":{"_process_id","probe","_roots","_libraries"},
             "solo_bl2":{"_session"}}
 
 

@@ -9,7 +9,10 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Windows.Forms;
 
-#if UPDATER
+#if SERVER_UPDATER
+[assembly: AssemblyTitle("BL2 Mod Server Updater")]
+[assembly: AssemblyDescription("Aggiornamento manuale del monitor BL2 Mod Server")]
+#elif UPDATER
 [assembly: AssemblyTitle("BL2 Mod Updater")]
 [assembly: AssemblyDescription("Aggiornamento manuale di BL2 Mod")]
 #else
@@ -23,7 +26,10 @@ using System.Windows.Forms;
 
 internal static class Setup
 {
-#if UPDATER
+#if SERVER_UPDATER
+    const string Title = "Aggiornamento BL2 Mod Server " + Build.Version;
+    const string ErrorHint = "Verifica lo spazio temporaneo e il file Updater-Server.exe.";
+#elif UPDATER
     const string Title = "Aggiornamento BL2 Mod " + Build.Version;
     const string ErrorHint = "Controlla lo spazio temporaneo e l’integrità di Updater.exe.";
 #else

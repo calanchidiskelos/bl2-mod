@@ -76,7 +76,7 @@ def _own():
         from runtime_build import bundle
         package = bundle(("__init__","runtime","bridge","menu","panel","panel_input","map_target",
                           "system_pointer","fast_travel","container_loot","enemy_drops","arena_gather",
-                          "coop","lobby","hosting"),VERSION)
+                          "coop","lobby","hosting","server_frontend","server_mode"),VERSION)
         boot = save_backup._read(_HERE/"ingame/bootstrap.py",65536)[1]
         boot = boot.replace(b"__BUNDLE_SHA__",_digest(package).encode("ascii"))
     else:
@@ -315,7 +315,7 @@ def _commit(game,current,target,obsolete=None):
         raise PatchError("Operazione annullata. Verifica spazio e permessi della cartella.") from None
 
 
-def _change(source,remove,expected=None,*,update_path=None,release=None):
+def _change(source,remove,expected=None,*,update_path=None,release=None,server_path=None):
     with _LOCK:
         game = _game()
         if update_path is not None and str(game)!=update_path:
@@ -327,6 +327,9 @@ def _change(source,remove,expected=None,*,update_path=None,release=None):
         state,installed = _state(current,own,version)
         obsolete,protected = legacy_files.scan(game)
         if expected is not None and _plan(current,own,obsolete,protected)["token"]!=expected:
+            raise PatchError(_CHANGED)
+        if server_path is not None and (server_path!=str(game) or obsolete or protected
+                                         or state not in {"missing","outdated","current"}):
             raise PatchError(_CHANGED)
         if update_path is not None:
             # Keep same-version replacements, repairs and legacy cleanup manual.
@@ -347,6 +350,8 @@ def _change(source,remove,expected=None,*,update_path=None,release=None):
         if obsolete:
             _backup_obsolete(obsolete)
         _commit(game,current,target,obsolete)
+        if server_path is not None:
+            return f"BL2 Mod Server {version} installato e verificato."
         if update_path is not None:
             return f"Menu F8 aggiornato alla versione {version} e verificato."
         console_config.migrate_native(remove=remove)
@@ -358,6 +363,13 @@ def _change(source,remove,expected=None,*,update_path=None,release=None):
 
 def install(source=None,*,expected=None):
     return _change(source,False,expected)
+
+
+def install_server(expected,expected_path):
+    """Only install the inspected runtime. Do not migrate console bindings or clean up files."""
+    if not isinstance(expected,str) or not isinstance(expected_path,str):
+        raise PatchError(_CHANGED)
+    return _change(None,False,expected,server_path=expected_path)
 
 
 def update_only(expected,expected_path,*,version=None,bundle=None,boot=None):

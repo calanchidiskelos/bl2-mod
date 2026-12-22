@@ -251,7 +251,7 @@ class Menu:
         s = self.state
         detail = "\n".join(filter(None,(s.hosting_note,s.fifth_note)))
         return self._page("Cooperativa",detail or
-            "Prova in una partita su invito. Solo l’host attiva le mod e usa il teletrasporto.",[
+            "Solo l’host attiva le mod e usa il teletrasporto. Il quinto posto è sperimentale.",[
             ("Host permanente  ·  "+_flag(s.hosting),partial(self._instant,"hosting",not s.hosting,self._coop)),
             ("Quinto giocatore  ·  "+_flag(s.fifth),partial(self._instant,"fifth",not s.fifth,self._coop)),
             ("Aggiorna stato",partial(self._request,"status",then=self._coop))

@@ -35,23 +35,26 @@ def archive(files):
     return stream.getvalue()
 
 
-def desktop_python(home):
+def desktop_python(home, *, tls=False):
     # No site-packages, user startup, cached bytecode, paths or development tools.
     lib = home/"Lib"
     sources = {p.name:p.read_bytes() for p in lib.glob("*.py")
                if p.stem in sys.stdlib_module_names and p.stem!="antigravity"}
-    for package in PACKAGES:
+    for package in PACKAGES + (("email", "http") if tls else ()):
         for path in (lib/package).rglob("*.py"):
             if not set(path.relative_to(lib).parts) & {"test","tests","__pycache__"}:
                 sources[path.relative_to(lib).as_posix()] = path.read_bytes()
     result = {"python/"+name:(home/name).read_bytes() for name in NATIVE}
     result.update({"python/"+name:(home/"DLLs"/name).read_bytes() for name in DLLS})
+    if tls:
+        for name in ("_socket.pyd", "select.pyd", "_ssl.pyd", "libssl-3.dll", "libcrypto-3.dll"):
+            result["python/"+name] = (home/"DLLs"/name).read_bytes()
     result["python/python314.zip"] = archive(sources)
     result["python/python314._pth"] = b"python314.zip\n.\n../app\n"
     return result
 
 
-def notices(home,*,updater=False):
+def notices(home,*,updater=False,server=False):
     folder = SRC/"notices"
     version = sys.version.split()[0]
     if updater:
@@ -61,6 +64,10 @@ def notices(home,*,updater=False):
                    "libffi\nhttps://github.com/libffi/libffi\n\n"
                    "LibTomMath\nhttps://github.com/libtom/libtommath")
         licenses = ()
+        if server:
+            sources = sources.replace("Updater.exe", "Updater-Server.exe")
+            sources += "\n\nOpenSSL\nhttps://github.com/openssl/openssl"
+            licenses = ("openssl.txt",)
     else:
         sources = (folder/"Sorgenti.txt").read_text(encoding="utf-8").replace("3.14.7",version)
         licenses = ("GPL-3.0.txt","LGPL-3.0.txt")
@@ -75,23 +82,34 @@ def notices(home,*,updater=False):
     return "\n\n".join(f"{title}\n\n{text}" for title,text in texts).encode("utf-8")
 
 
-def payload(source=None,*,updater=False):
+def payload(source=None,*,updater=False,server=False):
     if (sys.platform!="win32" or sys.version_info[:2]!=(3,14)
             or struct.calcsize("P")!=8):
         raise SystemExit("Compila con CPython 3.14 x64 per Windows, inclusi Tcl e Tk 9.")
     home = Path(sys.base_prefix)
-    content = {p:b for p,b in build_installer.files().items() if p.startswith("app/")}
-    if updater:
-        app = build_installer.ROOT/"app"
+    app = build_installer.ROOT/"app"
+    if server and updater:
+        # Only the updater and its imports. No game runtime, save data or credentials.
+        modules = ("server_update", "server_watch", "github_release", "deathtrap", "lzo1x",
+                   "steam_bl2", "save_backup", "map_bl2", "level_files")
+        content = {f"app/{m}.py": (app/f"{m}.py").read_bytes() for m in modules}
+        content["app/__main__.py"] = (app/"server_updater_main.py").read_bytes()
+    else:
+        content = {p:b for p,b in build_installer.files().items() if p.startswith("app/")}
+    if updater and not server:
         content["app/__main__.py"] = (app/"updater_main.py").read_bytes()
         for name in ("github_release.py","folder_update.py"):
             content["app/"+name] = (app/name).read_bytes()
-    else:
+    elif not updater:
         # Retain exactly the pinned runtime. Do not copy the SDK archive or third-party mods.
         game = loader_files.payload(source.resolve(strict=True))
         content.update({"app/runtime/"+name:data for name,data in game.items()})
-    content.update(desktop_python(home))
-    content["app/licenses.txt"] = notices(home,updater=updater)
+        if server:
+            content["app/__main__.py"] = (app/"server_main.py").read_bytes()
+            for name in ("server_link.py","server_watch.py"):
+                content["app/"+name] = (app/name).read_bytes()
+    content.update(desktop_python(home,tls=server and updater))
+    content["app/licenses.txt"] = notices(home,updater=updater,server=server)
     return content
 
 
@@ -108,13 +126,17 @@ def icon():
     return struct.pack("<3H4B2H2I",0,1,1,size,size,0,0,1,32,len(body),22)+body
 
 
-def build(source,folder,*,updater=False):
-    raw = archive(payload(source,updater=updater))
+def build(source,folder,*,updater=False,server=False):
+    raw = archive(payload(source,updater=updater,server=server))
     digest = sha256(raw).hexdigest().upper()
     csc = Path(os.environ["SystemRoot"])/"Microsoft.NET/Framework64/v4.0.30319/csc.exe"
-    out = folder.resolve()/("Updater.exe" if updater else f"BL2-Mod-Setup-{VERSION}.exe")
+    flavor = "Server" if server else "Setup"
+    updater_name = "Updater-Server.exe" if server else "Updater.exe"
+    out = folder.resolve()/(updater_name if updater else f"BL2-Mod-{flavor}-{VERSION}.exe")
     exe = "Updater.exe" if updater else "Setup.exe"
     options = ["/define:UPDATER"] if updater else [str(SRC/"Redist.cs")]
+    if server and updater:
+        options.append("/define:SERVER_UPDATER")
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         (root/"payload.zip").write_bytes(raw)
@@ -135,12 +157,17 @@ def build(source,folder,*,updater=False):
 
 if __name__=="__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--updater",action="store_true",help="Crea Updater.exe per gli aggiornamenti manuali")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--updater",action="store_true",help="Crea Updater.exe per gli aggiornamenti manuali")
+    mode.add_argument("--server",action="store_true",help="Crea il monitor portatile per il PC host")
+    mode.add_argument("--server-updater",action="store_true",help="Crea Updater-Server.exe per il monitor")
     parser.add_argument("source",type=Path,nargs="?",help="Archivio originale Willow2 3.8 locale per l’installatore")
     parser.add_argument("output",type=Path)
     opt = parser.parse_args()
+    if opt.server_updater:
+        opt.server = opt.updater = True
     if opt.updater and opt.source is not None:
         parser.error("Con --updater specifica solo la cartella di uscita.")
     if not opt.updater and opt.source is None:
         parser.error("Per l’installatore specifica l’archivio Willow2 3.8 e la cartella di uscita.")
-    build(opt.source,opt.output,updater=opt.updater)
+    build(opt.source,opt.output,updater=opt.updater,server=opt.server)

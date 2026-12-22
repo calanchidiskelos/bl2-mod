@@ -74,6 +74,12 @@ class _Acceptance:
 
 
 @dataclass
+class _ServerJob:
+    value: object
+    identity: tuple
+
+
+@dataclass
 class _SeatRequest:
     enable: bool
     deadline: float
@@ -149,11 +155,17 @@ class Runtime:
         self._worker = Thread(target=self._run,name="BL2 Mod",daemon=True)
         self._worker.start()
 
-    def request(self,action,value=None):
+    def request(self,action,value=None,*,server_session=None):
         """Return False if this request is inapplicable. Never wait for game work."""
         if type(action) is not str or (action in _PLAIN and value is not None) or (
                 action not in _PLAIN and type(value) not in _INPUTS.get(action,())):
             return False
+        if server_session is not None:
+            if (action not in ("hosting","fifth","farm","missions","exit_key") or not value
+                    or type(server_session) is not tuple or len(server_session)!=4
+                    or not all(type(a) is int and a>0 for a in server_session)):
+                return False
+            value = _ServerJob(value,server_session)
         with self._lock:
             if self._closing or self._stopping:
                 return False
@@ -621,6 +633,11 @@ class Runtime:
         if action!="status":
             self._ticket = None
         data = self._context()
+        if isinstance(value,_ServerJob):
+            stamp,ready = hosting._identity(data)
+            _check(ready and stamp[:4]==value.identity and monotonic()-pressed<5.,
+                   "Partita cambiata. Profilo del server sospeso.")
+            value = value.value
         if self._interrupt.is_set():
             if action in ("ghost","narrow"):
                 self._emit("stop_escape","Sblocco annullato.")

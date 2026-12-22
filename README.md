@@ -1,8 +1,34 @@
-# BL2 Mod 0.8.11
+# BL2 Mod 0.8.14 · Prova server
 
 Menu interno sperimentale per **Borderlands 2 su Steam, Windows, build 9218157**. Il desktop serve per installare, verificare, aggiornare e rimuovere i file. Durante la partita basta avviare il gioco da Steam.
 
-## Installazione
+## Server su un secondo PC
+
+Per la prova con gli amici usa la versione **0.8.14** sul server. **F8** apre il menu interno. Se il desktop remoto intercetta i tasti funzione, usa **Ins** mentre il monitor è collegato.
+
+La 0.8.14 riconosce i due formati del nome della mappa dopo Continua. Un abbinamento già effettuato nella 0.8.13 resta valido. Se entri a mano senza aver abbinato il personaggio, usa **Salva ed esci** per tornare al menu principale. In cooperativa questo scollega gli ospiti.
+
+**BL2-Mod-Server-0.8.14.exe** è il programma portatile per il PC che ospita la partita. Include l’installazione delle mod e il monitor. La copia di Steam, la sessione Windows e BL2 devono rimanere aperti su quel PC. Puoi scollegare il desktop remoto e spegnere il PC da cui giochi. Il personaggio dell’host occupa un posto, resta vulnerabile e può subire danni. Lasciarlo al sicuro è compito di chi gestisce la partita.
+
+1. Con BL2 chiuso, apri Steam con il profilo del server. Avvia il programma, verifica il percorso e conferma **Installa BL2 Mod** o **Aggiorna BL2 Mod**. Il monitor lascia intatti i comandi della console. In caso di conflitti o vecchi file si ferma.
+2. Premi **Avvia host**. Al menu principale scegli un personaggio già salvato e la difficoltà. Verifica la spunta su **Opzioni di rete → Modalità rete → Solo amici online** e torna al menu principale senza premere Continua. Il monitor controlla la spunta anche prima dell’avvio automatico e si ferma se la modalità è diversa. Gli amici del profilo del server potranno entrare e contribuire alla progressione. Se serve un nuovo personaggio, crealo e salvalo manualmente prima di configurare il server.
+3. Torna al monitor e premi **Abbina personaggio**. Verifica il numero di salvataggio e conferma. Dopo alcuni secondi stabili la mod chiede al gioco di continuare. Se BL2 mostra richieste, gestiscile dal desktop remoto. Il programma lascia a te la scelta della rete e del personaggio. Se i dati cambiano, attende il ripristino delle scelte corrette. Per scegliere un altro personaggio chiudi BL2 e usa **Rimuovi abbinamento**.
+4. Verifica lo stato nel monitor e in **F8**. Si attivano Host permanente, quinto posto sperimentale, Nemici e bottino e accettazione delle secondarie nei dialoghi dell’host. All’ingresso di un compagno si aggiungono il raduno e il viaggio con E. Deathtrap resta spento. F7, teletrasporto e sblocco richiedono un’azione dell’host. Gli effetti di gruppo funzionano per le meccaniche compatibili. Il quinto posto e la ripresa automatica richiedono una prova in gioco.
+
+Il monitor riconosce alcuni arresti anomali e chiede a Steam fino a tre riavvii, dopo 15, 45 e 120 secondi. Una chiusura volontaria, un blocco senza uscita, il ritorno al menu o una disconnessione richiedono un intervento. **Ferma monitor** lascia aperto BL2 con le mod correnti. Per spegnerle usa **F8 → 5 → 3**. Se Windows viene riavviato, accedi e riapri il monitor. Avviando il gioco direttamente da Steam le mod partono spente.
+
+L’abbinamento risiede in `%LOCALAPPDATA%\BL2 Mod\Server` come impronta del personaggio e della partita. Il monitor comunica solo con il processo avviato nella sessione locale. Non richiede password, porte aggiuntive o un servizio di rete. Host permanente controlla il salvataggio **più recente sul disco** all’attivazione e ogni 15 minuti fino a otto copie distinte per attivazione. Se usi più profili, il file più recente può essere di un altro personaggio. Conserva una copia separata dei salvataggi importanti.
+
+### Aggiornare il monitor da GitHub
+
+1. Scarica [Updater-Server.exe](https://github.com/calanchidiskelos/bl2-mod/releases/download/server-v0.8.14/Updater-Server.exe) una volta sul PC host. Tienilo nella stessa cartella di **BL2-Mod-Server-0.8.14.exe** e conserva i nomi originali. Se manca il monitor, puoi scaricarlo anche da una cartella vuota con il solo updater.
+2. Apri **Updater-Server.exe**. Il controllo usa il profilo GitHub CLI del PC host con accesso al repository privato. Se manca, seleziona **Usa token temporaneo** e inserisci sul server un token GitHub fine-grained limitato a `calanchidiskelos/bl2-mod`, con **Contents** in sola lettura. Premi **Verifica**. L’updater tiene il token in memoria per questa operazione. Evita di condividere il token o di salvarlo nella cartella del programma.
+3. Confronta la versione locale con quella disponibile. **Aggiorna** scarica il nuovo monitor accanto al precedente, verifica dimensioni e SHA-256 e conserva gli altri file. Questo passaggio si può fare anche durante una partita. Il controllo parte solo quando apri l’updater o premi **Verifica**.
+4. Quando puoi interrompere la sessione, salva e chiudi BL2 sul server e chiudi il vecchio monitor. Premi **Apri monitor**. Se serve aggiornare il menu F8 in Steam, conferma **Aggiorna BL2 Mod** dal nuovo monitor, quindi **Avvia host**. Il personaggio rimane abbinato.
+
+Lo stesso repository privato ospita due tipi di release. Per pubblicare un aggiornamento del monitor compila con `python build_setup.py --server percorso-archivio-willow2 cartella-output` e `python build_setup.py --server-updater cartella-output`. Dopo i test crea una release stabile **senza contrassegnarla come ultima** (`--latest=false`) con tag `server-vX.Y.Z`, file `BL2-Mod-Server-X.Y.Z.exe` e `Updater-Server.exe`. L’updater sceglie la versione server stabile più alta. La release più recente per **Updater.exe** sul PC di gioco mantiene il tag `vX.Y.Z` e i suoi pacchetti separati. I singoli commit e le bozze non attivano aggiornamenti.
+
+## Installazione standard della 0.8.11
 
 La 0.8.11 introduce due prove indipendenti in **F8 → 5 → 4 → Cooperativa**. L’host può rimanere fermo durante i raduni compatibili e può abilitare un quinto posto. Entrambe le opzioni partono spente. La verifica online in cinque è ancora da fare.
 

@@ -77,6 +77,27 @@ class GameInstallTests(unittest.TestCase):
         self.assertEqual(self.snapshot(), before)
         self.migrate.assert_not_called()
 
+    def test_server_installs_reviewed_folder_without_touching_console(self):
+        info = service.inspect(self.source)
+        with self.assertRaises(PatchError):
+            service.install_server(info["token"],"other")
+        with self.assertRaises(PatchError):
+            service.install_server("",info["path"])
+        self.assertEqual(self.snapshot(),self.untouched)
+        with patch.object(service,"_runtime",return_value=self.runtime):
+            service.install_server(info["token"],info["path"])
+        self.assertEqual(service.inspect()["state"],"current")
+        self.migrate.assert_not_called()
+
+    def test_server_preserves_obsolete_files(self):
+        for result in (({"old.py":b"test"},()),({},("custom.py",))):
+            with patch.object(service.legacy_files,"scan",return_value=result):
+                info = service.inspect(self.source)
+                with self.assertRaises(PatchError):
+                    service.install_server(info["token"],info["path"])
+        self.assertEqual(self.snapshot(),self.untouched)
+        self.migrate.assert_not_called()
+
     def test_exact_install_idempotence_and_remove(self):
         self.assertEqual(service.inspect(self.source)["state"], "missing")
         self.assertEqual(self.snapshot(), self.untouched)

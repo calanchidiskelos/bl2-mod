@@ -1,0 +1,295 @@
+"""Test the local handshake with temporary files and real Windows events, without BL2."""
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
+import server_link as link
+
+
+_A = "1a" * 32
+_B = "2b" * 32
+_LABEL = "Salvataggio 3, partita 1."
+
+
+@unittest.skipUnless(os.name == "nt", "The server requires local Windows events.")
+class ServerLinkTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.enterContext(patch.dict(os.environ, LOCALAPPDATA=str(self.root)))
+        self.folder = self.root / "BL2 Mod" / "Server"
+        self.session = self.folder / "session.json"
+        self.state = self.folder / "state.json"
+        self.character = self.folder / "character.json"
+        self.game = os.getpid()
+        self.clock = self.enterContext(patch.object(link, "monotonic", return_value=100.))
+        self.control = link.Control()
+        self.addCleanup(self.control.end)
+        self.client = link.Client(self.folder)
+
+    def start(self):
+        self.control.start(self.game)
+        self.assertTrue(self.client.connected())
+
+    def show(self, digest=_A):
+        self.client.publish(_LABEL, digest)
+        self.assertEqual(self.control.status(), _LABEL)
+        self.assertEqual(self.control.selection(), digest)
+
+    def test_idle_lookups_and_stop_create_nothing(self):
+        self.assertFalse(self.client.connected())
+        self.assertFalse(self.control.bound())
+        self.assertFalse(self.control.selection())
+        self.assertFalse(self.client.expected())
+        self.control.forget()
+        self.control.end()
+        self.assertFalse(self.folder.exists())
+
+    def test_pair_persists_only_fingerprint_and_forget_requires_stop(self):
+        self.start()
+        self.show()
+        self.control.pair(_A)
+        self.assertFalse(self.control.selection())
+        self.assertTrue(self.control.bound())
+        self.assertEqual(self.client.expected(), _A)
+        self.assertEqual(json.loads(self.character.read_bytes()),
+                         {"format": link._RECORD, "save": _A})
+        with self.assertRaises(ValueError):
+            self.control.forget()
+        self.control.end()
+        self.assertFalse(self.client.connected())
+        self.assertFalse(self.control.selection())
+        fresh = link.Control()
+        self.assertTrue(fresh.bound())
+        fresh.forget()
+        self.assertFalse(self.client.expected())
+        self.assertFalse(fresh.bound())
+
+    def test_matching_hash_alone_without_display_cannot_pair(self):
+        self.start()
+        self.client.publish(_LABEL, _A)
+        self.assertFalse(self.control.selection())
+        with self.assertRaises(ValueError):
+            self.control.pair(_A)
+        self.assertFalse(self.character.exists())
+
+    def test_startup_grace_ends_on_first_report_or_timeout(self):
+        self.start()
+        self.assertIn("in avvio", self.control.status())
+        self.clock.return_value += 30
+        self.assertIn("non risponde", self.control.status())
+        self.control.end()
+        self.client = link.Client(self.folder)
+        self.start()
+        self.show()
+        self.clock.return_value += 8
+        self.assertIn("non risponde", self.control.status())
+
+    def test_changed_selection_during_confirmation_is_rejected(self):
+        self.start()
+        self.show()
+        chosen = self.control.selection()
+        self.client.publish(_LABEL, _B)
+        # A heartbeat changed before the monitor redisplayed the selection.
+        with self.assertRaises(ValueError):
+            self.control.pair(chosen)
+        # The monitor refreshed while an earlier confirmation was still open.
+        self.assertEqual(self.control.status(), _LABEL)
+        self.assertEqual(self.control.selection(), _B)
+        with self.assertRaises(ValueError):
+            self.control.pair(chosen)
+        self.assertFalse(self.character.exists())
+        self.control.pair(_B)
+        self.assertEqual(self.client.expected(), _B)
+
+    def test_bound_character_never_replaced_by_a_different_candidate(self):
+        self.start()
+        self.show()
+        self.control.pair(_A)
+        original = self.character.read_bytes()
+        self.client.publish(_LABEL, _B)
+        self.control.status()
+        with self.assertRaises(ValueError):
+            self.control.pair(_B)
+        self.assertEqual(self.character.read_bytes(), original)
+
+    def test_heartbeat_timeout_future_and_malformed_timestamps(self):
+        self.start()
+        self.show()
+        self.clock.return_value += 7
+        self.assertEqual(self.control.status(), _LABEL)
+        self.clock.return_value += .01
+        with self.assertRaises(ValueError):
+            self.control.pair(_A)
+        self.assertNotEqual(self.control.status(), _LABEL)
+        self.assertFalse(self.control.selection())
+        for stamp in (self.clock.return_value + 1, None, "107", True):
+            with self.subTest(stamp=stamp):
+                link._put(self.folder, "state.json", token=self.control.token,
+                          time=stamp, message=_LABEL, candidate=_A)
+                self.assertNotEqual(self.control.status(), _LABEL)
+                self.assertFalse(self.control.selection())
+        self.assertFalse(self.character.exists())
+
+    def test_identical_heartbeat_rate_limit_and_immediate_changes(self):
+        self.start()
+        with patch.object(link, "_put", wraps=link._put) as put:
+            self.client.publish("  Uno\n due \t tre  ", _A)
+            self.assertEqual(self.control.status(), "Uno due tre")
+            self.clock.return_value += 2.9
+            self.client.publish("Uno due tre", _A)
+            self.assertEqual(put.call_count, 1)
+            self.clock.return_value += .1
+            self.client.publish("Uno due tre", _A)
+            self.assertEqual(put.call_count, 2)
+            self.client.publish("Uno due tre", _B)
+            self.assertEqual(put.call_count, 3)
+            self.client.publish("è" * 500, _B)
+            self.assertEqual(self.control.status(), "è" * 360)
+            self.assertEqual(put.call_count, 4)
+
+    def test_malformed_candidate_or_status_is_not_selectable(self):
+        self.start()
+        for msg, digest in ((_LABEL, None), (_LABEL, 42), (_LABEL, _A.upper()),
+                            (_LABEL, _A[:-1]), (_LABEL, "../path"), ("", _A),
+                            ("abc\x00def", _A), (True, _A), ("x" * 361, _A)):
+            with self.subTest(message=msg, candidate=digest):
+                link._put(self.folder, "state.json", token=self.control.token,
+                          time=self.clock.return_value, message=msg, candidate=digest)
+                self.control.status()
+                self.assertFalse(self.control.selection())
+                with self.assertRaises(ValueError):
+                    self.control.pair(digest)
+        self.assertFalse(self.character.exists())
+
+    def test_session_requires_valid_pid_before_start(self):
+        for pid in (True, 1.0, None, -1, 0, 2**32, "1234"):
+            with self.subTest(pid=pid):
+                with self.assertRaises(ValueError):
+                    self.control.start(pid)
+                self.assertFalse(self.session.exists())
+                self.assertFalse(self.control.token)
+        self.start()
+        before = self.session.read_bytes()
+        with self.assertRaises(ValueError):
+            self.control.start(self.game)
+        self.assertEqual(self.session.read_bytes(), before)
+
+    def test_client_rejects_wrong_pid_or_invalid_record_even_with_live_event(self):
+        self.start()
+        for pid in (self.game + 1, str(self.game), float(self.game), None, True):
+            with self.subTest(pid=pid):
+                link._put(self.folder, "session.json", token=self.control.token, game=pid)
+                self.assertFalse(self.client.connected())
+        for token in ("", None, True, 123, "g" * 32, "../other"):
+            with self.subTest(token=token):
+                link._put(self.folder, "session.json", token=token, game=self.game)
+                self.assertFalse(link.Client(self.folder).connected())
+
+    def test_stale_session_file_without_event_cannot_reconnect(self):
+        self.start()
+        original = self.session.read_bytes()
+        self.control.end()
+        self.session.write_bytes(original)
+        self.assertFalse(self.client.connected())
+        self.assertFalse(link.Client(self.folder).connected())
+
+    def test_duplicate_event_cannot_replace_live_monitor(self):
+        self.start()
+        with self.assertRaises(ValueError):
+            link._event(self.control.token, create=True)
+        self.assertTrue(self.client.connected())
+        token = self.control.token
+        self.control.end()
+        self.assertFalse(link._event(token))
+
+    def test_old_client_and_state_cannot_follow_a_restarted_session(self):
+        self.start()
+        old = self.control.token
+        self.show()
+        self.control.end()
+        self.control.start(self.game)
+        self.assertNotEqual(self.control.token, old)
+        self.assertFalse(self.client.connected())
+        self.assertNotEqual(self.control.status(), _LABEL)
+        self.assertFalse(self.control.selection())
+        with self.assertRaises(ValueError):
+            self.control.pair(_A)
+        fresh = link.Client(self.folder)
+        self.assertTrue(fresh.connected())
+        fresh.publish(_LABEL, _B)
+        self.assertEqual(self.control.status(), _LABEL)
+        self.assertEqual(self.control.selection(), _B)
+
+    def test_lost_token_disarms_without_erasing_replacement_session(self):
+        self.start()
+        self.show()
+        link._put(self.folder, "session.json", token="f" * 32)
+        replacement = self.session.read_bytes()
+        with self.assertRaises(ValueError):
+            self.control.pair(_A)
+        self.assertNotEqual(self.control.status(), _LABEL)
+        self.control.end()
+        self.assertEqual(self.session.read_bytes(), replacement)
+        self.assertFalse(self.character.exists())
+
+    def test_invalid_or_unrelated_record_never_overwritten(self):
+        link._root(create=True)
+        for payload in (b"", b"{", b"[]", b'{"format":"foreign"}', b"x" * 2049):
+            with self.subTest(payload=payload[:32]):
+                self.session.write_bytes(payload)
+                with self.assertRaises(ValueError):
+                    self.control.start(self.game)
+                self.assertFalse(self.control.token)
+                self.assertEqual(self.session.read_bytes(), payload)
+
+    def test_failed_publication_releases_event(self):
+        raw = os.urandom(16)
+        with patch.object(link.os, "urandom", return_value=raw), \
+                patch.object(link, "_put", side_effect=OSError("test")):
+            with self.assertRaises(OSError):
+                self.control.start(self.game)
+        self.assertFalse(link._event(raw.hex()))
+        self.assertFalse(self.control.token)
+
+    def test_invalid_saved_fingerprint_kept_for_manual_review(self):
+        self.start()
+        self.show()
+        link._put(self.folder, "character.json", save="../other")
+        before = self.character.read_bytes()
+        for action in (self.control.bound, self.client.expected, lambda: self.control.pair(_A)):
+            with self.assertRaises(ValueError):
+                action()
+        self.control.end()
+        with self.assertRaises(ValueError):
+            self.control.forget()
+        self.assertEqual(self.character.read_bytes(), before)
+
+    def test_failed_replace_leaves_no_temporary_file_or_half_pair(self):
+        self.start()
+        self.show()
+        with patch.object(link.os, "replace", side_effect=OSError("test")):
+            with self.assertRaises(OSError):
+                self.control.pair(_A)
+        self.assertFalse(self.control.bound())
+        self.assertFalse(list(self.folder.glob("*.tmp")))
+        self.control.pair(_A)
+        self.assertEqual(self.client.expected(), _A)
+
+    def test_other_local_profile_cannot_see_or_change_binding(self):
+        self.start()
+        self.show()
+        self.control.pair(_A)
+        self.control.end()
+        other = self.root / "other-user"
+        other.mkdir()
+        with patch.dict(os.environ, LOCALAPPDATA=str(other)):
+            different = link.Control()
+            self.assertFalse(different.bound())
+            different.forget()
+            self.assertFalse(list(other.iterdir()))
+        self.assertTrue(self.control.bound())

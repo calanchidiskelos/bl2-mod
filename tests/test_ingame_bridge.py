@@ -121,6 +121,24 @@ class BridgeTests(unittest.TestCase):
                 self.ui._tick(None,None)
             notice.assert_called_once_with(msg)
 
+    def test_insert_only_opens_the_panel_on_a_monitored_host_outside_chat(self):
+        self.ui.server = None
+        self.assertIsNone(self.press("Insert"))
+        self.ui.server = Record(started=False)
+        self.assertIsNone(self.press("Insert"))
+        self.ui.server.started = True
+        self.pc.bIsTyping = True
+        self.assertIsNone(self.press("Insert"))
+        self.menu.home.assert_not_called()
+        self.pc.bIsTyping = False
+        self.assertEqual(self.press("Insert"), (self.hooks.Block,True))
+        self.menu.home.assert_called_once_with()
+        self.assertTrue(self.ui.controls.opened)
+        self.now += .5
+        self.press("F8")
+        self.assertFalse(self.ui.controls.opened)
+        self.menu.select.assert_not_called()
+
     def test_f8_opens_once_across_input_layers_and_closes_without_native_dialog(self):
         self.sdk.find_enum.assert_not_called()
         self.fire(INTERACTION + "InputKey", Key="F8", Event=1)
