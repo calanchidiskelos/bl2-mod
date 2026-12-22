@@ -3,6 +3,7 @@ from math import isfinite
 from time import monotonic
 
 import auto_collect
+from .coop import guest_pawn, valid_size
 
 
 _INTERVAL = .20
@@ -56,22 +57,77 @@ def _reachable(pawn,pickup,base,eye):
     return hit is None or hit==pickup or (base is not None and hit==base)
 
 
-def _shared_reach(pc,pickup,distance2):
-    """Only for resources beyond normal interaction distance on the local host."""
+def _roster(host):
+    """Only a live listen server may collect for a guest."""
+    world = host.WorldInfo
+    if world.NetMode!=2:
+        return ()
+    players = getattr(getattr(world,"GRI",None),"PRIArray",())
+    local = getattr(host,"PlayerReplicationInfo",None)
+    if (local is None or not valid_size(host,len(players)) or local not in players
+            or any(p is None for p in players)
+            or len({p._get_address() for p in players})!=len(players)
+            or local.Owner!=host or local.WorldInfo!=world or local.bDeleteMe
+            or host.Pawn.Controller!=host or host.Pawn.PlayerReplicationInfo!=local):
+        return ()
+    return players
+
+
+def _guest(host,identity):
+    pawn = guest_pawn(host,identity)
+    if pawn is None:
+        return None
+    pri = pawn.PlayerReplicationInfo
+    if (pri.bSaveGameLoaded and not pri.bGFxMenuOpen and not pri.bIsSaving
+            and not pawn.Controller.bReturningToMenu):
+        return pawn.Controller
+
+
+def _collectors(host):
+    """Short-lived game-thread references. Refresh after each native pickup."""
+    collectors = [(host,None)]
+    for pri in _roster(host):
+        if pri==host.PlayerReplicationInfo:
+            continue
+        try:
+            owner = pri.Owner
+            if owner is None or owner.Pawn is None:
+                continue
+            identity = pri._get_address(),owner._get_address(),owner.Pawn._get_address()
+            if _guest(host,identity)==owner:
+                collectors.append((owner,identity))
+        except Exception:
+            # A teammate may be leaving or loading their character.
+            continue
+    return collectors
+
+
+def _nearby(collectors,pickup):
+    """Avoid running the pickup checks for every distant object per guest."""
+    if len(collectors)==1:
+        return collectors
+    pos = pickup.Location
+    ranked = [(_distance2(player.Pawn.Location,pos),index)
+              for index,(player,_) in enumerate(collectors)]
+    return (collectors[i] for distance,i in sorted(ranked) if distance<=_RADIUS**2)
+
+
+def _shared_reach(pc,pickup,distance2,host):
+    """Only for resources beyond this player's normal interaction distance."""
     if pc.WorldInfo.NetMode!=2:
         return False
     gri = getattr(pc.WorldInfo,"GRI",None)
     players = getattr(gri,"PRIArray",())
-    if not 2<=len(players)<=4 or any(p is None for p in players):
+    if not valid_size(host,len(players)) or any(p is None for p in players):
         return False
     # CoopRange controls sharing and can span most of a map. Keep collection
-    # local to the host, even for an item BL2 distributes to distant players.
+    # local to the collector, even for an item BL2 distributes to distant players.
     shared = getattr(pc,"CoopRange",0.)
     return (isfinite(shared) and shared>0 and distance2<=min(shared,_RADIUS)**2
             and pc.ShouldUseCoopRange(pickup) is True)
 
 
-def _eligible(pc,pickup,radius):
+def _eligible(pc,pickup,radius,*,host=None):
     if (pickup is None or pickup.bDeleteMe or pickup.Class.Name!="WillowPickup"
             or pickup.WorldInfo!=pc.WorldInfo
             or pickup.bHidden or not pickup.bPickupable or pickup.PickedUpByActor is not None
@@ -80,9 +136,10 @@ def _eligible(pc,pickup,radius):
     pawn,pos = pc.Pawn,pickup.Location
     # The sphere stays centred on the pawn, regardless of camera rotation.
     # CalcViewActorLocation is often at the waist, below an open chest's rim.
+    remote = host is not None and host!=pc
     distance2 = _distance2(pawn.Location,pos)
     if not (distance2<=_RADIUS**2 and isfinite(radius) and radius>0
-            and _distance2(pawn.Location,pc.CalcViewActorLocation)<=200**2):
+            and (remote or _distance2(pawn.Location,pc.CalcViewActorLocation)<=200**2)):
         return False
     # A missing attachment alone does not prove that a box has been opened.
     # Accept only free drops at rest, or the original verified open container.
@@ -104,9 +161,10 @@ def _eligible(pc,pickup,radius):
     path = definition._path_name().casefold()
     if path not in auto_collect._ALLOWED or (path in _HEALING and pawn.GetHealth()>=pawn.GetMaxHealth()):
         return False
-    if distance2>radius**2 and not _shared_reach(pc,pickup,distance2):
+    if distance2>radius**2 and not _shared_reach(pc,pickup,distance2,host if remote else pc):
         return False
-    eye = getattr(pc,"CalcViewLocation",pc.CalcViewActorLocation)
+    # A remote controller has no local viewport on the listen server.
+    eye = pawn.GetPawnViewLocation() if remote else getattr(pc,"CalcViewLocation",pc.CalcViewActorLocation)
     if not _distance2(pawn.Location,eye)<=200**2:
         return False
     return (_reachable(pawn,pickup,base,eye)
@@ -158,6 +216,7 @@ class ContainerLoot:
             start = self._offset%size
             batch = tuple(live[(start+i)%size] for i in range(min(size,_SCAN)))
             self._retry = {key:end for key,end in self._retry.items() if now<end}
+            collectors = _collectors(pc)
             attempts = 0
             unreadable = False
             for i,pickup in enumerate(batch):
@@ -166,7 +225,14 @@ class ContainerLoot:
                     continue
                 try:
                     key = pickup._get_address()
-                    if key in self._retry or not _eligible(pc,pickup,min(limit,_RADIUS)):
+                    if key in self._retry:
+                        continue
+                    # The closest eligible player gets one native request. BL2
+                    # itself shares the resource with the team where appropriate.
+                    for player,guest in _nearby(collectors,pickup):
+                        if _eligible(player,pickup,min(limit,_RADIUS),host=pc):
+                            break
+                    else:
                         continue
                 except Exception:
                     # A single stale item should not starve the rest of the box.
@@ -177,11 +243,15 @@ class ContainerLoot:
                     continue
                 if not _current(get_pc(),identity):
                     break
+                if guest and (not _roster(pc) or _guest(pc,guest)!=player):
+                    collectors = _collectors(pc)
+                    continue
                 self._retry[key] = now+_COOLDOWN
-                pc.PickupPickupable(pickup,False)
+                player.PickupPickupable(pickup,False)
                 attempts += 1
-                if attempts>=_MAX_ATTEMPTS:
+                if attempts>=_MAX_ATTEMPTS or not _current(get_pc(),identity):
                     break
+                collectors = _collectors(pc)
             if attempts:
                 return self._once(_ATTEMPT)
             if unreadable:

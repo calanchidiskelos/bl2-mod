@@ -5,6 +5,7 @@ from math import cos, isfinite, sin
 import auto_collect
 import mob_observer
 import standard_money as stock
+from .coop import valid_size
 
 
 _ALWAYS = stock._RES+"Ammo_All_DropAlways"
@@ -53,20 +54,24 @@ def _roll(row,pool,chance):
     return result
 
 
-def _matches(pawn,pc,identity,count):
+def _roster(pawn,pc,identity,count):
+    """Check the current multiplier and keep identities across the native drop."""
     world = pc.WorldInfo
-    if (world is None or world.NetMode not in (0,2) or not 3<=count<=6
+    if (world is None or world.NetMode not in (0,2) or type(count) is not int or not 3<=count<=7
             or pc.bDeleteMe or pc.Pawn is None or pc.Pawn.bDeleteMe or pc.Pawn.WorldInfo!=world
             or pawn.Class.Name!="WillowAIPawn" or pawn.bDeleteMe or pawn.WorldInfo!=world
             or not world.CommittedPersistentLevel or len(world.PreparingLevelNames)
             or identity!=tuple(map(_address,(pc,pc.Pawn,world,world.CommittedPersistentLevel)))):
-        return False
+        return None
     if world.NetMode==0:
-        return count==3
+        return frozenset() if count==3 else None
     players = world.GRI.PRIArray
-    return (len(players)==count-2 and pc.PlayerReplicationInfo in players
-            and all(p is not None for p in players)
-            and len({_address(p) for p in players})==len(players))
+    size = len(players)
+    if ((size!=1 and not valid_size(pc,size)) or size!=count-2
+            or pc.PlayerReplicationInfo not in players):
+        return None
+    roster = frozenset(_address(p) for p in players)
+    return roster if len(roster)==size and 0 not in roster else None
 
 
 def _empty_enemy(pawn,pc):
@@ -329,7 +334,8 @@ class EnemyDrops:
         if not rules or pc is None or pawn is None:
             return
         identity,count,names,blocked = rules
-        if not _matches(pawn,pc,identity,count):
+        roster = _roster(pawn,pc,identity,count)
+        if roster is None:
             return
         key = _address(pawn)
         if key in self._active:
@@ -376,13 +382,13 @@ class EnemyDrops:
                 if len(rows)==size+1:
                     del rows[size]
                 raise
-        self._active[key] = size,signature,previous,resources,rules,tier
+        self._active[key] = size,signature,previous,resources,rules,tier,roster
 
     def after(self,pawn,pc=None,sdk=None,rules=None):
         record = self._active.pop(_address(pawn),None)
         if not record:
             return
-        size,signature,previous,resources,original,tier = record
+        size,signature,previous,resources,original,tier,roster = record
         if signature is not None:
             rows = pawn.ItemPoolList
             if len(rows)!=size+1 or _signature(rows[size])!=signature:
@@ -391,5 +397,5 @@ class EnemyDrops:
         if rules!=original or pc is None or sdk is None:
             return
         identity,count,_,blocked = rules
-        if _matches(pawn,pc,identity,count):
+        if _roster(pawn,pc,identity,count)==roster:
             return _multiply(pawn,pc,sdk,previous,resources,count,blocked,tier)

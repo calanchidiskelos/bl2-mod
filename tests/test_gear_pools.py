@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
 import gear_pools as gp
+import party_size
 from deathtrap import PatchError
 
 
@@ -31,6 +32,7 @@ class Fixture:
     """Only implement the reads used by the real bl2_objects and gear_pools."""
     pid = 54
     objects = 0x2000
+    gri = 0x33000
 
     def __init__(self):
         self.memory = bytearray(0x50000)
@@ -198,7 +200,8 @@ class Fixture:
         return self.actor
 
     def party_size(self, player):
-        if self.authority() != player or (self.role == "host" and self.players not in (2,3,4)):
+        if self.authority()!=player or (self.role=="host" and not party_size.valid_host_size(
+                player[0],player[2],self.gri,self.players)):
             raise PatchError("Gruppo cambiato.")
         return self.players if self.role == "host" else 1
 
@@ -351,6 +354,7 @@ class GearPoolTests(unittest.TestCase):
 
     def test_party_size_adds_one_draw_per_companion_without_stacking(self):
         s = self.s
+        self.enterContext(patch.object(party_size,"_host",(s.actor[0],s.actor[2],s.gri)))
         tables = s.containers()
         counts = {tables[name]+0x5C for name in (_WEAPONS,_PISTOLS,_SMG,_CHEST,_EPIC)}
         original = bytes(s.memory)
@@ -359,7 +363,7 @@ class GearPoolTests(unittest.TestCase):
             self.mod.start(self.steam,base,True)
             self.assertTrue(self.mod.active)
             expected = bytearray(s.memory)
-            for players in (1,2,3,4,4,2,1,4):
+            for players in (1,2,3,4,5,4,4,2,1,5):
                 with self.subTest(base=base, players=players):
                     s.role = "host" if players > 1 else "solo"
                     s.players = players
@@ -376,11 +380,28 @@ class GearPoolTests(unittest.TestCase):
             self.assertEqual(self.mod.stop(),gp._STOP)
             self.assertEqual(s.memory,original)
 
+    def test_enemy_multiplier_updates_even_with_only_custom_selectors(self):
+        s = self.s
+        self.enterContext(patch.object(party_size,"_host",(s.actor[0],s.actor[2],s.gri)))
+        s.role,s.players = "host",4
+        selector = s.selector(quantity=2.)
+        original = bytes(s.memory)
+        self.mod.start(self.steam,3,True)
+        writes = s.writes.copy()
+        for size in (4,5,4):
+            s.players = size
+            self.mod.tick(self.steam)
+            self.assertEqual(self.mod._quantity,size+2)
+            self.assertEqual(s._unpack("f",selector+0x5C),(2.,))
+            self.assertEqual(s.writes,writes)
+        self.assertEqual(self.mod.stop(),gp._STOP)
+        self.assertEqual(s.memory,original)
+
     def test_party_bonus_excludes_filter_only_dynamic_and_custom_quantities(self):
         s = self.s
         s.role, s.players = "host",4
         standard = s.selector()
-        for value in (2.,3.,4.,5.,6.):
+        for value in (2.,3.,4.,5.,6.,7.):
             s.selector(quantity=value)
         for att,init,scale in ((0x26000,0,1.),(0,0x27000,1.),(0,0,2.)):
             s.put(s.selector()+0x5C,"fIIf",1.,att,init,scale)

@@ -6,10 +6,11 @@ from pathlib import Path
 import sys
 from types import SimpleNamespace as Record
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
 from ingame import enemy_drops as d
+import party_size
 import standard_money as stock
 
 
@@ -181,12 +182,13 @@ class EnemyDropTests(unittest.TestCase):
         return pawn, balance, table
 
     def test_badass_rewards_by_stock_list_and_party_size(self):
+        self.enterContext(patch.object(party_size,"_host",(self.pc.addr,self.world.addr,self.world.GRI.addr)))
         for package in ("GD_Itempools", "GD_Anemone_ItemPools"):
             for name, family, variant, chance, batches in (
                     (_BADASS, "Psycho", "Badass", .15, 2), (_SHOTGUN, "Nomad", "Badass", .15, 2),
                     (_SUPER, "Loader", "SuperBadass", .30, 3), (_SUPER, "Constructor", "Badass", .30, 3),
                     (_ULTIMATE, "Loader", "UltimateBadass", .45, 4)):
-                for size in (1, 2, 3, 4):
+                for size in (1, 2, 3, 4, 5):
                     with self.subTest(package=package, name=name, family=family, players=size):
                         rules = self.party(size)
                         self.pickups.clear()
@@ -379,7 +381,8 @@ class EnemyDropTests(unittest.TestCase):
         self.assertEqual(self.drops.after(pawn, self.pc, self.sdk, self.rules), (0,8,8,1))
 
     def test_solo_and_host_multiply_actual_resources_once_and_add_separate_bonus(self):
-        for size in (1, 2, 3, 4):
+        self.enterContext(patch.object(party_size,"_host",(self.pc.addr,self.world.addr,self.world.GRI.addr)))
+        for size in (1, 2, 3, 4, 5):
             with self.subTest(players=size):
                 rules = self.party(size)
                 self.pickups.clear()
@@ -405,6 +408,45 @@ class EnemyDropTests(unittest.TestCase):
                 grades = [p.Inventory.DefinitionData.BalanceDefinition for p in self.pickups]
                 self.assertEqual(grades.count(cash), size+2)
                 self.assertEqual(grades.count(self.balances[_SMG[1]]), 1)
+
+    def test_fifth_requires_active_lobby_and_exact_current_multiplier(self):
+        rules = self.party(5)
+        pawn = self.enemy()
+        original = snapshot(pawn)
+        self.drops.before(pawn, self.pc, self.sdk, rules)
+        self.assertEqual(snapshot(pawn), original)
+        with patch.object(party_size,"_host",(self.pc.addr,self.world.addr,self.world.GRI.addr)):
+            for size in (4,5,4):
+                previous,rules = rules,self.party(size)
+                self.drops.before(pawn, self.pc, self.sdk, previous)
+                self.assertEqual(snapshot(pawn),original)
+                self.drops.before(pawn, self.pc, self.sdk, rules)
+                self.assertEqual(snapshot(pawn)[:-1],original)
+                minimum = size+3
+                self.assertEqual(self.drops.after(pawn, self.pc, self.sdk, rules),(0,minimum,minimum,0))
+                self.assertEqual(snapshot(pawn),original)
+            self.party(6)
+            self.drops.before(pawn, self.pc, self.sdk, rules)
+            self.assertEqual(snapshot(pawn), original)
+
+    def test_party_change_or_revocation_cancels_fifth_bonus(self):
+        pawn = self.enemy()
+        original = snapshot(pawn)
+        for event in ("leave","change","revoke"):
+            with self.subTest(event=event),patch.object(
+                    party_size,"_host",(self.pc.addr,self.world.addr,self.world.GRI.addr)):
+                rules = self.party(5)
+                self.drops.before(pawn, self.pc, self.sdk, rules)
+                self.assertEqual(snapshot(pawn)[:-1], original)
+                if event=="leave":
+                    self.world.GRI.PRIArray.pop()
+                elif event=="change":
+                    self.world.GRI.PRIArray[-1] = Object("WillowPlayerReplicationInfo")
+                else:
+                    party_size.authorize(None)
+                self.assertIsNone(self.drops.after(pawn, self.pc, self.sdk, rules))
+                self.assertEqual(snapshot(pawn), original)
+                self.assertFalse(self.pickups)
 
     def test_zero_original_drops_still_yields_minimum_plus_bonus_without_gear(self):
         for name in (_UNARMED, _SUPPLIES):
@@ -502,8 +544,8 @@ class EnemyDropTests(unittest.TestCase):
         pawn = self.enemy()
         original = snapshot(pawn)
         blocked = frozenset(self.pool(path).addr for path in _RESOURCES)
-        for rules in (None, (self.identity, 2, *self.rules[2:]),
-                      (self.identity, 7, *self.rules[2:]), (*self.rules[:3], blocked)):
+        for rules in (None, (self.identity, 2, *self.rules[2:]), (self.identity, 3., *self.rules[2:]),
+                      (self.identity, 8, *self.rules[2:]), (*self.rules[:3], blocked)):
             self.drops.before(pawn, self.pc, self.sdk, rules)
             self.assertEqual(snapshot(pawn), original)
             self.drops.after(pawn)

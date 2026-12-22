@@ -1,14 +1,14 @@
-# BL2 Mod 0.8.10
+# BL2 Mod 0.8.11
 
 Menu interno sperimentale per **Borderlands 2 su Steam, Windows, build 9218157**. Il desktop serve per installare, verificare, aggiornare e rimuovere i file. Durante la partita basta avviare il gioco da Steam.
 
 ## Installazione
 
-La 0.8.10 aumenta le risorse e la probabilità di equipaggiamento per le élite e i Badass riconosciuti. Basta attivare **Nemici e bottino ×3**. Restano inclusi gli aggiornamenti precedenti del teletrasporto, della raccolta condivisa e dell’updater.
+La 0.8.11 introduce due prove indipendenti in **F8 → 5 → 4 → Cooperativa**. L’host può rimanere fermo durante i raduni compatibili e può abilitare un quinto posto. Entrambe le opzioni partono spente. La verifica online in cinque è ancora da fare.
 
-Per passare le mod a un amico basta il file **BL2-Mod-Setup-0.8.10.exe**. È pensato per Windows 10 o 11 a 64 bit con .NET Framework 4.8. Include Python e Tk per la finestra di installazione, Python a 32 bit per BL2 e i componenti necessari del runtime Willow2 3.8. Non occorre installare Python nel sistema né cercare uno ZIP. Il pulsante **Licenze** mostra le condizioni e i collegamenti ai sorgenti.
+Per passare le mod a un amico basta il file **BL2-Mod-Setup-0.8.11.exe**. È pensato per Windows 10 o 11 a 64 bit con .NET Framework 4.8. Include Python e Tk per la finestra di installazione, Python a 32 bit per BL2 e i componenti necessari del runtime Willow2 3.8. Non occorre installare Python nel sistema né cercare uno ZIP. Il pulsante **Licenze** mostra le condizioni e i collegamenti ai sorgenti.
 
-1. Chiudi Borderlands 2 e i vecchi pannelli. Apri **BL2-Mod-Setup-0.8.10.exe**. Controlla il percorso Steam e apri **Dettagli** per vedere quali file cambieranno.
+1. Chiudi Borderlands 2 e i vecchi pannelli. Apri **BL2-Mod-Setup-0.8.11.exe**. Controlla il percorso Steam e apri **Dettagli** per vedere quali file cambieranno.
 2. Se richiesto, premi **Prepara Visual C++**. Il programma cerca prima il pacchetto x86 verificato nella cartella condivisa di Steam. Se serve Internet chiede conferma prima di scaricarlo da [Microsoft](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist). La firma viene verificata prima dell’avvio. Segui le istruzioni nella finestra di Microsoft.
 3. Premi **Installa** e conferma. Al termine chiudi l’installatore, avvia BL2 da Steam e premi **F8**. Il gioco continua mentre il pannello è aperto. Fermati in un punto sicuro.
 
@@ -22,11 +22,11 @@ Se la cartella contiene **Updater.exe** e **BL2-Mod.files.json**, apri **Updater
 
 - **Aggiorna** sostituisce i file riconosciuti della cartella e l’installatore. L’updater si ferma se trova un file gestito modificato. Conserva gli altri file e le cartelle personali.
 - **Aggiorna anche il menu F8 in Steam** è facoltativo. A gioco chiuso spunta la casella e premi **Aggiorna**. L’opzione richiede un’installazione integra di una versione precedente. Se aggiorni solo il desktop mentre giochi puoi riaprire l’updater dopo aver chiuso BL2 e aggiornare il solo menu. Per installare da zero o riparare i file usa l’EXE di installazione.
-- Ogni release stabile deve avere un tag come `v0.8.10`, lo ZIP `BL2-Mod-0.8.10.zip` e l’installatore `BL2-Mod-Setup-0.8.10.exe` della stessa build. I singoli commit non attivano aggiornamenti. L’updater verifica dimensioni e SHA-256 degli allegati e controlla che i file dell’installatore corrispondano allo ZIP.
+- Ogni release stabile deve avere un tag come `v0.8.11`, lo ZIP `BL2-Mod-0.8.11.zip` e l’installatore `BL2-Mod-Setup-0.8.11.exe` della stessa build. I singoli commit non attivano aggiornamenti. L’updater verifica dimensioni e SHA-256 degli allegati e controlla che i file dell’installatore corrispondano allo ZIP.
 
 I file riconosciuti dei vecchi pannelli 0.5.0–0.6.1 e dei vecchi pacchetti di BL2 Mod vengono elencati prima della conferma. L’installatore ne verifica una copia ZIP in `%LOCALAPPDATA%\BL2 Mod\Backup\Installazione` prima di rimuoverli. Se occorre solo la pulizia compare **Pulisci**. I file modificati e gli altri programmi vengono conservati. Un conflitto con un file necessario può bloccare l’installazione. I salvataggi non fanno parte della pulizia.
 
-Per una verifica senza modifiche usa `BL2-Mod-Setup-0.8.10.exe --check`. Il formato ZIP per lo sviluppo resta disponibile separatamente. Per quel formato servono Python 3.12–3.14 a 64 bit con Tk, **Avvia BL2 Mod.cmd** e, alla prima installazione, l’archivio originale di Willow2 3.8.
+Per una verifica senza modifiche usa `BL2-Mod-Setup-0.8.11.exe --check`. Il formato ZIP per lo sviluppo resta disponibile separatamente. Per quel formato servono Python 3.12–3.14 a 64 bit con Tk, **Avvia BL2 Mod.cmd** e, alla prima installazione, l’archivio originale di Willow2 3.8.
 
 Il caricatore locale, UnrealSDK e Python vengono caricati nel processo del gioco. BL2 Mod fornisce il codice di avvio e il menu. Il gestore Willow2 e le altre mod dell’archivio rimangono esclusi. L’installazione usa i percorsi `Binaries\Win32`, `Binaries\Win32\Plugins` e `sdk_mods`. L’eseguibile e i pacchetti originali di BL2 restano invariati. Durante la partita le mod attive possono cambiare dati in memoria e influire sui progressi salvati dal gioco.
 
@@ -37,10 +37,10 @@ Le mod partono **OFF**. Premi il numero accanto a una voce per attivarla, disatt
 F8 usa la freccia di Windows quando è visibile. Quando BL2 la nasconde, muovendo il mouse compare una freccia bianca con bordo scuro nel pannello. Il pannello usa il carattere dei sottotitoli da 33 pixel ridotto alla dimensione della voce. Se manca, prova il font dell’HUD e limita l’ingrandimento dei caratteri di riserva. Le dimensioni dei sottotitoli e dell’interfaccia del gioco restano invariate.
 
 - **Nemici e bottino ×3** unisce aumento dei nemici comuni, varianti, estrazioni di equipaggiamento, filtro casuale dal blu in su e raccolta automatica delle risorse compatibili. Il profilo è fisso. Le vecchie preferenze del programma desktop vengono ignorate.
-- **Raduno con un giocatore** si attiva con **F8 → 2** dall’host in gruppi da 2 a 4. Con ON basta un giocatore. Con OFF servono tutti. Se l’host è già dentro, la mod chiede una volta a BL2 di ricontrollare l’ingresso nei punti compatibili. Se un compagno è fuori e il gioco prevede la disattivazione all’uscita, OFF fa ricontrollare anche il pulsante già abilitato. Le fasi già avviate restano attive. In pausa, riprendi entro 30 secondi. Durante la guida la ricerca dei nuovi punti si sospende. Al cambio di mappa la mod attende fino a un minuto e verifica di nuovo l’host e la zona. Se perde l’host o la sessione, si disattiva e indica il motivo nel pannello.
+- **Raduno con un giocatore** si attiva con **F8 → 2** dall’host in gruppi da 2 a 4, oppure da 5 con il quinto posto attivo. Con ON basta un giocatore. Con OFF servono tutti. Se l’host o un compagno è già dentro, la mod chiede una volta a BL2 di ricontrollare l’ingresso nei punti compatibili. Se un compagno è fuori e il gioco prevede la disattivazione all’uscita, OFF fa ricontrollare anche il pulsante già abilitato. Le fasi già avviate restano attive. In pausa, riprendi entro 30 secondi. Durante la guida la ricerca dei nuovi punti si sospende. Al cambio di mappa la mod attende fino a un minuto e verifica di nuovo l’host e la zona. Se perde l’host o la sessione, si disattiva e indica il motivo nel pannello.
 - **Deathtrap** porta a ×100 salute e danni dalla prossima evocazione. La velocità rimane normale. Serve Gaige nella squadra e il file originale di Deathtrap.
 
-In **Strage di banditi**, se attivi il raduno dopo un ingresso rifiutato, BL2 Mod prova una sola volta a far ricontrollare la presenza dell’host già dentro l’arena. Guarda l’obiettivo **Adunata nell’arena**. L’avviso «Necessari tutti i giocatori» scompare da solo dopo 20 secondi. Se l’obiettivo rimane in sospeso, torna nel corridoio d’ingresso e rientra con la mod attiva. Quando l’adunata è completata, usa il pulsante dell’arena per iniziare il round. Chi resta fuori può trovare la porta chiusa.
+In **Strage di banditi**, se attivi il raduno dopo un ingresso rifiutato, BL2 Mod prova una sola volta a far ricontrollare la presenza di un giocatore già dentro l’arena. Guarda l’obiettivo **Adunata nell’arena**. L’avviso «Necessari tutti i giocatori» scompare da solo dopo 20 secondi. Se l’obiettivo rimane in sospeso, torna nel corridoio d’ingresso e rientra con la mod attiva. Quando l’adunata è completata, usa il pulsante dell’arena per iniziare il round. Chi resta fuori può trovare la porta chiusa.
 
 | Giocatori | Nemici nei gruppi compatibili | Estrazioni per tabella compatibile |
 | --- | --- | --- |
@@ -48,40 +48,61 @@ In **Strage di banditi**, se attivi il raduno dopo un ingresso rifiutato, BL2 Mo
 | 2 | ×4 | 4 |
 | 3 | ×5 | 5 |
 | 4 | ×6 | 6 |
+| 5 con quinto posto attivo | ×7 | 7 |
 
 La mod applica il moltiplicatore agli incontri comuni riconosciuti, anche misti con Badass. Esclude boss, unici e incontri di missione riconosciuti. Il gioco può limitare i nemici simultanei, gli spazi delle casse e le rarità disponibili al livello corrente. Aumentare sia i nemici sia le estrazioni può generare molto bottino e ridurre le prestazioni.
 
 Durante un cambio mappa, **IN ATTESA** indica che BL2 Mod aspetta la nuova zona per un massimo di un minuto. Il pannello mostra **PARZIALE** quando una funzione è inattiva e indica quale. In quel caso controlla il resoconto prima di spegnere e riaccendere la mod. Se il ripristino risulta incompleto, riavvia BL2.
 
-**Risorse dei nemici.** La mod conta le mazzette, i pacchi di munizioni, le cure e l’eridio appena rilasciati da un nemico compatibile. Genera gli esemplari mancanti dello stesso tipo prima della raccolta automatica. In singolo, una mazzetta e un pacco per fucile d’assalto diventano tre mazzette e tre pacchi per fucile d’assalto. Il moltiplicatore sale a ×4, ×5 e ×6 con i compagni. Gli oggetti già a terra, gli equipaggiamenti, le personalizzazioni e i rilasci di missione riconosciuti sono esclusi da questo conteggio.
+**Risorse dei nemici.** La mod conta le mazzette, i pacchi di munizioni, le cure e l’eridio appena rilasciati da un nemico compatibile. Genera gli esemplari mancanti dello stesso tipo prima della raccolta automatica. In singolo, una mazzetta e un pacco per fucile d’assalto diventano tre mazzette e tre pacchi per fucile d’assalto. Il moltiplicatore sale a ×4, ×5, ×6 e ×7 con i compagni effettivamente presenti. Gli oggetti già a terra, gli equipaggiamenti, le personalizzazioni e i rilasci di missione riconosciuti sono esclusi da questo conteggio.
 
-**Minimo e bonus.** Se non escono risorse normali, la mod chiede a BL2 di creare almeno tre pacchi in singolo, fino a sei in gruppo. Aggiunge poi un pacco di munizioni casuali, anche per granate o razzi. Se il gruppo di munizioni manca o non genera oggetti, prova con la mazzetta grande. La raccolta automatica può far sparire subito le risorse vicine.
+**Minimo e bonus.** Se non escono risorse normali, la mod chiede a BL2 di creare almeno tre pacchi in singolo, fino a sette in gruppo. Aggiunge poi un pacco di munizioni casuali, anche per granate o razzi. Se il gruppo di munizioni manca o non genera oggetti, prova con la mazzetta grande. La raccolta automatica può far sparire subito le risorse vicine.
 
 Il controllo richiede l’evento di rilascio del gioco e una tabella riconosciuta. Con una lista vuota può dare solo risorse ai nemici comuni, alle élite e ai Badass identificati come ostili e senza incarichi di missione. Il minimo dipende dalla disponibilità delle risorse nella mappa e dal consenso del motore alla creazione. Durante il caricamento, per fonti sconosciute o come ospite, la mod non genera oggetti. Il registro indica il numero di risorse normali e quante aggiunte sono state confermate da BL2.
 
 **Élite e Badass.** La mod riconosce le tabelle Badass, Super Badass e Ultimate Badass e alcune unità pesanti con tabelle comuni. Tiene conto del tipo di nemico e della sua tabella di bottino. Il livello da solo non dà il bonus. I Costruttori standard usano la fascia Badass. Tra le varianti con tabelle comuni rientrano Marauder Elite, WAR Loader, Bruiser, Goliath e Psycho corazzato.
 
-| Nemico riconosciuto | Risorse minime in singolo | In 2 | In 3 | In 4 | Probabilità del tiro extra di equipaggiamento |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| Comune | 4 | 5 | 6 | 7 | dal 5% al 2,5% |
-| Élite o Badass | 8 | 10 | 12 | 14 | 15% |
-| Super Badass | 12 | 15 | 18 | 21 | 30% |
-| Ultimate Badass | 16 | 20 | 24 | 28 | 45% |
+| Nemico riconosciuto | Risorse minime in singolo | In 2 | In 3 | In 4 | In 5 | Probabilità del tiro extra di equipaggiamento |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Comune | 4 | 5 | 6 | 7 | 8 | dal 5% al 2,14% |
+| Élite o Badass | 8 | 10 | 12 | 14 | 16 | 15% |
+| Super Badass | 12 | 15 | 18 | 21 | 24 | 30% |
+| Ultimate Badass | 16 | 20 | 24 | 28 | 32 | 45% |
 
-Le quantità includono il pacco bonus. Per ogni grado sopra il comune la mod aggiunge un altro gruppo di munizioni casuali o denaro. Le risorse ordinarie continuano a moltiplicarsi da ×3 a ×6. Il totale può quindi superare il minimo. Le percentuali indicano un solo tentativo aggiuntivo, quando la tabella di equipaggiamento è disponibile e consentita. Al Marauder Elite manca il tiro generale del 15%. Quando la tabella è disponibile, la mod combina quel tiro e il bonus del 15% in un unico tentativo al 27,75%. Conserva i rilasci specifici del nemico. Un singolo nemico comune fortunato può ancora lasciare più oggetti di un Badass. La mod non copia armi impugnate, oggetti di missione o ricompense dedicate.
+Le quantità includono il pacco bonus. Per ogni grado sopra il comune la mod aggiunge un altro gruppo di munizioni casuali o denaro. Le risorse ordinarie continuano a moltiplicarsi da ×3 a ×7. Il totale può quindi superare il minimo. Le percentuali indicano un solo tentativo aggiuntivo, quando la tabella di equipaggiamento è disponibile e consentita. Al Marauder Elite manca il tiro generale del 15%. Quando la tabella è disponibile, la mod combina quel tiro e il bonus del 15% in un unico tentativo al 27,75%. Conserva i rilasci specifici del nemico. Un singolo nemico comune fortunato può ancora lasciare più oggetti di un Badass. La mod non copia armi impugnate, oggetti di missione o ricompense dedicate.
 
-**Equipaggiamento dei nemici comuni.** L’estrazione standard resta al 15%. Le tabelle di equipaggiamento compatibili usano già il moltiplicatore del gruppo. Per evitare un secondo ×3, la mod lascia una sola estrazione standard e aggiunge un tentativo bonus separato sulle liste che prevedono equipaggiamento. La probabilità del bonus è 15% diviso per il moltiplicatore, dal 5% in singolo al 2,5% in quattro. Il tipo e la rarità dipendono dalle tabelle caricate da BL2.
+**Equipaggiamento dei nemici comuni.** L’estrazione standard resta al 15%. Le tabelle di equipaggiamento compatibili usano già il moltiplicatore del gruppo. Per evitare un secondo ×3, la mod lascia una sola estrazione standard e aggiunge un tentativo bonus separato sulle liste che prevedono equipaggiamento. La probabilità del bonus è 15% diviso per il moltiplicatore, dal 5% in singolo al 2,5% in quattro e a circa il 2,14% in cinque. Il tipo e la rarità dipendono dalle tabelle caricate da BL2.
 
 Il bottino casuale segue le tabelle disponibili per ciascuna fonte. Un oggetto di un DLC può comparire se il gioco lo prevede in una tabella condivisa. La mod non importa rarità assenti o ricompense esclusive da altre mappe. Due tabelle generali compatibili danno più peso alle mod di classe e alle reliquie. Per queste ultime usano il gruppo di reliquie blu già previsto dal gioco. Restano validi i requisiti di progressione. Il peso di un’estrazione non garantisce il rilascio.
 
 **Raccolta a 360°.** Con il pannello F8 chiuso, avvicinati a piedi alle risorse ferme a terra o esposte nei contenitori aperti. La raccolta funziona anche di lato e alle spalle, senza mirare o premere E. Un muro può impedire la raccolta.
 
 - In singolo e per le risorse personali vale la distanza d’interazione di BL2, 350 unità nella partita verificata e al massimo 512.
-- In cooperativa da 2 a 4 giocatori il raggio arriva a **512 unità dall’host** per le risorse che BL2 identifica come condivise. L’estensione rispetta anche il limite di condivisione del gioco. Per esempio, un pacco condiviso a 425 unità in una cassa aperta può essere raccolto anche se la distanza normale è 350.
+- In cooperativa il raggio arriva a **512 unità da ciascun giocatore idoneo** per le risorse che BL2 identifica come condivise. L’estensione rispetta anche il limite di condivisione del gioco. Per esempio, un pacco condiviso a 425 unità in una cassa aperta può essere raccolto anche se la distanza normale è 350.
 
-BL2 verifica la capienza per munizioni, denaro, eridio e consumabili riconosciuti. Se una riserva è piena il pacco può restare sul posto. Quando ricarichi l’arma, la mod riprova sui pacchi nel raggio. Equipaggiamento, acquisti e oggetti di missione restano manuali. In cooperativa il raggio è centrato sull’host e la condivisione delle risorse segue le regole del gioco.
+BL2 verifica la capienza per munizioni, denaro, eridio e consumabili riconosciuti. Se una riserva è piena il pacco può restare sul posto. Quando ricarichi l’arma, la mod riprova sui pacchi nel raggio. Equipaggiamento, acquisti e oggetti di missione restano manuali. L’host prova la raccolta per il giocatore idoneo più vicino, a piedi e con il menu chiuso. BL2 decide come condividere le risorse. La richiesta per un compagno distante dall’host resta da provare in gioco.
 
 Le tabelle condivise modificate dall’host si applicano anche se il colpo finale è di un compagno. Il filtro copre i nuovi rilasci dalle tabelle riconosciute di nemici, casse, armadietti, cassonetti e mucchi di rifiuti. Protegge ricompense e rilasci di missione individuati. Gli oggetti lasciati dai giocatori, le armi già equipaggiate dai nemici e le tabelle sconosciute possono conservare la rarità originale. Non viene eliminato l’equipaggiamento già a terra o nello zaino. Per verificare la copertura apri **Missioni e gestione mod → Stato delle mod e registro → Resoconto delle mod**.
+
+## Cooperativa sperimentale
+
+Apri **F8 → 5 → 4** dopo aver caricato la mappa. Per la prima prova usa **Solo invito** e invita gli amici dopo aver scelto le opzioni. Sono indipendenti. L’host attiva le mod e conserva l’uso esclusivo del teletrasporto con F7, F8 o T. Nessuna opzione cambia la privacy della lobby.
+
+### 1 · Host permanente
+
+Lascia BL2 aperto, fuori dai menu e con il personaggio al sicuro. L’host partecipa alla partita e occupa un posto. Continua a subire danni. La partita termina se l’host esce.
+
+- Attiva il raduno con un giocatore quando arriva un compagno. Se tutti escono, attende il rientro di un compagno nella stessa sessione. In una nuova sessione riattiva l’opzione. Le altre mod rimangono a scelta dell’host.
+- Spegnendo Host permanente, il raduno torna alla condizione precedente. Spegnendo il raduno manualmente si disattiva anche Host permanente. Le fasi già avviate restano attive.
+- BL2 gestisce i progressi e i salvataggi. La mod verifica una copia dell’ultimo salvataggio locale su disco all’attivazione e ogni 15 minuti, fino a 8 copie distinte per attivazione. I file identici riutilizzano la stessa copia. Il salvataggio più recente potrebbe appartenere a un altro personaggio. Non vengono creati salvataggi per gli ospiti.
+- I compagni possono usare le uscite e le stazioni consentite da BL2. Con **Viaggio con E** attivo, la mod prova ad accelerare il conto alla rovescia di un viaggio già iniziato da un compagno riconosciuto, con i menu chiusi. Se manca il nome di chi ha iniziato il viaggio o un requisito, resta il tempo normale. Gli ospiti non possono forzare il cambio mappa.
+- Alcune missioni possono richiedere un’azione specifica dell’host. La mod ricontrolla i raduni compatibili e lascia l’avanzamento della storia al gioco.
+
+### 2 · Quinto giocatore
+
+L’host richiede a BL2 un solo posto aggiuntivo per questa partita. **Limite locale 5** indica il valore letto nel gioco. L’accesso tramite Steam o SHiFT richiede una prova reale e può ancora essere rifiutato. Usa **Aggiorna stato** per verificare se BL2 rileva tutti e cinque. Il quinto partecipante può occupare una squadra separata. Il quinto posto vuoto non aumenta i moltiplicatori.
+
+Oltre i quattro giocatori possono verificarsi problemi con l’interfaccia, le abilità di squadra, gli inviti o la stabilità. Prova prima in una zona tranquilla, fuori dalle arene e senza duelli. Verifica una raccolta, un raduno e un cambio zona prima di proseguire una missione importante. Se si verifica un problema, torna a quattro e spegni il quinto posto. Se lo spegni in cinque, il ripristino attende l’uscita di un giocatore. La mod non espelle nessuno.
 
 ## Spostamenti
 

@@ -193,7 +193,7 @@ class DenTests(unittest.TestCase):
         self.assertFalse(s.writes)
         for base in (2,3):
             self.scan.reset_mock()
-            for players in (2,4,3,1,4,1):
+            for players in (2,4,5,4,3,1,4,1):
                 with self.subTest(base=base,players=players):
                     s.players = players
                     scale = base+players-1

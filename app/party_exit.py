@@ -8,6 +8,7 @@ import bl2_objects
 import mission_use
 from mission_keys import MissionKeys
 import party_gate
+import party_size
 import solo_bl2 as live
 import teleport as tp
 import travel_stations as stations
@@ -88,7 +89,7 @@ def _team(s,identity,*,movie=0):
     _check(party_gate._host(s)==(world,gri,pc,host) and s._uint(pc+0x190)==pawn,_HOST)
     _check(not any(s._unpack("8I",gri+0x2F8)),_BUSY)
     ptr,n,cap = s._unpack("III",gri+0x1C4)
-    _check(ptr and 2<=n<=4 and n<=cap<=128)
+    _check(ptr and not ptr%4 and party_size.valid_host_size(pc,world,gri,n) and n<=cap<=128)
     refs = s._unpack(f"{n}I",ptr)
     _check(host in refs and len(set(refs))==n)
     team,menus = [],[]
@@ -201,7 +202,8 @@ def _restore(s,ticket,changed):
                     or s._uint(world+0x36C)!=gri or s._object(index)!=pri):
                 continue
             ptr,n,cap = s._unpack("III",gri+0x1C4)
-            _check(ptr and 1<=n<=4 and n<=cap<=128)
+            _check(ptr and not ptr%4 and (n==1 or party_size.valid_host_size(pc,world,gri,n))
+                   and n<=cap<=128)
             if pri not in s._unpack(f"{n}I",ptr):
                 continue
             _check(s._read(world+0x370,1)==b"\x02" and s._uint(pc+0xE0)==world

@@ -13,8 +13,8 @@ import steam_bl2
 _PATH = "GD_Itempools.DropWeights.DropODDS_GunsAndGear"
 _EXPECTED = unpack("<4f", pack("<4f", .085, .07, .06, .05))
 _STRIDE = 28
-# A successful equipment draw already rolls 3 to 6 items. The largest
-# standard group thus averages 0.9 equipment rolls per eligible trigger.
+# A successful equipment draw already rolls 3 to 6 items, or 7 with the
+# optional fifth player. Keep BL2's original four probability entries.
 _GEAR_CHANCE = unpack("<f",pack("<f",.15))[0]
 _ON = "Equipaggiamento standard al 15%"
 _OFF = "Rilascio standard disattivato."

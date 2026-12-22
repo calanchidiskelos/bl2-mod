@@ -22,7 +22,9 @@ from deathtrap import PatchError
 from .fast_travel import FastTravel
 from .container_loot import ContainerLoot
 from .enemy_drops import EnemyDrops
-from . import arena_gather
+from . import arena_gather, hosting
+from .hosting import Hosting
+from .lobby import Lobby
 
 
 @dataclass(frozen=True)
@@ -45,12 +47,17 @@ class Reply:
     exit_key: bool = False
     gate_note: str = ""
     farm_warning: str = ""
+    hosting: bool = False
+    hosting_note: str = ""
+    fifth: bool = False
+    fifth_note: str = ""
 
 
 _PLAIN = {"status", "travel", "quick_travel", "quests", "back", "ghost", "narrow", "stop_escape",
           "exit", "stop"}
 _INPUTS = {"farm": (engine.FarmSettings,type(None)), "robot": (deathtrap.Tuning,type(None)),
            "gate": (bool,), "missions": (bool,), "exit_key": (bool,),
+           "hosting": (bool,), "fifth": (bool,),
            "jump": (teleport.Point,), "choose": (bl2_sdk.Quest,), "confirm_exit": (str,)}
 _HOST = "Solo l’host con almeno un compagno può usare questa funzione."
 _STALE = "La selezione è cambiata. Aggiorna l’elenco e scegli di nuovo."
@@ -63,6 +70,16 @@ class _Acceptance:
     ticket: object
     deadline: float
     completed: Event
+    error: str = ""
+
+
+@dataclass
+class _SeatRequest:
+    enable: bool
+    deadline: float
+    done: Event
+    expected: tuple
+    message: str = ""
     error: str = ""
 
 
@@ -115,6 +132,8 @@ class Runtime:
         self._busy = self._escape = self._character = ""
         self._role = "waiting"
         self._exit_key = False
+        self._hosting = self._seat = None
+        self.lobby = Lobby()
         self._fast_travel = FastTravel()
         self._containers = ContainerLoot()
         self._enemy_drops = EnemyDrops()
@@ -153,7 +172,7 @@ class Runtime:
             else:
                 self._busy = action
                 self._interrupt.clear()
-            if action in ("gate","stop"):
+            if action in ("gate","hosting","stop"):
                 self._entry = None
             self._queue.put((action,value,monotonic()))
             return True
@@ -233,7 +252,72 @@ class Runtime:
         self._emit("station_exit",message)
 
     def service_travel(self,get_pc):
-        return self._fast_travel.update(get_pc)
+        return self._fast_travel.update(get_pc,team=self._can_travel())
+
+    def service_lobby(self,get_pc):
+        """Only this thread touches SDK objects. The worker sends addresses."""
+        with self._lock:
+            job,self._seat = self._seat,None
+        if job is None:
+            return self.lobby.check(get_pc)
+        try:
+            _check(not self._closing and monotonic()<job.deadline and
+                   (not job.enable or not self._interrupt.is_set()),"Richiesta lobby scaduta.")
+            job.message = self.lobby.toggle(get_pc(),job.enable,expected=job.expected)
+        except Exception as exc:
+            job.error = _message(exc)
+        finally:
+            job.done.set()
+
+    def _seat_request(self,enable,data=None):
+        expected = ()
+        if enable:
+            stamp,ready = hosting._identity(data)
+            _check(ready,"Attendi il caricamento della mappa.")
+            expected = stamp[:4]
+            engine._backup()
+            _check(hosting._identity(data)==(stamp,True),"La partita è cambiata. Riapri Cooperativa.")
+        job = _SeatRequest(enable,monotonic()+2.,Event(),expected)
+        with self._lock:
+            _check(not self._closing and (not enable or not self._interrupt.is_set()))
+            self._seat = job
+        if not job.done.wait(2.):
+            with self._lock:
+                if self._seat is job:
+                    self._seat = None
+                    raise PatchError("La lobby non risponde. Riprendi BL2 e riprova.")
+            _check(job.done.wait(1.),"Verifica i posti della lobby prima di riprovare.")
+        _check(not job.error,job.error)
+        return job.message
+
+    def _recheck(self,enabled,report):
+        self._entry = None
+        if (self._role=="host" and self._core.gate_active==enabled
+                and "Ripristino" not in report.message and getattr(self._core,"arena_entry",None)):
+            ticket = arena_gather.Ticket(*self._core.arena_entry)
+            if ticket.enabled==enabled:
+                now = monotonic()
+                self._entry = now+1.,ticket,now+30.
+
+    def _host_gate(self,data,enable):
+        report = self._core.gate(data,enable)
+        self._recheck(enable,report)
+        _check(self._core.gate_active==enable and "Ripristino" not in report.message,report.message)
+        return report
+
+    def _set_hosting(self,data,enable):
+        if enable:
+            _check(not self._hosting,"Host permanente è già attivo.")
+            host = Hosting.begin(data,self._core)
+            _check(not self._interrupt.is_set() and host.verify(data))
+            if self._role=="host" and not self._core.gate_active:
+                self._host_gate(data,True)
+            self._hosting = host
+            return host.note
+        host,self._hosting = self._hosting,None
+        if host and not host.inherited_gate and self._core.gate_active:
+            self._host_gate(data,False)
+        return "Host permanente OFF."
 
     def service_gate(self,get_pc,sdk):
         if self._entry is None:
@@ -361,10 +445,13 @@ class Runtime:
         self._drop_rules = getattr(c,"enemy_drop_rules",None) if self._role in ("solo","host") else None
         report = report or c.report()
         m = c.mission_status
-        notes = tuple(filter(None,(*report.farm.values(),report.gate,report.info,m.last,m.note)))
+        hosting_note = self._hosting.note if self._hosting else ""
+        notes = tuple(filter(None,(*report.farm.values(),report.gate,report.info,m.last,m.note,
+                                   hosting_note,self.lobby.status)))
         reply = Reply(action,ok,message,self._role,self._character,c.farm_active,c.gate_active,
                       c.missions_active,c.single_active,self._escape,travel,quests,self._robot,
-                      ticket,notes,self._exit_key,report.gate,getattr(c,"farm_warning",""))
+                      ticket,notes,self._exit_key,report.gate,getattr(c,"farm_warning",""),
+                      bool(self._hosting),hosting_note,self.lobby.active,self.lobby.status)
         if action=="tick":
             if reply==self._last:
                 return
@@ -385,22 +472,36 @@ class Runtime:
                    and data.get("folder") and data.get("pid")==os.getpid(),
                    "La sessione locale di Borderlands 2 non è disponibile.")
             role,character = bl2_sdk.session_info(data)
-            data.update(role=role,character=character)
+            data.update(role=role,character=character,recheck_team=True)
         finally:
             self._role,self._character = role,character
             # A failed probe must not leave the previous host's opt-in or
             # selectable rows visible as valid for a future session.
             if self._role!="host":
                 self._entry = None
-                self._exit_key = False
+                if not self._hosting or self._role not in ("solo","waiting"):
+                    self._exit_key = False
                 self._ticket = None
             if self._role not in ("solo","host"):
                 self._travel = self._quests = self._robot = None
+        if self._hosting:
+            try:
+                self._hosting.verify(data)
+            except Exception:
+                self._hosting = None
+                self._entry = None
+                self._exit_key = False
+                if self._core.gate_active:
+                    self._core.gate(data,False)
+                raise PatchError("Host permanente OFF. Verifica la nuova partita.") from None
         return data
+
+    def _monitoring(self):
+        return self._core.active or self._exit_key or self._hosting is not None or self.lobby.active
 
     def _monitor(self):
         c = self._core
-        if not (c.active or self._exit_key) or monotonic()<self._next_tick:
+        if not self._monitoring() or monotonic()<self._next_tick:
             return
         try:
             if self._interrupt.is_set():
@@ -409,9 +510,16 @@ class Runtime:
             if self._interrupt.is_set():
                 return
             checking_missions = c.missions_active
+            note = ""
+            if self._hosting and not self._hosting.waiting_until:
+                if self._role=="host" and not c.gate_active:
+                    self._host_gate(data,True)
+                elif self._role=="solo" and c.gate_active:
+                    self._host_gate(data,False)
+                note = self._hosting.backup()
             report = c.poll(data) if c.active else c.report()
             m = c.mission_status
-            self._emit("tick",(m.note or m.last) if checking_missions else report.message,report=report)
+            self._emit("tick",note or ((m.note or m.last) if checking_missions else report.message),report=report)
         except Exception as error:
             if self._escape:
                 self._interrupt.set()
@@ -427,7 +535,7 @@ class Runtime:
                 if not self._closing and not self._stopping and self._queue.empty():
                     self._monitor()
                 delay = (max(0.,self._next_tick-monotonic())
-                         if self._core.active or self._exit_key else None)
+                         if self._monitoring() else None)
                 try:
                     item = self._queue.get(timeout=delay)
                 except Empty:
@@ -463,8 +571,16 @@ class Runtime:
     def _stop(self,action,problem=""):
         self._entry = None
         self._exit_key = False
+        self._hosting = None
         self._ticket = self._travel = self._quests = None
         problems = [problem] if problem else []
+        if self.lobby.active and action=="stop" and not self._closing:
+            try:
+                note = self._seat_request(False)
+                if self.lobby.active:
+                    problems.append(note)
+            except Exception as error:
+                problems.append(_message(error))
         try:
             report = self._core.stop()
             problems.extend(n for n in (*report.farm.values(),report.gate)
@@ -521,24 +637,26 @@ class Runtime:
             self._emit(action,c.single.stop())
             return
         disabling = (action=="farm" and value is None) or (
-            action in ("gate","missions","exit_key") and not value)
+            action in ("gate","missions","exit_key","hosting","fifth") and not value)
         if not disabling:
             if action in ("gate","exit","confirm_exit","exit_key","assist_exit"):
                 _check(self._role=="host",_HOST)
             _check(self._role in ("solo","host"),"Entra in partita in singolo o da host.")
 
-        if action in ("gate","farm","missions"):
+        if action=="hosting":
+            self._emit(action,self._set_hosting(data,value))
+        elif action=="fifth":
+            self._emit(action,self._seat_request(value,data))
+        elif action in ("gate","farm","missions"):
             if action=="gate":
                 self._entry = None
+                if not value:
+                    self._hosting = None
             func = {"gate":c.gate,"farm":c.farm,"missions":c.set_missions}[action]
             report = func(data,value)
             active = {"gate":c.gate_active,"farm":c.farm_active,"missions":c.missions_active}[action]
-            if (action=="gate" and self._role=="host" and active==bool(value)
-                    and "Ripristino" not in report.message and getattr(c,"arena_entry",None)):
-                ticket = arena_gather.Ticket(*c.arena_entry)
-                if ticket.enabled==active:
-                    now = monotonic()
-                    self._entry = now+1.,ticket,now+30.
+            if action=="gate":
+                self._recheck(value,report)
             self._emit(action,report.message,report=report,
                        ok=active==bool(value) and "Ripristino" not in report.message)
         elif action=="robot":

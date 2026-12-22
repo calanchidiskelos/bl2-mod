@@ -177,7 +177,7 @@ class _Pool:
         if row == -1:
             _check(not self.name.casefold().startswith(_IRIS))
             value, att, init, scale = s._unpack("fIIf", self.ptr+_QUANTITY)
-            _check(not att and not init and scale == 1.0 and value in (1., 2., 3., 4., 5., 6.))
+            _check(not att and not init and scale == 1.0 and value in (1., 2., 3., 4., 5., 6., 7.))
             return self.ptr+_QUANTITY, value
         _check(row in self.low or row in self.targets)
         entry = self.array + row*_STRIDE
@@ -664,6 +664,9 @@ class GearPools:
                     count = live.party_size(s,self._player)
                     target = live.group_multiplier(self._base,count)
                     if target == self._quantity or not any(c.row == -1 for c in self._changed):
+                        # The enemy drop hook also consumes this multiplier on
+                        # maps where every selector has a custom quantity.
+                        self._quantity = target
                         return self._report(s, current)
                 return self._resize(count,target)
             except (KeyError, *live._ERRORS):

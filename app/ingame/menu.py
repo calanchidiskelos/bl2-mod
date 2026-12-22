@@ -154,7 +154,8 @@ class Menu:
 
     @staticmethod
     def _stamp(s):
-        return (s.role,s.character,s.farm,s.farm_warning,s.gate,s.missions,s.single,s.escape,s.exit_key,s.robot)
+        return (s.role,s.character,s.farm,s.farm_warning,s.gate,s.missions,s.single,s.escape,
+                s.exit_key,s.robot,s.hosting,s.fifth)
 
     def home(self):
         self.close()
@@ -189,7 +190,8 @@ class Menu:
 
     def _who(self):
         s = self.state
-        return "  ·  ".join(filter(None,(_ROLES.get(s.role,"Menu o caricamento"),s.character)))
+        return "  ·  ".join(filter(None,(_ROLES.get(s.role,"Menu o caricamento"),s.character,
+                                       "Host permanente" if s.hosting else "","5 posti" if s.fifth else "")))
 
     def _main(self):
         s = self.state
@@ -210,12 +212,13 @@ class Menu:
             ("Deathtrap ×100  ·  "+_flag(robot),partial(self._toggle,"robot",None if robot else _ROBOT)),
             ("Spostamenti",self._movement),("Missioni e gestione mod",self._more)],
             shortcuts=s.role in ("solo","host") and not (s.farm_warning or (gate_notice and not s.gate)),tips=(
-                s.farm_warning or "Nemici comuni e risorse da ×3 a ×6. Bonus per élite e Badass. Bottino Blu+ dove disponibile. Raccolta a 360° anche nelle casse aperte.",
-                (s.gate_note if s.gate else "") or "Basta un giocatore. Se sei già dentro, BL2 ricontrolla la presenza nelle zone compatibili. "
+                s.farm_warning or "Nemici e risorse da ×3 a ×7. Bonus per élite e Badass. Bottino Blu+ dove disponibile. Raccolta a 360° per la squadra.",
+                ("Spegnendo il raduno disattivi anche Host permanente." if s.hosting and s.gate else "") or
+                (s.gate_note if s.gate else "") or "Basta un giocatore. BL2 ricontrolla anche un compagno già dentro la zona. "
                 "Chi resta fuori può trovare la porta chiusa.",
                 "Moltiplica per 100 salute e danni di Deathtrap dalla prossima evocazione. Serve Gaige in squadra.",
                 "Raggiungi un obiettivo, liberati dagli ostacoli o cambia mappa con il gruppo.",
-                "Gestisci le missioni secondarie, consulta il registro o spegni tutte le mod."))
+                "Gestisci le missioni secondarie, la cooperativa e il registro o spegni tutte le mod."))
 
     def _toggle(self,action,value):
         reason = self._denied(action,value)
@@ -236,11 +239,26 @@ class Menu:
         return self._page("Missioni e gestione mod",self._who(),[
             ("Missioni secondarie",self._missions),("Stato delle mod e registro",self._status),
             ("Disattiva tutto",partial(self._confirm,"stop",None,"Disattivare tutte le mod?",
-                "Le missioni accettate e il bottino raccolto rimangono nella partita.",self._more))
+                "Le missioni accettate e il bottino raccolto rimangono nella partita. Se siete in cinque il posto si chiuderà alla prima uscita.",self._more)),
+            ("Cooperativa",self._coop)
         ],self._main,tips=(
             "Visualizza le offerte, cerca le missioni ignote o attiva l’accettazione durante i dialoghi.",
             "Controlla le mod attive, le fonti del bottino e le ultime operazioni.",
-            "Disattiva le modifiche in corso. Le missioni già accettate restano nel diario."))
+            "Disattiva le modifiche in corso. Le missioni già accettate restano nel diario.",
+            "Prepara i raduni con l’host fermo o aggiungi un quinto posto alla partita."))
+
+    def _coop(self):
+        s = self.state
+        detail = "\n".join(filter(None,(s.hosting_note,s.fifth_note)))
+        return self._page("Cooperativa",detail or
+            "Prova in una partita su invito. Solo l’host attiva le mod e usa il teletrasporto.",[
+            ("Host permanente  ·  "+_flag(s.hosting),partial(self._instant,"hosting",not s.hosting,self._coop)),
+            ("Quinto giocatore  ·  "+_flag(s.fifth),partial(self._instant,"fifth",not s.fifth,self._coop)),
+            ("Aggiorna stato",partial(self._request,"status",then=self._coop))
+        ],self._more,tips=(
+            "Lascia BL2 aperto e l’host al sicuro. Attiva il raduno per un giocatore e i backup periodici. Danni normali.",
+            "Prova sperimentale. Attiva prima degli inviti. In cinque sono possibili errori nell’interfaccia o arresti del gioco.",
+            "Rileggi lo stato delle opzioni. In cinque il moltiplicatore di Nemici e bottino arriva a ×7."))
 
     def _status(self):
         s = self.state
@@ -272,7 +290,7 @@ class Menu:
         return self._page(title,text,rows,self._status)
 
     def _denied(self,action,value):
-        if action in ("stop","stop_escape") or (action in ("farm","missions","gate","exit_key")
+        if action in ("stop","stop_escape") or (action in ("farm","missions","gate","exit_key","hosting","fifth")
                                                 and not value):
             return ""
         role = self.state.role
@@ -312,7 +330,7 @@ class Menu:
         text = ("Nemici e bottino ×3 con varianti, equipaggiamento casuale blu o superiore "
                 "e raccolta delle risorse.\nBackup del salvataggio prima dell’attivazione.")
         if self.state.role=="host":
-            text += " "+_GROUP+" Si arriva a ×6 in quattro."
+            text += " "+_GROUP+" ×6 in quattro, ×7 in cinque."
         return self._confirm("farm",_FARM if enable else None,
             "Attivare Nemici e bottino?" if enable else "Disattivare Nemici e bottino?",
             text if enable else "Ripristina le regole del gioco per i prossimi rilasci.",self._main)
@@ -344,7 +362,7 @@ class Menu:
              partial(self._instant,"exit_key",enable,self._session))
         ],self._movement,tips=(
             "Solo per le uscite dirette. Mira a [E] Spostamento e verifica dove andrà la squadra.",
-            "Accelera il viaggio anche con compagni nei menu. Avvisali prima di confermare. Attendi la fine di scambi e salvataggi."))
+            "Accelera anche i viaggi riconosciuti degli ospiti a menu chiusi. Solo l’host può partire con compagni nei menu."))
 
     def _exit(self):
         reason = self._denied("exit",None)

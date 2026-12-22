@@ -8,6 +8,7 @@ from unittest.mock import Mock, call, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
 from ingame import container_loot as loot
+import party_size
 
 
 MONEY = "GD_Currency.A_Item.Currency_Big"
@@ -269,17 +270,151 @@ class ContainerLootTests(unittest.TestCase):
         self.step()
         self.take.assert_not_called()
 
-    def ground(self,name=MONEY):
-        drop = self.item(name)
+    def ground(self,name=MONEY,distance=183.):
+        drop = self.item(name,distance)
         drop.Base = None
         drop.bIsPickupAttachedToSomething = False
         return drop
 
     def coop(self,players=2):
         self.settings.PlayerInteractionDistance = 350.
-        self.world.GRI = Record(PRIArray=[Actor("WillowPlayerReplicationInfo") for _ in range(players)])
+        self.world.GRI = Actor("WillowGameReplicationInfo",
+                               PRIArray=[Actor("WillowPlayerReplicationInfo") for _ in range(players)])
         self.pc.CoopRange = 10000.
         self.pc.ShouldUseCoopRange = Mock(return_value=True)
+
+    def team(self,players=2):
+        self.coop(players)
+        controllers = [self.pc]
+        for i,pri in enumerate(self.world.GRI.PRIArray):
+            pri.WorldInfo = self.world
+            pri.bSaveGameLoaded = True
+            pri.bIsSpectator = pri.bOnlySpectator = pri.bBot = False
+            pri.bIsInactive = pri.bFromPreviousLevel = pri.bGFxMenuOpen = pri.bIsSaving = False
+            if i:
+                # Remote controllers deliberately have no local CalcView properties.
+                body = Actor("WillowPlayerPawn",WorldInfo=self.world,Location=pos(100+1500*i,100),
+                             InjuredState=0,GetHealth=Mock(return_value=100.),
+                             GetMaxHealth=Mock(return_value=100.),FastTrace=Mock(return_value=True),
+                             GetPawnViewLocation=Mock(return_value=pos(100+1500*i,100,75)))
+                controllers.append(Actor("WillowPlayerController",WorldInfo=self.world,Pawn=body,
+                                         CoopRange=10000.,ShouldUseCoopRange=Mock(return_value=True),
+                                         HasRoomInInventoryFor=Mock(return_value=True),bReturningToMenu=False,
+                                         PickupPickupable=Mock()))
+            player = controllers[i]
+            pri.Owner = player.Pawn.Controller = player
+            player.PlayerReplicationInfo = player.Pawn.PlayerReplicationInfo = pri
+        return controllers[1:]
+
+    def test_team_radius_follows_each_guest_with_one_scan_and_shared_cooldown(self):
+        for count in (2,3,4):
+            with self.subTest(players=count):
+                self.pickups.clear()
+                guests = self.team(count)
+                boxes = [self.item(AMMO,i*1500+410) for i in range(1,count)]
+                self.step()
+                self.step()
+                self.take.assert_not_called()
+                for guest,box in zip(guests,boxes):
+                    guest.PickupPickupable.assert_called_once_with(box,False)
+                    guest.ShouldUseCoopRange.assert_called_once_with(box)
+                    guest.Pawn.FastTrace.assert_called_once_with(box.Location,guest.Pawn.GetPawnViewLocation.return_value)
+
+    def test_nearest_eligible_guest_wins_and_full_player_yields_to_teammate(self):
+        first,nearest,other = self.team(4)
+        nearest.Pawn.Location = pos(1700,100)
+        nearest.Pawn.GetPawnViewLocation.return_value = pos(1700,100,70)
+        # Both are within reach. Deduplicate the drop even if it is listed twice.
+        drop = self.ground(AMMO,1610)
+        self.pickups.append(drop)
+        self.step()
+        nearest.PickupPickupable.assert_called_once_with(drop,False)
+        first.PickupPickupable.assert_not_called()
+        nearest.HasRoomInInventoryFor.return_value = False
+        second = self.item(AMMO,1610)
+        self.step()
+        first.PickupPickupable.assert_called_once_with(second,False)
+        nearest.PickupPickupable.assert_called_once()
+        other.PickupPickupable.assert_not_called()
+        self.take.assert_not_called()
+
+    def test_fifth_seat_radius_requires_this_hosts_explicit_grant(self):
+        guest = self.team(5)[-1]
+        box = self.item(AMMO,6410)
+        with patch.object(party_size,"_host",None):
+            self.step()
+            guest.PickupPickupable.assert_not_called()
+            party_size.authorize((self.pc.addr,self.world.addr,self.world.GRI.addr))
+            self.step()
+            guest.PickupPickupable.assert_called_once_with(box,False)
+            self.item(AMMO,6100)
+            party_size.authorize(None)
+            self.step()
+            guest.PickupPickupable.assert_called_once()
+
+    def test_guest_range_never_overrides_walls_mission_items_or_health(self):
+        guest, = self.team()
+        self.item(AMMO,1700).bIsMissionItem = True
+        self.item(ERIDIUM,1700).Base.bCanBeUsed = [1]
+        self.item(AMMO,1700).DenyPickupAttempt.return_value = True
+        self.item(MONEY,2013)
+        denied = self.ground(AMMO,1700)
+        guest.Pawn.FastTrace.side_effect = lambda point,eye: point is not denied.Location
+        health = self.ground(HEALTH,1700)
+        self.step()
+        guest.PickupPickupable.assert_not_called()
+        guest.Pawn.GetHealth.return_value = 40.
+        self.step()
+        guest.PickupPickupable.assert_called_once_with(health,False)
+        self.take.assert_not_called()
+
+    def test_no_collection_for_guest_inactive_spectating_loading_or_not_on_foot(self):
+        guest, = self.team()
+        pri = guest.PlayerReplicationInfo
+        self.item(AMMO,1600)
+        for obj,name,bad in (
+                (pri,"bBot",True),(pri,"bIsInactive",True),(pri,"bIsSpectator",True),
+                (pri,"bOnlySpectator",True),(pri,"bFromPreviousLevel",True),
+                (pri,"bGFxMenuOpen",1),(pri,"bIsSaving",True),(pri,"bSaveGameLoaded",False),
+                (guest,"bReturningToMenu",True),(guest,"Pawn",None),
+                (guest.Pawn,"InjuredState",1),(guest.Pawn,"Controller",self.pc),
+                (guest.Pawn.Class,"Name","WillowVehicle"),(guest.Pawn,"GetHealth",lambda:0),
+                (guest,"WorldInfo",Actor("WorldInfo")),(pri,"Owner",None),
+                (self.pc.PlayerReplicationInfo,"Owner",guest),(self.world,"NetMode",3),
+                (self.world,"NetMode",0),(self.world.GRI,"PRIArray",[pri,pri,self.pc.PlayerReplicationInfo])):
+            with self.subTest(name=name),patch.object(obj,name,bad):
+                self.step()
+                guest.PickupPickupable.assert_not_called()
+        self.take.assert_not_called()
+
+    def test_guest_disconnect_during_eligibility_cancels_the_pickup(self):
+        guest,other = self.team(3)
+        self.ground(AMMO,1550)
+        second = self.item(MONEY,3100)
+        def leave(_):
+            self.world.GRI.PRIArray.remove(guest.PlayerReplicationInfo)
+            return True
+        guest.HasRoomInInventoryFor.side_effect = leave
+        self.step()
+        guest.HasRoomInInventoryFor.assert_called_once()
+        guest.PickupPickupable.assert_not_called()
+        other.PickupPickupable.assert_called_once_with(second,False)
+        self.take.assert_not_called()
+
+    def test_whole_party_shares_scan_budget_and_drops_stale_controllers_between_requests(self):
+        first,second,third = self.team(4)
+        self.ground(AMMO,1500)
+        self.ground(AMMO,1501)
+        self.ground(MONEY,3100)
+        self.ground(ERIDIUM,4600)
+        near_host = self.item()
+        first.PickupPickupable.side_effect = lambda *_: setattr(first,"Pawn",None)
+        self.step()
+        for guest in (first,second,third):
+            guest.PickupPickupable.assert_called_once()
+        self.take.assert_not_called()
+        self.step()
+        self.take.assert_called_once_with(near_host,False)
 
     def test_coop_ten_open_box_packs_just_beyond_interaction_distance(self):
         self.coop()

@@ -117,6 +117,49 @@ class BanditEntryTests(unittest.TestCase):
                 self.assertEqual(self.mod.arena_entry,(*self.entry[:-1],False))
                 self.assertEqual(s.memory[self.flag],0x83)
 
+    def guest_inside(self):
+        s = self.s
+        controller = s.add("WillowPlayerController")
+        pawn = s.add("WillowPlayerPawn")
+        s.memory.update({self.pawn+0xF4:0,0x1A000:pawn,s.guest+0xA4:controller,
+                         controller+0x190:pawn,controller+0x194:s.guest,controller+0xE0:s.world,
+                         pawn+0x1B0:controller,pawn+0x3EC:s.guest,pawn+0xE0:s.world,
+                         pawn+0xF0:0x1C000,pawn+0xF4:1,pawn+0xF8:1,0x1C000:self.region})
+        return s.guest,controller,pawn
+
+    def test_guest_requires_explicit_opt_in_and_does_not_replace_host_identity(self):
+        guest = self.guest_inside()
+        self.mod.start(self.steam)
+        self.assertIsNone(self.mod.arena_entry)
+        self.s.memory[self.flag] |= 2
+        self.mod.stop(manual=True)
+        self.assertIsNone(self.mod.arena_entry)
+        self.s.memory[self.flag] = 0x81
+        self.mod.start(self.steam,allow_guest=True)
+        self.assertEqual(self.mod.arena_entry,(*self.entry,guest))
+        ticket = rt.arena_gather.Ticket(*self.mod.arena_entry)
+        self.assertEqual(ticket.pawn,self.pawn)
+        self.assertEqual(ticket.guest,guest)
+        self.mod.tick(self.steam)
+        self.assertIsNone(self.mod.arena_entry)
+        self.s.memory[self.flag] |= 2
+        self.assertEqual(self.mod.stop(manual=True,allow_guest=True),gate._OFF)
+        self.assertEqual(self.mod.arena_entry,(*self.entry[:-1],False,guest))
+        self.assertEqual(self.s.writes,[(self.flag,0x80),(self.flag,0x83)]*2)
+
+    def test_guest_snapshot_requires_live_owner_pawn_and_reciprocal_touch(self):
+        s = self.s
+        pri,controller,pawn = self.guest_inside()
+        for field,value in ((pri+0xA4,0),(controller+0x194,s.pri),(controller+0xB8,0x10),
+                            (controller+0xE0,0),(controller+0x190,0),(pawn+0x1B0,s.pc),
+                            (pawn+0x3EC,s.pri),(pawn+0xB8,0x10),(pawn+0xE0,0),
+                            (pawn+0xF4,0),(self.region+0xF4,0)):
+            with self.subTest(field=field),patch.dict(s.memory,{field:value}):
+                self.mod.start(self.steam,allow_guest=True)
+                self.assertTrue(self.mod.active)
+                self.assertIsNone(self.mod.arena_entry)
+                self.mod.stop()
+
     def test_wrong_map_unattempted_passed_or_outside_never_request_recheck(self):
         s = self.s
         for label, change in (

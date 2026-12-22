@@ -75,7 +75,8 @@ def _own():
     if (_HERE/"ingame").is_dir():
         from runtime_build import bundle
         package = bundle(("__init__","runtime","bridge","menu","panel","panel_input","map_target",
-                          "system_pointer","fast_travel","container_loot","enemy_drops","arena_gather"),VERSION)
+                          "system_pointer","fast_travel","container_loot","enemy_drops","arena_gather",
+                          "coop","lobby","hosting"),VERSION)
         boot = save_backup._read(_HERE/"ingame/bootstrap.py",65536)[1]
         boot = boot.replace(b"__BUNDLE_SHA__",_digest(package).encode("ascii"))
     else:

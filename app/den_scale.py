@@ -293,7 +293,7 @@ class _Record:
         self._active(values[3])
 
     def target(self, f, multiplier):
-        _check(2 <= multiplier <= 6)
+        _check(type(multiplier) is int and 2 <= multiplier <= 7)
         spawned = f.s._uint(self.group.den + f.counter("NumTotalActors"))
         living = f.s._uint(self.group.den + f.counter("NumActiveActors"))
         _check(living <= spawned <= self.applied[0])

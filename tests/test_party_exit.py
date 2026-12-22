@@ -7,6 +7,7 @@ from unittest.mock import Mock,patch
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"app"))
 from test_host_teleport import TravelSession
 import party_exit as ex
+import party_size
 from deathtrap import PatchError
 
 
@@ -176,6 +177,37 @@ class ExitTests(unittest.TestCase):
         ex.attempt(self.steam,self.preview(),self.stop)
         self.keys.press.assert_called_once_with("use")
         self.assertFalse(self.s.writes or any(self.s.calls))
+
+    def test_authorized_fifth_member_checked_for_saves_and_menu_restored(self):
+        s = self.s
+        for i in range(2,5):
+            pri = s.add("WillowPlayerReplicationInfo")
+            pc = s.add("WillowPlayerController")
+            pawn = s.add("WillowPlayerPawn")
+            s.add("Padding")  # The fixture stride is smaller than the pawn's 0x10A4 field.
+            s.memory.update({0x12000+4*i:pri,pri+0xA4:pc,pri+0xE0:s.world,
+                             pri+0x34:s._uint(s.pri+0x34),pri+0x3DC:0x10,
+                             pc+0x194:pri,pc+0x190:pawn,pc+0xE0:s.world,
+                             pawn+0x1B0:pc,pawn+0x3EC:pri,pawn+0xE0:s.world})
+        s.memory.update({s.gri+0x1C8:5,s.gri+0x1CC:5})
+        # Put the only open menu in slot five.
+        s.memory[0x12004],s.memory[0x12010] = pri,s.guest
+        self.assertIsNone(ex.inspect(self.steam)[1])
+        with patch.object(party_size,"_host",(s.pc,s.world,s.gri)):
+            ticket = self.preview()
+            self.assertEqual(len(ticket.members),5)
+            self.assertEqual(ticket.members[-1][0],s.guest)
+            self.assertEqual(ticket.menus,((s.guest,1),))
+            with patch.dict(s.memory,{s.guest+0x3DC:0x30}):
+                self.assertIsNone(ex.inspect(self.steam)[1])
+            before = s.memory.copy()
+            ex.attempt(self.steam,ticket,self.stop)
+            self.keys.press.assert_called_once_with("use")
+            self.assertEqual(s.writes,[0,1])
+            self.assertEqual(s.memory,before)
+        with self.assertRaises(PatchError):
+            ex.attempt(self.steam,ticket,self.stop)
+        self.keys.press.assert_called_once_with("use")
 
     def test_real_exit_prompt_with_passive_echo_while_teammate_is_in_menu(self):
         # Exercise the real bindings, prompt and context through both public entry points.

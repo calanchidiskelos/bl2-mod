@@ -137,6 +137,74 @@ class ArenaTests(unittest.TestCase):
                              PlayerReplicationInfo=pri,Touching=[])
         self.region.Encompasses.side_effect = lambda pawn:self.region in pawn.Touching
 
+    def idle_host(self,size=2):
+        self.group(size)
+        self.pawn.Touching = []
+        self.region.Touching = []
+        self.trigger.TouchedList = []
+        for pri in self.gri.PRIArray[1:]:
+            pri.WorldInfo = self.world
+            pri.bOnlySpectator = pri.bIsSpectator = pri.bBot = False
+            pri.bIsInactive = pri.bFromPreviousLevel = False
+            pri.Owner.WorldInfo = self.world
+            pawn = pri.Owner.Pawn
+            pawn.InjuredState = 0
+            pawn.GetHealth = lambda:100.
+            pawn.Touching = [self.region]
+            self.region.Touching.append(pawn)
+            self.trigger.TouchedList.append(pawn)
+        return replace(self.ticket,guest=(pri.addr,pri.Owner.addr,pawn.addr))
+
+    def test_idle_host_still_owns_toggle_and_counts_as_outside_on_off(self):
+        self.trigger.OutputLinks.append(self.output)
+        for size in (2,3,4):
+            with self.subTest(players=size):
+                guest = self.idle_host(size)
+                self.gri.PRIArray.reverse()
+                self.gate.ForceActivateInput.reset_mock()
+                self.gate.bAllActorsInVolumes = self.gate.bIsTrue = False
+                self.assertFalse(self.recheck())
+                self.assertTrue(self.recheck(guest))
+                self.gate.ForceActivateInput.assert_called_once_with(0)
+                self.gate.ForceActivateInput.reset_mock()
+                self.gate.bAllActorsInVolumes = self.gate.bIsTrue = True
+                off = replace(guest,enabled=False)
+                self.assertTrue(self.recheck(off))
+                self.pawn.Touching = [self.region]
+                self.region.Touching.append(self.pawn)
+                self.assertFalse(self.recheck(off))
+                self.gate.ForceActivateInput.assert_called_once_with(0)
+
+    def test_guest_requires_same_live_identity_and_current_event(self):
+        self.ticket = self.idle_host()
+        pri = self.guest
+        controller = pri.Owner
+        pawn = controller.Pawn
+        self.reject(((pri,"bOnlySpectator",True),(pri,"bIsSpectator",True),(pri,"bBot",True),
+                     (pri,"bIsInactive",True),(pri,"bFromPreviousLevel",True),(pri,"WorldInfo",None),
+                     (pri,"Owner",None),(controller,"WorldInfo",None),(controller,"Pawn",None),
+                     (controller,"PlayerReplicationInfo",self.local),(controller,"bDeleteMe",True),
+                     (pawn,"Controller",self.pc),(pawn,"PlayerReplicationInfo",self.local),
+                     (pawn,"WorldInfo",None),(pawn,"InjuredState",1),(pawn,"GetHealth",lambda:0.),
+                     (pawn,"bDeleteMe",True),(pawn,"Touching",[]),(self.region,"Touching",[]),
+                     (self.trigger,"TouchedList",[]),(self.trigger,"bEnabled",False),
+                     (self.world,"NetMode",3),(self.pc,"Pawn",pawn),(self.link,"LinkedOp",self.death),
+                     (self.tracker,"GetObjectiveCount",lambda _:1)))
+        for index in range(3):
+            stale = list(self.ticket.guest)
+            stale[index] += 1
+            self.assertFalse(self.recheck(replace(self.ticket,guest=tuple(stale))))
+        self.gate.ForceActivateInput.assert_not_called()
+
+    def test_guest_leaving_during_objective_check_is_not_replaced_by_another(self):
+        guest = self.idle_host(3)
+        def disconnected(_):
+            self.gri.PRIArray.pop()
+            return 0
+        self.tracker.GetObjectiveCount.side_effect = disconnected
+        self.assertFalse(self.recheck(guest))
+        self.gate.ForceActivateInput.assert_not_called()
+
     def test_off_only_rechecks_a_reversible_switch_before_progress(self):
         self.group(2)
         self.ticket = replace(self.ticket,enabled=False)

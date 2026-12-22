@@ -17,7 +17,7 @@ def start():
     try:
         bridge = Bridge(runtime,Menu(runtime),unrealsdk,hooks,commands,unreal,logging)
         bridge.start()
-        atexit.register(bridge.shutdown)
+        atexit.register(bridge.shutdown,exiting=True)
     except Exception:
         if bridge is None:
             runtime.close(timeout=1.)

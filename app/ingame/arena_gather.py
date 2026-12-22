@@ -2,6 +2,7 @@
 from dataclasses import dataclass
 
 import party_gate
+from .coop import guest_pawn, valid_size
 
 
 @dataclass(frozen=True)
@@ -14,6 +15,7 @@ class Ticket:
     count: int
     path: str = party_gate.BANDIT_GATE
     enabled: bool = True
+    guest: tuple = ()  # PRI, controller and pawn addresses at the host's toggle
 
 
 _BASE = "BanditSlaughter_Combat.TheWorld:PersistentLevel."
@@ -39,7 +41,7 @@ def _ready(pc,ticket,*,paused=False):
             or pc.Pawn.InjuredState or pc.Pawn.GetHealth()<=0):
         return False
     players = info.GRI.PRIArray
-    return (2<=len(players)<=4 and all(p is not None for p in players)
+    return (valid_size(pc,len(players)) and all(p is not None for p in players)
             and len({p._get_address() for p in players})==len(players)
             and any(_matches(p,host) for p in players))
 
@@ -68,14 +70,22 @@ def _direct(output,gate):
             and output.Links[0].LinkedOp==gate and output.Links[0].InputLinkIdx==0)
 
 
-def _outside(pc,region):
+def _inside(pc,region,event,ticket):
+    pawn = guest_pawn(pc,ticket.guest) if ticket.guest else pc.Pawn
+    return (pawn is not None and pawn in event.TouchedList and pawn in region.Touching
+            and region in pawn.Touching and region.Encompasses(pawn))
+
+
+def _outside(pc,region,ticket):
     # A legitimate full group should keep access without repeating a success.
+    inside = ticket.guest[0] if ticket.guest else ticket.host[3]
+    actor = ticket.guest[2] if ticket.guest else ticket.pawn
     for pri in pc.WorldInfo.GRI.PRIArray:
-        if pri==pc.PlayerReplicationInfo:
+        if _matches(pri,inside):
             continue
         controller = pri.Owner
         pawn = controller.Pawn if controller is not None else None
-        if (pawn is not None and pawn!=pc.Pawn and pawn.PlayerReplicationInfo==pri
+        if (pawn is not None and not _matches(pawn,actor) and pawn.PlayerReplicationInfo==pri
                 and pawn.Class.Name=="WillowPlayerPawn" and not pawn.bDeleteMe
                 and pawn.WorldInfo==pc.WorldInfo and pawn.Controller==controller
                 and pawn not in region.Touching and region not in pawn.Touching
@@ -97,9 +107,7 @@ def _entry(pc,region,gate,ticket):
         return False
     if (not event.bRegistered or not event.bPlayerOnly or event.Originator!=region
             or event.bClientSideOnly or event.bAIOnly or event.bAllowDeadPawns
-            or pc.Pawn not in event.TouchedList or pc.Pawn not in region.Touching
-            or region not in pc.Pawn.Touching
-            or not region.Encompasses(pc.Pawn)):
+            or not _inside(pc,region,event,ticket)):
         return False
     if not _direct(event.OutputLinks[0],gate):
         return False
@@ -124,7 +132,8 @@ def _entry(pc,region,gate,ticket):
     tracker = pc.WorldInfo.GRI.MissionTracker
     return (tracker.GetMissionStatus(mission)==1 and tracker.IsMissionObjectiveActive(objective)
             and not tracker.IsMissionObjectiveComplete(objective)
-            and tracker.GetObjectiveCount(objective)==0)
+            and tracker.GetObjectiveCount(objective)==0
+            and (not ticket.guest or _inside(pc,region,event,ticket)))
 
 
 def _idle(gate,ticket):
@@ -151,7 +160,7 @@ def recheck(pc,sdk,ticket):
                 or region.WorldInfo!=pc.WorldInfo or region.bDeleteMe or not _idle(gate,ticket)
                 or not _linked(gate,region,player,variable) or not _entry(pc,region,gate,ticket)):
             return False
-        if not ticket.enabled and not _outside(pc,region):
+        if not ticket.enabled and not _outside(pc,region,ticket):
             return False
         if not _ready(pc,ticket) or not _idle(gate,ticket):
             return False

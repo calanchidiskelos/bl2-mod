@@ -186,14 +186,36 @@ class RuntimeTest(unittest.TestCase):
         self.assertEqual(self.send("status").character,"Gaige")
         self.info.return_value = ("guest","Maya")
         for action,value in (("farm",rt.engine.FarmSettings()),("gate",True),("robot",None),
+                             ("robot",rt.deathtrap.Tuning(100,100,10)),("hosting",True),("fifth",True),
                              ("missions",True),("back",None),("ghost",None),("narrow",None),
-                             ("exit",None),("exit_key",True)):
-            result = self.send(action,value)
-            self.assertFalse(result.ok)
-            self.assertEqual(result.role,"guest")
+                             ("exit",None),("exit_key",True),("confirm_exit","1"),("quests",None)):
+            with self.subTest(action=action):
+                result = self.send(action,value)
+                self.assertFalse(result.ok)
+                self.assertEqual(result.role,"guest")
         self.assertEqual(self.core.changes,[])
-        for guard in (self.ghost,self.narrow,self.apply,self.preview):
+        for guard in (self.ghost,self.narrow,self.apply,self.preview,self.travel,self.backup,self.menu):
             guard.assert_not_called()
+
+    def test_guest_cannot_scan_or_reuse_a_host_destination_from_f7_f8_or_map_t(self):
+        point = rt.teleport.Point("k",(1,2,3),"Uscita","Porta",42,True,"ok",(1,2,4))
+        self.core.travel.inspect.return_value = rt.teleport.View("Punti",(0,0,0),(point,),True)
+        # F7 and the shortcuts use quick_travel. The F8 list and T use travel.
+        for action in ("quick_travel","travel"):
+            with self.subTest(action=action):
+                self.host()
+                selected = self.send(action).travel.points[0]
+                self.core.travel.inspect.reset_mock()
+                self.info.return_value = ("guest","Maya")
+                for name,value in (("jump",selected),("back",None),(action,None)):
+                    result = self.send(name,value)
+                    self.assertFalse(result.ok)
+                    self.assertEqual(result.role,"guest")
+                    self.assertIsNone(result.travel)
+                self.host()
+                self.assertFalse(self.send("jump",selected).ok)
+                self.core.travel.inspect.assert_not_called()
+        self.assertEqual(self.core.changes,[])
 
     def test_farm_and_gate_delegate_to_one_worker_and_stop(self):
         values = rt.engine.FarmSettings(2,3,True,False,True)

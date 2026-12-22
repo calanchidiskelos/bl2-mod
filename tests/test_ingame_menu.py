@@ -109,6 +109,67 @@ class NativeMenuTests(unittest.TestCase):
         self.assertIn("host",self.click("Raduno con un giocatore").message)
         self.request.assert_not_called()
 
+    def test_guest_f8_disables_shortcuts_and_blocks_actions_before_submission(self):
+        for route in (("Spostamenti","Teletrasporto"),
+                      ("Spostamenti","Noclip e sblocco","Noclip"),
+                      ("Spostamenti","Noclip e sblocco","Passaggio stretto"),
+                      ("Spostamenti","Cambio mappa","Verifica"),
+                      ("Spostamenti","Cambio mappa","Viaggio con E"),
+                      ("Missioni e gestione","Missioni secondarie","Proposte"),
+                      ("Missioni e gestione","Missioni secondarie","Accetta in dialogo")):
+            with self.subTest(route=route):
+                self.assertFalse(self.start("guest").shortcuts)
+                page = self.click(*route)
+                self.assertIn("host",page.message)
+                self.assertNotIn("Conferma",page.buttons)
+                self.request.assert_not_called()
+
+    def test_guest_cannot_arm_permanent_host_or_fifth_slot_from_f8(self):
+        for index,label in enumerate(("Host permanente","Quinto giocatore")):
+            with self.subTest(label=label):
+                home = self.start("guest")
+                self.assertEqual(home.buttons[4],"Missioni e gestione mod")
+                more = self.display(self.m.select(4))
+                self.assertEqual(more.buttons[3],"Cooperativa")
+                coop = self.display(self.m.select(3))
+                self.assertEqual(coop.buttons[index],label+"  ·  OFF")
+                denied = self.display(self.m.select(index))
+                self.assertEqual(denied.title,"Non disponibile")
+                self.assertIn("host",denied.message)
+                self.request.assert_not_called()
+
+    def test_guest_f7_and_map_t_never_offer_a_jump_or_act_on_a_single_diamond(self):
+        from test_ingame_bridge import load_bridge
+
+        module = load_bridge()
+        bridge = module.Bridge(self.worker,self.m,Mock(),Mock(),Mock(),Mock(),Mock())
+        bridge._pc = Mock(return_value=Mock(bIsTyping=False))
+        movie = Mock()
+        bridge.unreal.WeakPointer.return_value = lambda:movie
+        point = Point("o",(5,5,5),"Obiettivo","Area",75,True,"Arrivo",(7,5,5))
+        module.map_target.capture.return_value = object()
+        module.map_target.match.return_value = point
+        self.worker.service_travel.return_value = self.worker.service_gate.return_value = None
+        self.worker.service_loot.return_value = None
+        for key,action in (("F7","quick_travel"),("T","travel")):
+            with self.subTest(key=key):
+                if key=="F7":
+                    bridge._key(key,module.PRESS)
+                else:
+                    bridge._map_key(movie,Mock(ukey=key,uevent=module.PRESS))
+                self.assertEqual(self.request.call_args.args[0],action)
+                denied = Reply(action,False,"Solo l’host può usare il teletrasporto.",role="guest")
+                self.worker.drain.return_value = (denied,)
+                bridge.last_poll = 0.
+                bridge._tick(None,None)
+                self.assertIn("host",bridge.page.message)
+                self.assertNotIn("Teletrasportami",bridge.page.buttons)
+                self.assertIsNone(bridge.destination)
+                module.map_target.match.assert_not_called()
+                self.request.assert_called_once()
+                bridge._dismiss()
+                self.request.reset_mock()
+
     def test_farm_single_button_fixed_preset_shows_actual_state(self):
         page = self.start("solo")
         self.assertEqual(page.buttons[:3],("Nemici e bottino ×3  ·  OFF","Raduno con un giocatore  ·  OFF",

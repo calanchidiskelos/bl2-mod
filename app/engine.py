@@ -274,7 +274,10 @@ class Engine:
         with self._lock:
             if enable and (self.farm_active or self.missions_active):
                 self._require_host(steam)
-            self._gate_note = self._gate.start(steam) if enable else self._stop(self._gate,manual=True)
+            # Only the internal host can deliver a game-thread recheck for a teammate.
+            options = {"allow_guest": True} if steam.get("recheck_team") is True else {}
+            self._gate_note = (self._gate.start(steam,**options) if enable else
+                               self._stop(self._gate,manual=True,**options))
             return self.report(self._gate_note)
 
     def _check_zone(self, steam):

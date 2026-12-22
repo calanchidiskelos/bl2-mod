@@ -12,6 +12,7 @@ from types import MappingProxyType
 from auto_collect import _process
 import bl2_objects as objects
 from deathtrap import PatchError
+import party_size
 import solo_bl2 as live
 import steam_bl2
 import travel_stations as stations
@@ -126,8 +127,9 @@ def _roster(s):
     _check(s._uint(pc + 0x66C) == player and not s._uint(pc + 0xB8) & 0x10
            and s._read(world + 0x370, 1) == b"\x02" and not s._uint(world + 0x284) & 0x80000, _HOST)
     gri = _obj(s, s._uint(world + 0x36C), "WillowGameReplicationInfo")
-    _check(s._uint(gri + 0xE0) == world and 2 <= s._uint(gri + 0x1C8) <= 4, _HOST)
-    start, count = _array(s, gri + 0x1C4, 2, 4)
+    _check(s._uint(gri + 0xE0) == world, _HOST)
+    start, count = _array(s, gri + 0x1C4, 2, 5)
+    _check(party_size.valid_host_size(pc,world,gri,count),_HOST)
     players = s._unpack(f"{count}I", start)
     host = s._uint(pc + 0x194)
     _check(host in players and len(set(players)) == count and s._uint(host + 0xA4) == pc, _HOST)
@@ -166,8 +168,10 @@ def _host(s, *, allow_driver=False):
         _check(s._uint(pc+0x190) == controlled and (not driving or s._uint(controlled+0x694) == pawn)
                and s._uint(pc+0x194) == host and s._uint(world+0x36C) == gri
                and s._read(world+0x370,1) == b"\x02"
-               and _array(s,gri+0x1C4,2,4) == (start,count)
+               and _array(s,gri+0x1C4,count,count) == (start,count)
                and s._unpack(f"{count}I",start) == players, _HOST)
+    _check(party_size.valid_host_size(pc,world,gri,count),_HOST)
+    if allow_driver:
         return (pc,pawn,world),driving,count
     return world, gri, pc, host
 
@@ -195,7 +199,29 @@ def _in_zone(s,obj,levels):
     return False
 
 
-def _missed_entry(s,target,host,zone,enabled):
+def _guest_inside(s,host,region,touching):
+    """Keep scalar identities only. Authority remains with the local host."""
+    current,players,_ = _roster(s)
+    if current!=host:
+        return None
+    for pri in players:
+        if pri==host[3]:
+            continue
+        controller = s._uint(pri+0xA4)
+        if (not controller or controller==host[2] or s._class(controller)!="WillowPlayerController"
+                or s._uint(controller+0x194)!=pri or s._uint(controller+0xE0)!=host[0]
+                or s._uint(controller+0xB8)&0x10):
+            continue
+        pawn = s._uint(controller+0x190)
+        if (pawn and pawn in touching and s._class(pawn)=="WillowPlayerPawn"
+                and s._uint(pawn+0x3EC)==pri and s._uint(pawn+0x1B0)==controller
+                and s._uint(pawn+0xE0)==host[0] and not s._uint(pawn+0xB8)&0x10
+                and region in stations._pointers(s,pawn+0xF0,256)):
+            return pri,controller,pawn
+    return None
+
+
+def _missed_entry(s,target,host,zone,enabled,*,allow_guest=False):
     """Snapshot only an unsatisfied ON or a still-positive result after OFF."""
     kind,_,_,volume = _GATES[target.path]
     if kind!=_IN or ".TriggerVolume_" not in volume or not zone:
@@ -209,16 +235,21 @@ def _missed_entry(s,target,host,zone,enabled):
         count = s._uint(target.obj+0x84)
         # Bit 0 requires the whole team. Bit 1 is the last result of IsInVolume.
         # OFF needs a new check exactly when the button was already enabled.
-        if (count and (s._uint(target.obj+0xBC)&3)==(0 if enabled else 3)
-                and pawn in stations._pointers(s,target.region+0xF0,256)
-                and target.region in stations._pointers(s,pawn+0xF0,256)):
+        if count and (s._uint(target.obj+0xBC)&3)==(0 if enabled else 3):
             if not enabled:
                 # Restoration itself is allowed outside a session. A fresh
                 # predicate evaluation still needs the original live host.
                 _check(_host(s)==host and _zone(s,host[0])==zone)
                 levels = stations._levels(s,host[0],zone[0])
                 _check(_in_zone(s,target.obj,levels) and s._uint(target.region+0x28) in levels)
-            return host,zone[0],pawn,target.obj,target.region,count,target.path,enabled
+            touching = stations._pointers(s,target.region+0xF0,256)
+            entry = host,zone[0],pawn,target.obj,target.region,count,target.path,enabled
+            if pawn in touching and target.region in stations._pointers(s,pawn+0xF0,256):
+                return entry
+            if allow_guest and touching:
+                guest = _guest_inside(s,host,target.region,touching)
+                if guest:
+                    return (*entry,guest)
     except _ERRORS:
         # Optional observations must never prevent restoring the other flags.
         return None
@@ -319,15 +350,15 @@ class PartyGate:
     def active(self):
         return self._owner is not None
 
-    def start(self, steam):
+    def start(self, steam, *, allow_guest=False):
         with self._lock:
-            return self._run(steam,manual=not self.active)
+            return self._run(steam,manual=not self.active,allow_guest=allow_guest)
 
     def tick(self, steam):
         with self._lock:
             return self._run(steam) if self.active else _OFF
 
-    def _run(self, steam, *, manual=False):
+    def _run(self, steam, *, manual=False, allow_guest=False):
         self.arena_entry = None
         try:
             folder = steam.get("folder")
@@ -395,7 +426,7 @@ class PartyGate:
                         levels = stations._levels(s,host[0],zone[0])
                         _check(_in_zone(s,target.obj,levels) and s._uint(target.region+0x28) in levels)
                         if target.switch(s, False, self._changed, host) and manual:
-                            entry = _missed_entry(s,target,host,zone,True)
+                            entry = _missed_entry(s,target,host,zone,True,allow_guest=allow_guest)
                             if entry:
                                 entries.append(entry)
                     _check(_host(s) == host and _zone(s,host[0])==zone,_NEW_SESSION)
@@ -410,7 +441,7 @@ class PartyGate:
                 return _INCOMPLETE
             return str(exc) if isinstance(exc, PatchError) else _LAYOUT
 
-    def stop(self, *, manual=False):
+    def stop(self, *, manual=False, allow_guest=False):
         with self._lock:
             self.arena_entry = None
             try:
@@ -424,7 +455,7 @@ class PartyGate:
                     for target in reversed(self._changed.values()):
                         try:
                             if target.switch(s, True) and manual:
-                                entry = _missed_entry(s,target,self._host,self._zone,False)
+                                entry = _missed_entry(s,target,self._host,self._zone,False,allow_guest=allow_guest)
                                 if entry:
                                     entries.append(entry)
                         except _ERRORS:

@@ -9,6 +9,7 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"app"))
 from test_party_gate import Fixture
 import bl2_sdk
 import party_gate
+import party_size
 import solo_bl2 as live
 from deathtrap import DEFAULT, PatchError, Tuning
 
@@ -157,6 +158,34 @@ class SharedHostTests(unittest.TestCase):
             for fn in (s.player,s.vehicle_driver):
                 with self.assertRaises(PatchError):
                     fn()
+        self.assertFalse(s.writes)
+
+    def test_fifth_requires_matching_host_and_scales_only_while_connected(self):
+        s = self.s
+        for i in range(2,6):
+            pri = s.add("WillowPlayerReplicationInfo")
+            s.memory.update({0x12000+4*i:pri,pri+0xE0:s.world})
+        s.memory.update({s.gri+0x1C8:5,s.gri+0x1CC:6})
+        self.denied()
+        with patch.object(party_size,"_host",None):
+            for identity in ((s.guest,s.world,s.gri),(s.pc,s.level,s.gri),(s.pc,s.world,s.pri)):
+                party_size.authorize(identity)
+                self.denied()
+            party_size.authorize((s.pc,s.world,s.gri))
+            self.assertEqual(party_gate._host(s),(s.world,s.gri,s.pc,s.pri))
+            for connected,expected in ((4,[1,5,6]),(5,[1,6,7]),(4,[1,5,6])):
+                with patch.dict(s.memory,{s.gri+0x1C8:connected}):
+                    count = live.party_size(s,self.player)
+                    self.assertEqual(count,connected)
+                    self.assertEqual([live.group_multiplier(base,count) for base in (1,2,3)],expected)
+            with self.assertRaises(PatchError):
+                live.group_multiplier(3,6)
+            for offset,value in ((s.gri+0x1C8,6),(s.gri+0x1CC,4),(s.world+0x370,3),
+                                 (0x12010,s.pri),(s._uint(0x12010)+0x1C4,0x100)):
+                with self.subTest(field=offset),patch.dict(s.memory,{offset:value}):
+                    self.denied()
+            party_size.authorize(None)
+            self.denied()
         self.assertFalse(s.writes)
 
     def test_only_shared_observer_can_recognize_host_driver(self):

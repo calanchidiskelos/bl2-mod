@@ -79,15 +79,29 @@ class Bridge:
         self._bind("WillowGame.StatusMenuExGFxMovie:HandleMapInputKey",self._map_key,required=False)
         self._bind("WillowGame.FastTravelStationGFxMovie:extActivate",self._station,required=False)
         self._bind("Engine.PlayerController:PlayerTick",self._tick,post=True)
+        early = self._bind("WillowGame.WillowPlayerController:ServerInitClientFlags",
+                           self._joined,required=False)
+        late = self._bind("WillowGame.WillowCoopGameInfo:PostLogin",
+                          self._login,post=True,required=False)
+        self.runtime.lobby.available = early or late
         if self._bind(_DEATH,self._after_drop,post=True,required=False):
             self._bind(_DEATH,self._before_drop,required=False)
         if not self.commands.has_command("bl2"):
             self.registered = self.commands.add_command("bl2",self._command)
 
-    def shutdown(self):
+    def shutdown(self,*,exiting=False):
         if self.stopped:
             return
         self.stopped = True
+        if self.runtime.lobby.active is True:
+            try:
+                # At interpreter exit BL2 may already have torn down its world.
+                if not exiting:
+                    self.runtime.lobby.toggle(self._pc(),False)
+            except Exception:
+                self.log.warning("BL2 Mod | Verifica del quinto posto non disponibile in chiusura")
+            finally:
+                self.runtime.lobby.clear()
         self.runtime.close(timeout=1.)
         if self.registered:
             self.commands.remove_command("bl2")
@@ -98,6 +112,19 @@ class Bridge:
     def _pc(self):
         engine = self.sdk.find_object("WillowGame.WillowGameEngine","Transient.WillowGameEngine_0")
         return engine.GamePlayers[0].Actor
+
+    def _login(self,obj,args):
+        if self.runtime.lobby.active is True:
+            self._joined(getattr(args,"NewPlayer",None),args)
+
+    def _joined(self,obj,args):
+        if self.runtime.lobby.active is True:
+            try:
+                message = self.runtime.lobby.joined(self._pc(),obj)
+                if message:
+                    self.log.info("BL2 Mod | "+message)
+            except Exception as exc:
+                self.log.warning("BL2 Mod | Quinto posto non confermato | "+type(exc).__name__)
 
     def _before_drop(self,pawn,args):
         self.drop_depth += 1
@@ -424,6 +451,10 @@ class Bridge:
         if now-self.last_poll<.045:
             return
         self.last_poll = now
+        lobby_note = self.runtime.service_lobby(self._pc)
+        if isinstance(lobby_note,str) and lobby_note:
+            self.log.info("BL2 Mod | Lobby | "+lobby_note)
+            self._notice(lobby_note)
         travel_note = self.runtime.service_travel(self._pc)
         if travel_note:
             self.log.info("BL2 Mod | Viaggio con E | "+str(travel_note))
