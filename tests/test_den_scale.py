@@ -28,6 +28,7 @@ class Fixture:
         self.memory[self.actor + 0x4FC] = self.team
         self.memory[self.player_obj + 0x4FC] = self.make("PawnAllegiance")
         self.den = d = self.make(ds._DEN, "SouthernShelf_P.TheWorld:PersistentLevel.PopulationOpportunityDen_6")
+        self.editable = {d}
         self.pop = self.make("WillowPopulationDefinition", "GD_Population_Rakk.Population.PopDef_Rakk")
         self.point = self.make("WillowPopulationPoint")
         self.memory[d+0xE0] = self.memory[self.point+0xE0] = self.world
@@ -115,6 +116,10 @@ class Fixture:
     def _object(self, idx):
         return self.table[idx]
 
+    @property
+    def count(self):
+        return len(self.table)
+
     def _read(self, addr, length):
         assert length == 1
         return bytes([self._uint(addr)])
@@ -130,7 +135,7 @@ class Fixture:
 
     def _put(self, handle, addr, payload, length, count):
         assert self.change and handle is self.handle and len(payload) == length == 4
-        assert addr - self.den in (0x1F4, 0x1F8, 0x250, 0x270)
+        assert any(addr - den in (0x1F4, 0x1F8, 0x250, 0x270) for den in self.editable)
         if addr == self.reject:
             return False
         count._obj.value = 4
@@ -329,6 +334,141 @@ class DenTests(unittest.TestCase):
             self.assertFalse(self.mod.active)
             self.assertEqual(self.scan.call_count, 2)
             self.assertEqual(ds._limits(self.s,self.s.den), self.s.original)
+
+    def two_groups(self):
+        s = self.s
+        s.role = "host"
+        second = s.make(ds._DEN,"SouthernShelf_P.TheWorld:PersistentLevel.PopulationOpportunityDen_8")
+        s.editable.add(second)
+        for offset in (0x34,0xE0,0x194,0x214,0x254,*ds._LIMITS):
+            s.memory[second+offset] = s.memory[s.den+offset]
+        s.arrays[second+0x198] = [s.point]
+        self.scan.return_value = [s.den,second]
+        self.assertIn("Gruppi compatibili 2",self.mod.start(self.steam,3,True))
+        for den in s.editable:
+            self.assertEqual(ds._limits(s,den),(32,4,12,4))
+        return second
+
+    def test_disabled_den_only_restores_its_limits_and_can_return_after_rescan(self):
+        s = self.s
+        with patch.object(ds,"monotonic",return_value=100.) as clock:
+            second = self.two_groups()
+            s.memory[second+0x194] = 0
+            s.memory[second+0x270] = 12
+            s.memory[second+0x274] = 5
+            self.assertIn("Gruppi compatibili 1",self.mod.tick(self.steam))
+            self.assertEqual(ds._limits(s,s.den),(32,4,12,4))
+            self.assertEqual(ds._limits(s,second),(8,1,3,3))
+            self.assertEqual(s.memory[second+0x274],5)
+            self.assertEqual(s.writes[8:],[second+off for off in ds._LIMITS])
+            s.memory[second+0x194] = 1
+            self.mod.tick(self.steam)
+            self.scan.assert_called_once()
+            clock.return_value = 121.
+            self.assertIn("Gruppi compatibili 2",self.mod.tick(self.steam))
+            self.assertEqual(ds._limits(s,second),(32,4,12,12))
+            self.assertEqual(self.mod.stop(),ds._OFF)
+            self.assertEqual(ds._limits(s,s.den),s.original)
+            self.assertEqual(ds._limits(s,second),(8,1,3,3))
+
+    def test_last_den_disabled_keeps_watching_for_new_groups(self):
+        s = self.s
+        self.mod.start(self.steam,3,True)
+        s.memory[s.den+0x194] = 0
+        self.assertIn("In attesa",self.mod.tick(self.steam))
+        self.assertTrue(self.mod.active)
+        self.assertEqual(ds._limits(s,s.den),s.original)
+        self.assertEqual(self.mod.stop(),ds._OFF)
+
+    def test_deleted_den_does_not_cancel_healthy_group_on_roster_resize(self):
+        s = self.s
+        second = self.two_groups()
+        s.memory[second+0xB8] = 16
+        s.editable.remove(second)
+        s.players = 4
+        self.assertIn("×6 · Gruppi compatibili 1",self.mod.tick(self.steam))
+        self.assertEqual(ds._limits(s,s.den),(48,6,18,6))
+        self.assertEqual(self.mod.stop(),ds._OFF)
+        self.assertEqual(ds._limits(s,s.den),s.original)
+        self.assertEqual(ds._limits(s,second),(32,4,12,4))
+
+    def test_recycled_slot_is_not_adopted_on_the_retirement_pass(self):
+        s = self.s
+        with patch.object(ds,"monotonic",return_value=100.) as clock:
+            second = self.two_groups()
+            s.editable.remove(second)
+            new = s.make(ds._DEN,"SouthernShelf_P.TheWorld:PersistentLevel.PopulationOpportunityDen_9")
+            for offset in (0x20,0x34,0xE0,0x194,0x214,0x254):
+                s.memory[new+offset] = s.memory[second+offset]
+            for offset,value in zip(ds._LIMITS,s.original):
+                s.memory[new+offset] = value
+            s.arrays[new+0x198] = [s.point]
+            s.table[s.memory[second+0x20]] = new
+            self.scan.return_value = [s.den,new]
+            clock.return_value = 121.
+            self.assertIn("Gruppi compatibili 1",self.mod.tick(self.steam))
+            self.assertEqual(len(s.writes),8)
+            self.assertEqual(self.mod.stop(),ds._OFF)
+
+    def test_removal_between_scan_and_restore_never_writes_to_old_address(self):
+        s = self.s
+        second = self.two_groups()
+        s.memory[second+0x194] = 0
+        s.editable.remove(second)
+        def transition(session,player):
+            if session.change:
+                session.table[session.memory[second+0x20]] = 0
+            return session.party_size(player)
+        with patch.object(ds.live,"party_size",side_effect=transition):
+            self.assertIn("Gruppi compatibili 1",self.mod.tick(self.steam))
+        self.assertEqual(len(s.writes),8)
+        self.assertEqual(self.mod.stop(),ds._OFF)
+
+    def test_disabled_den_with_foreign_limit_still_stops_and_preserves_it(self):
+        s = self.s
+        second = self.two_groups()
+        s.memory[second+0x194] = 0
+        s.memory[second+0x250] = 59
+        self.assertEqual(self.mod.tick(self.steam),ds._STALE)
+        self.assertFalse(self.mod.active)
+        self.assertEqual(ds._limits(s,s.den),s.original)
+        self.assertEqual(ds._limits(s,second),(59,1,3,1))
+
+    def test_unconfirmed_disabled_den_restore_still_stops_all_groups(self):
+        s = self.s
+        second = self.two_groups()
+        s.memory[second+0x194] = 0
+        s.reject = second+0x250
+        self.assertEqual(self.mod.tick(self.steam),ds._INCOMPLETE)
+        self.assertFalse(self.mod.active)
+        self.assertEqual(ds._limits(s,s.den),s.original)
+        self.assertEqual(ds._limits(s,second),(32,1,3,1))
+
+    def test_foreign_edit_during_retirement_is_preserved_and_flagged(self):
+        s = self.s
+        second = self.two_groups()
+        s.memory[second+0x194] = 0
+        put = s._put
+        def intervene(*args):
+            result = put(*args)
+            if args[1] == second+0x250:
+                s.memory[second+0x1F8] = 77
+            return result
+        with patch.object(s,"_put",side_effect=intervene):
+            self.assertEqual(self.mod.tick(self.steam),ds._INCOMPLETE)
+        self.assertFalse(self.mod.active)
+        self.assertEqual(ds._limits(s,s.den),s.original)
+        self.assertEqual(ds._limits(s,second),(8,1,77,1))
+
+    def test_disabled_den_with_new_mission_link_still_stops_all_groups(self):
+        s = self.s
+        second = self.two_groups()
+        s.memory[second+0x194] = 0
+        s.memory[second+0x20C] = s.actor
+        self.assertEqual(self.mod.tick(self.steam),ds._STALE)
+        self.assertFalse(self.mod.active)
+        for den in s.editable:
+            self.assertEqual(ds._limits(s,den),s.original)
 
     def test_reject_wrong_build_guest_and_invalid_settings(self):
         for value in (0, True, 4, 1.5):

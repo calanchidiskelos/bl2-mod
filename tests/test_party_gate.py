@@ -488,6 +488,14 @@ class HostTests(unittest.TestCase):
         self.assertFalse(self.mod.active)
         self.assertFalse(s.writes)
 
+    def test_stop_after_travel_skips_released_slot_and_restores_surviving_target(self):
+        s = self.s
+        self.mod.start(self.steam)
+        s.entries[s._uint(s.first+0x20)] = 0
+        self.assertEqual(self.mod.stop(),gate._OFF)
+        self.assertEqual([s.memory[p] for p in s.flags],[0x81,0x83])
+        self.assertEqual(len(s.writes),3)
+
     def test_recycled_pointer_or_different_instance_never_restored(self):
         s = self.s
         self.mod.start(self.steam)

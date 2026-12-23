@@ -17,6 +17,7 @@ _MODS = ("Host permanente", "Quinto posto", "Nemici e bottino", "Missioni in dia
 # pairing prompt (which includes save details) and manual verification silent.
 _MENU_WAIT = "Attendo il menu principale con Continua disponibile."
 _NETWORK_NOTICE = "Profilo in attesa. Verifica «Solo amici online» nelle opzioni di rete di BL2 sul server."
+_ONLINE_NOTICE = "Profilo in attesa. Verifica «Solo amici online» o «Pubblica online» nelle opzioni di rete di BL2 sul server."
 _SAVE_NOTICE = "Profilo in attesa. Verifica il salvataggio del personaggio abbinato al server."
 _F8_NOTICE = "Profilo in attesa. Chiudi il pannello F8 sul server per completare l’attivazione."
 _STARTUP = {
@@ -25,6 +26,8 @@ _STARTUP = {
         "Avvio manuale rilevato. Il profilo automatico non è attivo. Controlla F8 sul server.",
     "Partita avviata a mano. Modalità Solo amici online non verificata. Controlla la rete in BL2.": _NETWORK_NOTICE,
     "Avvio sospeso. Scegli «Solo amici online» in Opzioni di rete → Modalità rete.": _NETWORK_NOTICE,
+    "Partita avviata a mano. Modalità online non verificata. Controlla la rete in BL2.": _ONLINE_NOTICE,
+    "Avvio sospeso. Scegli «Solo amici online» o «Pubblica online» in Opzioni di rete → Modalità rete.": _ONLINE_NOTICE,
     "Continua non rilevato. Riapri il menu principale di BL2 con un personaggio salvato.":
         "«Continua» non disponibile. Riapri il menu principale di BL2 con il personaggio abbinato.",
     "Seleziona un personaggio già salvato nel menu di BL2.": _SAVE_NOTICE,
@@ -46,16 +49,33 @@ _LINK = {
     "Dati del monitor non validi. Verifica la cartella Server.",
     "Verifica le cartelle di Steam e BL2 Mod e i permessi di accesso.",
 }
+# Exact monitor states only. A partial mod warning before a suspension does
+# not identify which module, if any, failed to restore its original values.
+_ROLLBACK = "Ripristino non confermato. Controlla il registro di F8 prima di riprovare."
+_ROLLBACK_ACTION = ("Sul server controlla «Resoconto delle mod» in F8 → 5 → 2 → 2. "
+                    "Prima di riattivare le mod, salva, chiudi BL2 e usa «Avvia host» nel monitor.")
+_ROLLBACK_MODULES = ("Gruppi di nemici", "Bottino extra", "Rilascio standard", "Raccolta automatica",
+                     "Raduno", "Quinto posto", "Viaggio con E", "Deathtrap")
 _SUSPENDED = {
-    "Sessione cambiata. Profilo sospeso fino al prossimo avvio.",
-    "Menu di BL2 non disponibile. Profilo sospeso.",
-    "Caricamento non confermato. Profilo sospeso. Verifica BL2.",
-    "Attivazione non confermata. Controlla il registro di F8.",
-    "Ripristino non confermato. Controlla il registro di F8 prima di riprovare.",
-    "Host permanente non attivo. Controlla il backup e il registro in F8.",
-    "Menu di BL2 non riconosciuto. Avvio automatico sospeso.",
-    "Continua non confermato. Verifica il menu sul server.",
-    "Personaggio o partita diversi da quelli scelti per il server.",
+    "Sessione cambiata. Profilo sospeso fino al prossimo avvio.":
+        "Il monitor non riconosce più la sessione dell’host. Al prossimo avvio usa «Avvia host».",
+    "Menu di BL2 non disponibile. Profilo sospeso.":
+        "Menu di BL2 non disponibile. Verifica nel monitor che BL2 Mod sia installato e aggiornato.",
+    "Caricamento non confermato. Profilo sospeso. Verifica BL2.":
+        "Caricamento non confermato. Controlla se BL2 attende una scelta sul server.",
+    "Attivazione non confermata. Controlla il registro di F8.":
+        "Attivazione non confermata. Sul server controlla «Ultime operazioni» in F8 → 5 → 2 → 3.",
+    _ROLLBACK: "Ripristino non confermato. " + _ROLLBACK_ACTION,
+    **{_ROLLBACK + " Modulo coinvolto • " + label:
+       f"Ripristino non confermato per «{label}». " + _ROLLBACK_ACTION for label in _ROLLBACK_MODULES},
+    "Host permanente non attivo. Controlla il backup e il registro in F8.":
+        "Host permanente non attivo. Controlla il backup del salvataggio e «Ultime operazioni» in F8 → 5 → 2 → 3.",
+    "Menu di BL2 non riconosciuto. Avvio automatico sospeso.":
+        "Menu di BL2 non riconosciuto. Controlla le finestre aperte sul server e la voce «Continua».",
+    "Continua non confermato. Verifica il menu sul server.":
+        "BL2 non ha confermato «Continua». Verifica il menu principale sul server.",
+    "Personaggio o partita diversi da quelli scelti per il server.":
+        "Il salvataggio selezionato è cambiato. Verifica il personaggio e la modalità di gioco sul server.",
 }
 _LOADING = {
     "Continua richiesto. Attendo il caricamento della mappa.",
@@ -70,7 +90,7 @@ _LOADING = {
 }
 _PROBLEMS = {
     "mods": (20, "Alcune mod sono spente o incomplete. Controlla F8 sul server."),
-    "suspended": (20, "Profilo automatico sospeso. Verifica il gioco e il monitor sul server."),
+    "suspended": (20, "Profilo automatico sospeso."),
     "link": (45, "Il monitor non riceve dati validi da BL2. Verifica il gioco sul server."),
     "loading": (120, "La partita è ancora in caricamento dopo due minuti. Controlla la finestra di BL2."),
 }
@@ -187,6 +207,8 @@ class Alerts:
             delay, text = _PROBLEMS[phase]
             if elapsed >= delay:
                 self._warned.add(phase)
+                if phase == "suspended":
+                    text += " " + _SUSPENDED[message]
                 notice = text + (" Verifica " + ", ".join(missing) + "." if missing else "")
         return (_HEADER + notice,) if notice else ()
 

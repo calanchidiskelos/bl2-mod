@@ -82,7 +82,7 @@ class HostPresetTests(unittest.TestCase):
         self.pc.Pawn._get_address = lambda:999
         for i,p in enumerate(self.members):
             p._get_address = lambda i=i: 100+i
-        self.friends = self.enterContext(patch.object(mode.server_frontend,"friends_in_game",return_value=True))
+        self.friends = self.enterContext(patch.object(mode.server_frontend,"online_in_game",return_value=True))
         flags.update(farm_warning="Funzioni inattive — bottino e filtro Blu+, rilascio standard, nemici.",
                      farm_missing=("enemies","loot","chance"))
         self.mode.reply(runtime.Reply("tick",True,"",role="host",**flags))
@@ -443,6 +443,18 @@ class HostPresetTests(unittest.TestCase):
         self.runtime.request.assert_not_called()
         self.assertIn("Ripristino", self.mode.problem)
 
+    def test_preserve_first_rollback_module_without_game_text_even_after_new_poll(self):
+        self.coop()
+        self.mode.reply(runtime.Reply("tick",True,"",role="host",hosting=True,
+                        notes=("Ripristino dei gruppi non confermato. NON INOLTRARE",)))
+        self.mode.reply(runtime.Reply("tick",True,"",role="host",hosting=True))
+        self.tick()
+        self.assertEqual(self.mode.problem,mode._RESTORE+" Modulo coinvolto • Gruppi di nemici")
+        self.client.publish.assert_called_with(self.mode.problem)
+        self.runtime.request.assert_not_called()
+        self.assertEqual(mode._restore_problem(runtime.Reply("tick",False,"Ripristino ignoto")),
+                         mode._RESTORE)
+
     def test_wait_for_explicit_pairing_and_friends_only_match(self):
         self.client.expected.return_value = ""
         self.tick()
@@ -505,6 +517,15 @@ class HostPresetTests(unittest.TestCase):
         self.tick()
         self.assertEqual(self.mode.problem, mode._LOST)
 
+    def test_public_lobby_requires_a_new_stable_selection(self):
+        self.tick()
+        self.front.inspect.return_value = SAVE, "Pubblica online."
+        self.tick(4)
+        self.tick(3)
+        self.front.launch.assert_not_called()
+        self.tick()
+        self.front.launch.assert_called_once_with(self.pc,SAVE)
+
     def test_difficulty_change_restarts_stability_window(self):
         self.tick()
         self.front.inspect.return_value = "b"*64, "Solo amici online."
@@ -519,7 +540,7 @@ class HostPresetTests(unittest.TestCase):
         self.front.inspect.return_value = "", mode.server_frontend._WAIT
         self.character.return_value = "c"*64
         with patch.object(mode.server_frontend, "matches_binding", return_value=True) as matches, \
-                patch.object(mode.server_frontend, "friends_in_game", return_value=True):
+                patch.object(mode.server_frontend, "online_in_game", return_value=True):
             self.tick()
             matches.assert_called_with(self.pc, "c"*64, SAVE, in_game=True)
             self.tick(4, idle=False)
@@ -541,7 +562,7 @@ class HostPresetTests(unittest.TestCase):
 
     def test_manual_start_rechecks_privacy_before_arming(self):
         self.front.inspect.return_value = "", mode.server_frontend._WAIT
-        with patch.object(mode.server_frontend, "friends_in_game", return_value=True) as friends:
+        with patch.object(mode.server_frontend, "online_in_game", return_value=True) as friends:
             self.tick()
             self.tick(4)
             friends.return_value = False
@@ -558,7 +579,7 @@ class HostPresetTests(unittest.TestCase):
         self.tick()
         self.tick(10)
         self.client.publish.assert_called_with(mode._NETWORK)
-        with patch.object(mode.server_frontend, "friends_in_game", return_value=True):
+        with patch.object(mode.server_frontend, "online_in_game", return_value=True):
             self.character.return_value = "d"*64
             self.tick()
             self.tick(6)

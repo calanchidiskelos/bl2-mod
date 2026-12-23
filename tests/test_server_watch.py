@@ -125,6 +125,7 @@ class MonitorTests(unittest.TestCase):
             ("started", 101), ("ended",), ("started", 102), ("ended",),
             ("started", 103), ("ended",)])
         self.assertEqual(self.check.call_count, 3)
+        self.assertEqual([step.args for step in self.launch.call_args_list], [(_STEAM,)] * 3)
         self.assertEqual(self.win.waits, [15, 45])
 
     def test_restart_budget(self):
@@ -253,12 +254,12 @@ class LocalChecks(unittest.TestCase):
                 with self.subTest(path=path), self.assertRaises((sw._Refused, FileNotFoundError)):
                     sw._check_game(path)
 
-    def test_launch_uses_only_fixed_steam_arguments(self):
+    def test_launch_skips_only_startup_movies_with_fixed_steam_arguments(self):
         with patch.object(sw.subprocess, "Popen") as start, \
                 patch.object(sw.subprocess, "CREATE_NO_WINDOW", 0x08000000, create=True):
             sw._launch(_STEAM)
         self.assertEqual(start.call_args.args,
-                         ([str(_STEAM), "-applaunch", "49520", "-NoLauncher"],))
+                         ([str(_STEAM), "-applaunch", "49520", "-NoLauncher", "-NoStartupMovies"],))
         self.assertFalse(start.call_args.kwargs.get("shell"))
         self.assertEqual(start.call_args.kwargs["cwd"], _STEAM.parent)
 

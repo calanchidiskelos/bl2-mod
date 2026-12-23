@@ -13,6 +13,7 @@ _GROUP = "3 giocatori in partita. Mod del gruppo attive. Compagno più lontano a
 _ISSUE = "2 giocatori in partita. Controlla in F8 • Quinto posto, Nemici e bottino (parziale)"
 _LINK = "BL2 non risponde al monitor. Verifica il gioco."
 _SUSPENDED = "Sessione cambiata. Profilo sospeso fino al prossimo avvio."
+_ROLLBACK = "Ripristino non confermato. Controlla il registro di F8 prima di riprovare."
 _VERIFY = "Verifico la nuova mappa prima di ripristinare il profilo."
 _LOADING = "Caricamento della mappa in corso."
 _RESTORED = "Mod ripristinate dopo il cambio mappa. "
@@ -100,6 +101,22 @@ class AlertTests(unittest.TestCase):
         self.assertFalse(self.poll(_MANUAL))
         self.assertFalse(self.poll(_MANUAL, 30))
 
+    def test_network_guidance_matches_the_supported_modes_of_the_game_build(self):
+        for message, public in (
+            (_NETWORK, False),
+            ("Avvio sospeso. Scegli «Solo amici online» in Opzioni di rete → Modalità rete.", False),
+            ("Partita avviata a mano. Modalità online non verificata. Controlla la rete in BL2.", True),
+            ("Avvio sospeso. Scegli «Solo amici online» o «Pubblica online» in Opzioni di rete → Modalità rete.", True),
+        ):
+            with self.subTest(message=message):
+                self.alerts.stop()
+                self.alerts.session(987654)
+                self.assertFalse(self.poll(message))
+                notice, = self.poll(message, 20)
+                self.assertIn("Solo amici online", notice)
+                self.assertEqual("Pubblica online" in notice, public)
+                self.assertFalse(self.poll(message, 300))
+
     def test_no_startup_warning_for_setup_manual_verification_or_playing_in_a_vehicle(self):
         for message in (_CHECKING, _NETWORK + " 987654",
                         "Solo amici online. Salvataggio 3, partita 1. Abbina questo personaggio nel monitor.",
@@ -147,6 +164,72 @@ class AlertTests(unittest.TestCase):
         self.assertIn("Gruppi di nemici, Bottino extra, Rilascio standard, Raccolta automatica",message)
         self.assertFalse(self.poll(_GROUP))
         self.assertIn("Partita operativa",self.poll(_GROUP,5)[0])
+
+    def test_unconfirmed_rollback_after_partial_farm_has_its_own_warning(self):
+        issue = "2 giocatori in partita. Controlla in F8 • Nemici e bottino (parziale), Gruppi di nemici"
+        self.poll(_GROUP)
+        self.assertFalse(self.poll(issue))
+        self.assertIn("Gruppi di nemici", self.poll(issue, 20)[0])
+        self.assertFalse(self.poll(_LOADING))
+        self.assertFalse(self.poll(_ROLLBACK))
+        self.assertFalse(self.poll(_ROLLBACK, 19))
+        notice, = self.poll(_ROLLBACK)
+        self.assertIn("Profilo automatico sospeso. Ripristino non confermato.", notice)
+        self.assertIn("F8 → 5 → 2 → 2", notice)
+        self.assertIn("Avvia host", notice)
+        self.assertNotIn("Gruppi di nemici", notice)
+        self.assertFalse(self.poll(_ROLLBACK, 300))
+        self.assertFalse(self.poll(_GROUP))
+        self.assertIn("Partita operativa", self.poll(_GROUP, 5)[0])
+
+    def test_only_exact_rollback_module_notices_identify_the_affected_mod(self):
+        labels = ("Gruppi di nemici", "Bottino extra", "Rilascio standard", "Raccolta automatica",
+                  "Raduno", "Quinto posto", "Viaggio con E", "Deathtrap")
+        for label in labels:
+            with self.subTest(label=label):
+                self.alerts.stop()
+                self.alerts.session(987654)
+                message = _ROLLBACK + " Modulo coinvolto • " + label
+                self.assertFalse(self.poll(message))
+                notice, = self.poll(message, 20)
+                self.assertIn(f"Ripristino non confermato per «{label}».", notice)
+                self.assertIn("F8 → 5 → 2 → 2", notice)
+                self.assertIn("Avvia host", notice)
+                self.assertFalse(self.poll(message, 300))
+
+    def test_rollback_rejects_modified_suffixes_and_unrelated_approved_labels(self):
+        for suffix in ("Modulo coinvolto • Raduno", " Modulo coinvolto • raduno", " Modulo coinvolto • ",
+                       " Modulo coinvolto • Raduno.", " Modulo coinvolto • Raduno 987654",
+                       " Modulo coinvolto • Raduno, Quinto posto", " Modulo coinvolto • Salta dialoghi",
+                       " Modulo coinvolto • Host permanente", " Modulo coinvolto • Raduno\n987654"):
+            with self.subTest(suffix=suffix):
+                self.assertFalse(self.poll(_ROLLBACK + suffix))
+                self.assertFalse(self.poll(_ROLLBACK + suffix, 300))
+
+    def test_suspension_notices_only_relay_known_reasons_and_actions(self):
+        cases = (
+            (_SUSPENDED, "sessione dell’host", "Avvia host"),
+            ("Menu di BL2 non disponibile. Profilo sospeso.", "non disponibile", "installato"),
+            ("Caricamento non confermato. Profilo sospeso. Verifica BL2.", "Caricamento", "scelta"),
+            ("Attivazione non confermata. Controlla il registro di F8.", "Attivazione", "F8 → 5 → 2 → 3"),
+            (_ROLLBACK, "Ripristino", "F8 → 5 → 2 → 2"),
+            ("Host permanente non attivo. Controlla il backup e il registro in F8.", "Host permanente", "backup"),
+            ("Menu di BL2 non riconosciuto. Avvio automatico sospeso.", "non riconosciuto", "Continua"),
+            ("Continua non confermato. Verifica il menu sul server.", "Continua", "menu principale"),
+            ("Personaggio o partita diversi da quelli scelti per il server.", "salvataggio", "personaggio"),
+        )
+        for message, reason, action in cases:
+            with self.subTest(message=message):
+                self.alerts.stop()
+                self.alerts.session(987654)
+                self.assertFalse(self.poll(message + " 987654"))
+                self.assertFalse(self.poll(message + " 987654", 300))
+                self.assertFalse(self.poll(message))
+                notice, = self.poll(message, 20)
+                self.assertIn("Profilo automatico sospeso.", notice)
+                self.assertIn(reason, notice)
+                self.assertIn(action, notice)
+                self.assertFalse(self.poll(message, 300))
 
     def test_persistent_conditions_recover_only_after_stable_health(self):
         for issue, delay in ((_ISSUE, 20), (_LINK, 45), (_SUSPENDED, 20), (_LOADING, 120)):

@@ -230,7 +230,7 @@ class Server:
         self.verify.configure(state="normal" if idle else "disabled")
         if self.bound:
             self.character.configure(text="Personaggio abbinato")
-            self.guide.configure(text="Usa «Solo amici online» e lo stesso salvataggio.\n"
+            self.guide.configure(text="Scegli Solo amici online o Pubblica online.\n"
                                  "Puoi cambiare difficoltà e livello OP in BL2.\n"
                                  "Per cambiare personaggio, chiudi BL2\n"
                                  "e premi «Rimuovi abbinamento».")
@@ -240,7 +240,7 @@ class Server:
             self.character.configure(text="Prima configurazione")
             self.guide.configure(text="1. Avvia l’host e resta al menu principale.\n"
                                  "2. Scegli un personaggio salvato in BL2.\n"
-                                 "3. Seleziona «Solo amici online».\n"
+                                 "3. Scegli Solo amici online o Pubblica online.\n"
                                  "4. Torna qui e conferma il personaggio.")
             enabled = watching and active and self.pid and self.candidate and self.bound is False
             caption = "Abbina personaggio"

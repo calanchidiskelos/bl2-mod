@@ -145,6 +145,7 @@ class Runtime:
         self._dialog_skip = False
         self._dialog = DialogSkip()
         self._hosting = self._seat = None
+        self._next_gate = 0.
         self.lobby = Lobby()
         self._fast_travel = FastTravel()
         self._host_menu = HostMenu()
@@ -200,6 +201,7 @@ class Runtime:
 
     def _can_travel(self):
         return (self._exit_key and self._role=="host" and self._worker.is_alive()
+                and not (self._hosting and self._hosting.waiting_until)
                 and not (self._busy or self._closing or self._stopping)
                 and not self._core.single_active)
 
@@ -488,8 +490,9 @@ class Runtime:
 
     def _emit(self,action,message,*,ok=True,report=None,travel=None,quests=None,ticket=""):
         c = self._core
-        self._collect_for = c.collection_identity if self._role in ("solo","host") else None
-        self._drop_rules = getattr(c,"enemy_drop_rules",None) if self._role in ("solo","host") else None
+        ready = self._role in ("solo","host") and not (self._hosting and self._hosting.waiting_until)
+        self._collect_for = c.collection_identity if ready else None
+        self._drop_rules = getattr(c,"enemy_drop_rules",None) if ready else None
         report = report or c.report()
         m = c.mission_status
         hosting_note = self._hosting.note if self._hosting else ""
@@ -572,13 +575,34 @@ class Runtime:
                 return
             checking_missions = c.missions_active
             note = ""
-            if self._hosting and not self._hosting.waiting_until:
-                if self._role=="host" and not c.gate_active:
-                    self._host_gate(data,True)
+            if self._hosting and self._hosting.waiting_until:
+                # Hosting.verify bounds this wait and checks the same session
+                # again before resuming. Never poll a half-unloaded map.
+                self._entry = None
+                self._emit("tick",self._hosting.note)
+                return
+            if self._hosting:
+                if self._role=="host" and not c.gate_active and monotonic() >= self._next_gate:
+                    # A roster transition may reject Raduno even after a valid
+                    # session check. It must not turn off other host features.
+                    try:
+                        self._host_gate(data,True)
+                    except PatchError as error:
+                        if ("Ripristino" in str(error) or c.gate_active
+                                or not self._hosting.verify(data)):
+                            raise
+                        self._next_gate = monotonic()+5.
+                        self._hosting.note = "Host permanente attivo. Raduno in attesa di verifica."
+                        note = str(error)
                 elif self._role=="solo" and c.gate_active:
                     self._host_gate(data,False)
-                note = self._hosting.backup()
+                note = self._hosting.backup() or note
             report = c.poll(data) if c.active else c.report()
+            if self._hosting and "Ripristino" in report.gate:
+                # Preserve the warning and do not auto-start this gate again.
+                self._next_gate = float("inf")
+            if self._hosting and self._role=="host" and not c.gate_active:
+                self._hosting.note = "Host permanente attivo. Raduno non attivo."
             m = c.mission_status
             self._emit("tick",note or ((m.note or m.last) if checking_missions else report.message),report=report)
         except Exception as error:

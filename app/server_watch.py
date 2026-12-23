@@ -179,7 +179,8 @@ class _Windows:
 
 def _launch(steam):
     # Steam owns the game process. This short-lived client just dispatches the request.
-    return subprocess.Popen([str(steam), "-applaunch", "49520", "-NoLauncher"],
+    # Skip only the pre-menu reels on monitored launches. -NoMovies would affect story scenes.
+    return subprocess.Popen([str(steam), "-applaunch", "49520", "-NoLauncher", "-NoStartupMovies"],
                             cwd=steam.parent, stdin=subprocess.DEVNULL,
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                             creationflags=subprocess.CREATE_NO_WINDOW)

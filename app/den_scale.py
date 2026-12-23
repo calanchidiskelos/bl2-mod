@@ -188,16 +188,22 @@ class _Group:
     balances: tuple
     points: tuple
 
+    def removed(self, s):
+        # A streamed-out actor has no restorable address. Never dereference
+        # a discarded slot, or classify a failed read as a removal.
+        return (self.index >= s.count or s._object(self.index) != self.den
+                or bool(s._uint(self.den + 0xB8) & 16))
+
     def same(self, f):
         s = f.s
-        return (s._object(self.index) == self.den and _kind(s, self.den) == _DEN
+        return (not self.removed(s) and _kind(s, self.den) == _DEN
                 and s._uint(self.den + 0x34) == f.types[_DEN]
-                and s._uint(self.den + 0xE0) == self.world and not s._uint(self.den + 0xB8) & 16
+                and s._uint(self.den + 0xE0) == self.world
                 and objects.path(s, self.den) == self.path
                 and s._uint(self.den + f.at(_DEN, "PopulationDef")) == self.population)
 
 
-def _group(f, den, player, randomize):
+def _group(f, den, player, randomize, *, enabled=True):
     s = f.s
     _, pawn, world = player
     _check(_kind(s, den) == _DEN and s._uint(den + 0x34) == f.types[_DEN]
@@ -205,7 +211,7 @@ def _group(f, den, player, randomize):
     path = objects.path(s, den)
     _check(_AREA.fullmatch(path) or _RAKK.fullmatch(path))
     base = "PopulationOpportunity"
-    _check(f.flag(den, base, "IsEnabled") and not f.flag(den, base, "bNoRespawning")
+    _check(f.flag(den, base, "IsEnabled") == enabled and not f.flag(den, base, "bNoRespawning")
            and not s._uint(den + f.at(base, "SequenceActionLink"))
            and not s._uint(den + f.at(base, "Aspect"))
            and not s._uint(den + f.at(_DEN, "ParentEncounter"))
@@ -390,10 +396,18 @@ class DenScale:
             return []
         f = _Fields(s)
         pending = []
+        removed = {}
         for record in self._records.values():
-            _check(record.group == _group(f, record.group.den, self._player, self._randomize))
+            group = record.group
+            if group.removed(s):
+                removed[group.index] = group.den
+                continue
+            # A disabled den still belongs to us until its original limits
+            # are confirmed. Keep every other eligibility check in force.
+            enabled = f.flag(group.den,"PopulationOpportunity","IsEnabled")
+            _check(group == _group(f, group.den, self._player, self._randomize, enabled=enabled))
             record.verify(s)
-            if record.applied != record.target(f,multiplier):
+            if not enabled or record.applied != record.target(f,multiplier):
                 pending.append(record)
         if discover:
             for den in objects.instances(s, _DEN):
@@ -401,11 +415,15 @@ class DenScale:
                     continue
                 try:
                     group = _group(f, den, self._player, self._randomize)
+                    if group.index in removed:
+                        continue  # Do not adopt a recycled slot in the same pass.
                     pending.append(_Record(group, _baseline(f, group)))
                 except PatchError:
                     continue  # Ignore the entire group if even one option is ambiguous.
             self._scan_at = monotonic() + _RESCAN
         _check(live.authority(s) == self._player)
+        for den in removed.values():
+            del self._records[den]
         return pending
 
     def tick(self, steam):
@@ -431,11 +449,26 @@ class DenScale:
                         f = _Fields(s)
                         for record in pending:
                             den = record.group.den
-                            _check(record.group == _group(f, den, self._player, self._randomize))
+                            if record.group.removed(s):
+                                self._records.pop(den,None)
+                                continue
+                            enabled = f.flag(den,"PopulationOpportunity","IsEnabled")
+                            if not enabled and den not in self._records:
+                                continue
+                            _check(record.group == _group(f, den, self._player, self._randomize,
+                                                         enabled=enabled))
                             if den not in self._records:
                                 _check(_baseline(f,record.group) == record.original)
                                 self._records[den] = record
                             _check(self._records[den] is record)
+                            if not enabled:
+                                _check(live.authority(s) == self._player)
+                                record.verify(s)
+                                record.restore(f)
+                                _check(record.group.same(f) and _limits(s,den) ==
+                                       (*record.original[:3],record.active_base), _INCOMPLETE)
+                                del self._records[den]
+                                continue
                             record.update(f,self._player,multiplier)
                         _check(live.authority(s) == self._player)
                 if not self._records:

@@ -135,6 +135,44 @@ class HostWorkerTests(unittest.TestCase):
         self.travel.assert_not_called()
         self.ghost.assert_not_called()
 
+    def test_verified_map_load_suspends_engine_poll_and_then_resumes(self):
+        self.send("hosting",True)
+        self.send("farm",workers.rt.engine.FarmSettings())
+        self.core.collection_identity = (100,110,120,130)
+        self.identity.return_value = ((3,4,5),False)
+        with patch.object(self.core,"poll",wraps=self.core.poll) as poll:
+            loading = self.monitor()
+            self.assertTrue(loading.hosting and loading.farm)
+            self.assertIsNone(self.app._collect_for)
+            poll.assert_not_called()
+            self.identity.return_value = ((3,4,5),True)
+            ready = self.monitor()
+            self.assertTrue(ready.hosting and ready.farm)
+            self.assertEqual(self.app._collect_for,self.core.collection_identity)
+            poll.assert_called()
+
+    def test_refused_gathering_after_join_does_not_stop_farm_or_retry_every_tick(self):
+        self.send("hosting",True)
+        self.send("farm",workers.rt.engine.FarmSettings())
+        self.host()
+        with patch.object(self.core,"gate",return_value=self.core.report(
+                "Attendi il caricamento prima di attivare il raduno.")) as gate:
+            for _ in range(2):
+                result = self.monitor()
+                self.assertTrue(result.hosting and result.farm and not result.gate)
+                self.assertFalse(self.core.stopped.is_set())
+            gate.assert_called_once()
+        self.app._next_gate = 0.
+        self.assertTrue(self.monitor().gate)
+
+    def test_uncertain_gate_restore_is_never_an_ordinary_refusal(self):
+        self.send("hosting",True)
+        self.host()
+        with patch.object(self.core,"gate",return_value=self.core.report(
+                "Ripristino di Raduno con un giocatore non confermato.")):
+            self.assertFalse(self.monitor().hosting)
+            self.assertTrue(self.core.stopped.is_set())
+
     def test_switch_preserves_a_manual_gate_and_manual_off_disarms(self):
         self.host()
         self.assertTrue(self.send("gate",True).gate)

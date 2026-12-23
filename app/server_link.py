@@ -174,7 +174,7 @@ class Control:
             if self.bound():
                 raise ValueError("Personaggio già abbinato.")
             if not _hash(self.shown) or info.get("candidate") != self.shown or expected_hash != self.shown:
-                raise ValueError("Seleziona il personaggio, imposta «Solo amici online» e attendi la conferma del monitor.")
+                raise ValueError("Seleziona il personaggio, imposta «Solo amici online» o «Pubblica online» e attendi la conferma del monitor.")
             _put(self.folder, "character.json", save=self.shown)
             self.shown = ""
 

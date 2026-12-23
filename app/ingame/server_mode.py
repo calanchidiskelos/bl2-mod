@@ -11,7 +11,7 @@ _PLAN = {"hosting": ("Host permanente", True), "fifth": ("Quinto posto", True),
          "dialog_skip": ("Salta dialoghi", True), "exit_key": ("Viaggio con E", True)}
 _WRONG_SAVE = "Seleziona in BL2 il salvataggio del personaggio abbinato al server."
 _MANUAL = "Partita avviata a mano. Per l’avvio automatico torna al menu principale con Salva ed esci."
-_NETWORK = "Partita avviata a mano. Modalità Solo amici online non verificata. Controlla la rete in BL2."
+_NETWORK = "Partita avviata a mano. Modalità online non verificata. Controlla la rete in BL2."
 _CHECKING = "Partita avviata a mano. Verifico il profilo del server."
 _LOST = "Sessione cambiata. Profilo sospeso fino al prossimo avvio."
 _WAIT = "Attendo la partita. Verifica eventuali richieste di BL2 sul server."
@@ -21,6 +21,30 @@ _LEVELS = ("TheWorld:PersistentLevel", "TheWorld.PersistentLevel")
 _VERIFY = "Verifico la nuova mappa prima di ripristinare il profilo."
 _PARTS = {"enemies":"Gruppi di nemici", "loot":"Bottino extra", "chance":"Rilascio standard",
           "collect":"Raccolta automatica"}
+_RESTORE = "Ripristino non confermato. Controlla il registro di F8 prima di riprovare."
+_RESTORE_MODULE = {
+    "Ripristino dei gruppi ": _PARTS["enemies"],
+    "Ripristino del bottino ": _PARTS["loot"],
+    "Ripristino del rilascio ": _PARTS["chance"],
+    "Ripristino della raccolta ": _PARTS["collect"],
+    "Ripristino di Raduno ": "Raduno",
+    "Ripristino dei posti ": "Quinto posto",
+    "Ripristino del menu ": "Viaggio con E",
+    "Ripristino di Deathtrap ": "Deathtrap",
+}
+
+
+def _restore_problem(result):
+    # Keep the first cause in the monitor even if the next poll replaces the
+    # module's note. Never pass game text through to the monitor or Telegram.
+    notes = (result.message, result.gate_note, *result.notes)
+    if not any("Ripristino" in note for note in notes):
+        return ""
+    for note in notes:
+        for prefix, label in _RESTORE_MODULE.items():
+            if note.startswith(prefix):
+                return _RESTORE+" Modulo coinvolto • "+label
+    return _RESTORE
 
 
 def _level(world, in_game):
@@ -107,8 +131,8 @@ class Session:
             return
         # A successful poll may carry a rollback failure in a module note,
         # while its headline describes the current mission.
-        if any("Ripristino" in note for note in (result.message, result.gate_note, *result.notes)):
-            self.problem = "Ripristino non confermato. Controlla il registro di F8 prima di riprovare."
+        self.problem = _restore_problem(result)
+        if self.problem:
             return
         if action == self.pending:
             self.pending = ""
@@ -195,7 +219,7 @@ class Session:
             return None, "Attendo la conferma del personaggio caricato. Verifica il salvataggio in BL2."
         if digest != paired and not server_frontend.matches_binding(pc, digest, paired, in_game=True):
             return None, _WRONG_SAVE
-        if not server_frontend.friends_in_game(pc):
+        if not server_frontend.online_in_game(pc):
             return None, _NETWORK
         return (lobby._identity(pc)[:4], zone, digest, paired), _CHECKING
 
@@ -233,7 +257,7 @@ class Session:
             self.stable = ""
             self.client.publish(_WRONG_SAVE)
             return
-        if not self._stable(("menu", digest, expected), now):
+        if not self._stable(("menu", digest, expected, message), now):
             self.client.publish(message+" Avvio tra pochi secondi. Apri F8 per sospendere.")
             return
         self.attempted = True
@@ -262,7 +286,7 @@ class Session:
         self.healthy_since = None
         if (self.repair_used or not self.last.farm_warning.startswith("Funzioni inattive")
                 or not idle or pc.PlayerReplicationInfo.bGFxMenuOpen or pc.IsLoadingMoviePlaying()
-                or not server_frontend.friends_in_game(pc)):
+                or not server_frontend.online_in_game(pc)):
             return
         key = (self.zone, lobby._addr(pc.Pawn), tuple(sorted(map(lobby._addr,members))))
         if not previous or key != previous[0]:
@@ -314,7 +338,7 @@ class Session:
                 or self.detected or (self.recheck and now < self.recheck_until)):
             if self.client.expected() != self.paired:
                 return _LOST
-            if self.manual and not server_frontend.friends_in_game(pc):
+            if self.manual and not server_frontend.online_in_game(pc):
                 self.candidate = None
                 return _NETWORK
             # A native popup can be open when the first guest joins. Arming

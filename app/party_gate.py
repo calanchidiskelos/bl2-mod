@@ -513,6 +513,11 @@ class PartyGate:
                     entries = []
                     for target in reversed(self._changed.values()):
                         try:
+                            # Same retirement rule as _run after travel. A
+                            # released object-table slot no longer belongs to
+                            # the old level. Failed reads are still errors.
+                            if target.index >= s.count or s._object(target.index) != target.obj:
+                                continue
                             if target.switch(s, True) and manual:
                                 entry = _missed_entry(s,target,self._host,self._zone,False,allow_guest=allow_guest)
                                 if entry:

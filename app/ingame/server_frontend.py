@@ -10,7 +10,7 @@ _LIST = "WillowGame.WillowScrollingList:"
 _FRONT = "FrontendGFxMovie"
 _PROVIDER = "WillowScrollingListDataProviderFrontEnd"
 _CONTINUE = 0
-_FRIENDS = "Avvio sospeso. Scegli «Solo amici online» in Opzioni di rete → Modalità rete."
+_FRIENDS = "Avvio sospeso. Scegli «Solo amici online» o «Pubblica online» in Opzioni di rete → Modalità rete."
 _WAIT = "Attendo il menu principale con Continua disponibile."
 _REOPEN = "Continua non rilevato. Riapri il menu principale di BL2 con un personaggio salvato."
 _SAVE = "Seleziona un personaggio già salvato nel menu di BL2."
@@ -117,14 +117,19 @@ def _enum(value, expected):
     return isinstance(value, int) and not isinstance(value, bool) and value == expected
 
 
-def _friends(movie, settings):
-    return (settings is not None and settings.Class.Name == "WillowOnlineGameSettings"
-            and not str(settings.Name).startswith("Default__")
-            and _enum(movie.GetNetworkType(settings), 0)  # WNT_Internet
-            and _enum(movie.GetInviteType(settings), 1))  # WIT_FriendsOnly
+def _online_mode(movie, settings):
+    """Read BL2's selection. Do not silently change who can join a lobby."""
+    _require(settings is not None and settings.Class.Name == "WillowOnlineGameSettings"
+             and not str(settings.Name).startswith("Default__")
+             and _enum(movie.GetNetworkType(settings), 0), _FRIENDS)  # WNT_Internet
+    invite = movie.GetInviteType(settings)
+    if _enum(invite, 1):  # WIT_FriendsOnly
+        return "Solo amici online"
+    _require(_enum(invite, 2), _FRIENDS)  # WIT_Public
+    return "Pubblica online"
 
 
-def friends_in_game(pc):
+def online_in_game(pc):
     """Check all available network settings through the current controller's HUD."""
     try:
         _require(pc.Class.Name == "WillowPlayerController" and pc.bDeleteMe is False
@@ -138,9 +143,9 @@ def friends_in_game(pc):
         cached = pc.GetOnlineGameSettingsViaDatastore()
         interface = world.Game.GameInterface
         live = interface.GetGameSettings(pc.PlayerReplicationInfo.SessionName) if interface is not None else None
-        # Neither an empty result nor a stale friends-only cache may authorize a public game.
-        _require(cached is not None or live is not None)
-        return all(_friends(hud, settings) for settings in (live, cached) if settings is not None)
+        # A change in progress can leave the HUD and datastore out of sync.
+        return len({_online_mode(hud, settings) for settings in (live, cached)
+                    if settings is not None}) == 1
     except Exception:
         return False
 
@@ -149,6 +154,7 @@ class Frontend:
     def __init__(self):
         self._bound = self._sent = False
         self._enabled = None
+        self._selection = None
 
     def bind(self, bind):
         """Attach passive observers through Bridge._bind. Fail closed if unavailable."""
@@ -199,16 +205,17 @@ class Frontend:
         _require(provider is not None and provider.Class.Name == _PROVIDER)
         events = tuple(items.IndexToEventId)
         _require(all(type(v) is int for v in events) and events.count(_CONTINUE) == 1)
-        _require(_friends(movie, pc.GetOnlineGameSettingsViaDatastore()), _FRIENDS)
+        mode = _online_mode(movie, pc.GetOnlineGameSettingsViaDatastore())
         save, slot, play = _save(pc)
         digest = _digest(save, slot, play)
         _require(save.bShowNewPlaythroughNotification is False, "Conferma la difficoltà nel gioco.")
-        return digest, save, provider, items
+        return digest, save, provider, items, mode
 
     def inspect(self, pc):
         try:
-            digest, save, _, _ = self._read(pc)
-            return digest, f"Solo amici online. Salvataggio {save.SaveGameId}, partita {save.LastPlaythroughNumber+1}."
+            digest, save, _, _, mode = self._read(pc)
+            self._selection = mode
+            return digest, f"{mode}. Salvataggio {save.SaveGameId}, partita {save.LastPlaythroughNumber+1}."
         except _Refused as exc:
             return "", str(exc)
         except Exception:
@@ -216,7 +223,8 @@ class Frontend:
 
     def launch(self, pc, expected_digest):
         try:
-            digest, _, provider, items = self._read(pc)
+            digest, _, provider, items, mode = self._read(pc)
+            _require(self._selection is None or self._selection == mode, _FRIENDS)
             _require(type(expected_digest) is str and expected_digest == digest,
                      "Personaggio o partita diversi da quelli scelti per il server.")
             # Consume before dispatch: the game can re-enter a hook, or an

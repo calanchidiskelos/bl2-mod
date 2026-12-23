@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/"app"))
-from ingame.server_frontend import Frontend, character, friends_in_game, matches_binding
+from ingame.server_frontend import Frontend, character, online_in_game, matches_binding
 
 
 class Object:
@@ -127,11 +127,11 @@ class ServerFrontendTests(unittest.TestCase):
         with patch.object(self.items, "MyOwnerMovie", object()):
             self.refused()
 
-    def test_network_guard_rejects_public_invite_only_and_unresolved_settings(self):
+    def test_network_guard_rejects_invite_only_and_unresolved_settings(self):
         self.add()
         for field, mode in (("GetNetworkType", 1), ("GetNetworkType", 2),
                             ("GetNetworkType", False), ("GetNetworkType", None),
-                            ("GetInviteType", 2), ("GetInviteType", 0), ("GetInviteType", "1"),
+                            ("GetInviteType", 3), ("GetInviteType", 0), ("GetInviteType", "1"),
                             ("GetInviteType", True), ("GetInviteType", None)):
             with self.subTest(field=field, mode=mode), patch.object(self.movie, field, return_value=mode):
                 self.refused()
@@ -144,6 +144,17 @@ class ServerFrontendTests(unittest.TestCase):
             FriendsOnly = 1
         self.movie.GetInviteType.return_value = Invite.FriendsOnly
         self.assertEqual(self.front.inspect(self.pc)[0], self.expected)
+
+    def test_public_can_continue_with_a_verified_selection_and_no_invite_change(self):
+        self.add()
+        class Invite(IntEnum):
+            Public = 2
+        self.movie.GetInviteType.return_value = Invite.Public
+        digest, message = self.front.inspect(self.pc)
+        self.assertEqual(self.expected,digest)
+        self.assertIn("Pubblica online",message)
+        self.front.launch(self.pc,digest)
+        self.provider.HandleClick.assert_called_once_with(0,self.items)
 
     def test_busy_or_prompt_blocks_request_without_dismissing_anything(self):
         self.add()
@@ -350,20 +361,30 @@ class ServerFrontendTests(unittest.TestCase):
         class Invite(IntEnum):
             FriendsOnly = 1
         hud.GetInviteType.return_value = Invite.FriendsOnly
-        self.assertTrue(friends_in_game(self.pc))
+        self.assertTrue(online_in_game(self.pc))
         self.pc.GetFrontendMovie.assert_not_called()
         interface.GetGameSettings.assert_called_once_with("Game")
         for settings in (self.settings, live):
             hud.GetNetworkType.assert_any_call(settings)
             hud.GetInviteType.assert_any_call(settings)
         with patch.object(self.pc, "GetOnlineGameSettingsViaDatastore", return_value=None):
-            self.assertTrue(friends_in_game(self.pc))
+            self.assertTrue(online_in_game(self.pc))
             interface.GetGameSettings.return_value = None
-            self.assertFalse(friends_in_game(self.pc))
+            self.assertFalse(online_in_game(self.pc))
         self.pc.WorldInfo.NetMode = 0
-        self.assertTrue(friends_in_game(self.pc))
+        self.assertTrue(online_in_game(self.pc))
         interface.GetGameSettings.side_effect = RuntimeError("unavailable session")
-        self.assertFalse(friends_in_game(self.pc))
+        self.assertFalse(online_in_game(self.pc))
+
+    def test_live_and_cached_public_lobby_are_accepted_but_not_invite_only(self):
+        hud, interface, _ = self.game_hud()
+        hud.GetInviteType.return_value = 2
+        self.assertTrue(online_in_game(self.pc))
+        interface.GetGameSettings.return_value = None
+        self.assertTrue(online_in_game(self.pc))
+        for value in (0,3,"2",2.,None,False):
+            hud.GetInviteType.return_value = value
+            self.assertFalse(online_in_game(self.pc))
 
     def test_in_game_friends_rejects_conflicting_or_malformed_settings(self):
         hud, _, live = self.game_hud()
@@ -374,11 +395,11 @@ class ServerFrontendTests(unittest.TestCase):
                 def check(item):
                     return mode if item is settings else allowed
                 with self.subTest(field=field, mode=mode), patch.object(hud, field, side_effect=check):
-                    self.assertFalse(friends_in_game(self.pc))
+                    self.assertFalse(online_in_game(self.pc))
             with patch.object(settings, "Name", "Default__WillowOnlineGameSettings"):
-                self.assertFalse(friends_in_game(self.pc))
+                self.assertFalse(online_in_game(self.pc))
             with patch.object(settings.Class, "Name", "OnlineGameSettings"):
-                self.assertFalse(friends_in_game(self.pc))
+                self.assertFalse(online_in_game(self.pc))
 
     def test_in_game_friends_rejects_wrong_owner_client_and_missing_hud(self):
         hud, _, _ = self.game_hud()
@@ -388,7 +409,7 @@ class ServerFrontendTests(unittest.TestCase):
                                   (hud, "Name", "Default__WillowHUDGFxMovie"),
                                   (hud.Class, "Name", "FrontendGFxMovie")):
             with self.subTest(field=field), patch.object(obj, field, value):
-                self.assertFalse(friends_in_game(self.pc))
+                self.assertFalse(online_in_game(self.pc))
         hud.GetNetworkType.assert_not_called()
         hud.GetInviteType.assert_not_called()
         self.pc.GetFrontendMovie.assert_not_called()
