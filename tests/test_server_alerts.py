@@ -61,6 +61,7 @@ class AlertTests(unittest.TestCase):
     def test_persistent_startup_blocks_warn_once_without_announcing_a_game(self):
         cases = (
             (_MANUAL, "manuale"), (_NETWORK, "Solo amici online"),
+            (server_frontend._TITLE_WAIT, "Premi qualsiasi tasto"),
             (server_frontend._FRIENDS, "Solo amici online"), (server_frontend._REOPEN, "Continua"),
             (server_frontend._SAVE, "personaggio"),
             ("Seleziona in BL2 il personaggio e la partita abbinati al server.", "personaggio"),
@@ -97,7 +98,9 @@ class AlertTests(unittest.TestCase):
         self.alerts.session(None)
         self.alerts.session(987654)
         self.assertFalse(self.poll(server_frontend._WAIT))
-        self.assertIn("Continua", self.poll(server_frontend._WAIT, 120)[0])
+        notice, = self.poll(server_frontend._WAIT, 120)
+        self.assertIn("Continua", notice)
+        self.assertIn("Premi qualsiasi tasto", notice)
         self.assertFalse(self.poll(_MANUAL))
         self.assertFalse(self.poll(_MANUAL, 30))
 

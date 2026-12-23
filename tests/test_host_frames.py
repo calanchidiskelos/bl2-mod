@@ -52,6 +52,23 @@ class HostFrameTests(unittest.TestCase):
         self.measure()
         self.assertFalse(self.requests)
 
+    def test_only_service_time_counts_and_calls_are_summed_within_each_frame(self):
+        self.render()
+        frames = self.bridge._frames
+        for _ in range(100):
+            self.ns += 2_000_000
+            frames.serviced(self.ns - 2_000_000)
+            self.ns += 3_000_000
+            frames.serviced(self.ns - 3_000_000)
+            self.render(45)
+        for _ in range(100):
+            note = self.render(50)
+        self.assertIn("20,0 FPS medi",note)
+        self.assertIn("Media 2,5 ms · Picco 5,0 ms",note)
+        frames.serviced(self.ns - 12_000_000)
+        frames.sample(self.server,True)
+        self.assertIn("Media 0,0 ms · Picco 0,0 ms", self.measure())
+
     def test_status_tip_and_final_report_page_are_local_and_read_only(self):
         note = self.measure()
         self.menu.home()

@@ -1,9 +1,11 @@
-"""Verify BL2's character and network settings and request native Continue once.
+"""Recognize the title, then verify BL2's character and request Continue once.
 
 Game-thread only. Event 0 also means Play or Credits in other providers.
-No input synthesis, character selection, networking changes or dialog actions.
+No Windows input, character selection or dialog actions.
 """
 from hashlib import sha256
+
+from .panel_input import RELEASE
 
 
 _LIST = "WillowGame.WillowScrollingList:"
@@ -16,6 +18,10 @@ _REOPEN = "Continua non rilevato. Riapri il menu principale di BL2 con un person
 _SAVE = "Seleziona un personaggio già salvato nel menu di BL2."
 _ONCE = "Continua già richiesto. Verifica la partita sul server."
 _UNAVAILABLE = "Menu di BL2 non riconosciuto. Avvio automatico sospeso."
+_TITLE = "WillowGame.WillowGFxMoviePressStart:"
+_TITLE_WAIT = "Schermata del titolo. Attendo «Premi qualsiasi tasto»."
+_TITLE_SENT = "Titolo riconosciuto. Attendo i controlli di BL2."
+_TITLE_MANUAL = "Controlla «Premi qualsiasi tasto» sul server. Se è visibile, premi Invio."
 _DIALOGS = ("ConnectingDlg", "ConfirmDisconnectDlg", "ConfirmReturnToTitleDlg",
             "SaveGameDlg", "MatchmakingDialog", "OptionsMovie", "MatchmakingMovie",
             "ServerBrowserMovie", "AccountMovie", "MarketplaceMovie", "NetworkOptionsMovie")
@@ -115,6 +121,74 @@ def _key(items):
 def _enum(value, expected):
     # PythonSDK can return an IntEnum. False must not stand in for WNT_Internet.
     return isinstance(value, int) and not isinstance(value, bool) and value == expected
+
+
+class TitleScreen:
+    """Observe the first title only. Never dispatch into a general input handler."""
+    def __init__(self):
+        self.ready = self.done = False
+        self.address = self.since = None
+
+    def bind(self, bind):
+        try:
+            # BL2 installs the title handler in extBeginWait, after the legal
+            # screen. Register the cancellation hooks first.
+            self.ready = all(bind(_TITLE+name, callback, required=False, post=post)
+                             for name, callback, post in (
+                                 ("HandleInputKey_AtTitle", self._manual, False),
+                                 ("extContinue", self._leave, False),
+                                 ("OnClose", self._leave, False),
+                                 ("extBeginWait", self._waiting, True)))
+        except Exception:
+            self.ready = False
+
+    def _waiting(self, movie, args):
+        if self.ready and not self.done:
+            address = movie._get_address()
+            if type(address) is int and 0 < address < 2**32:
+                self.address, self.since = address, None
+
+    def _leave(self, movie, args):
+        if self.address == movie._get_address():
+            self.done = True
+
+    def _manual(self, movie, args):
+        if args.uevent == RELEASE:
+            self._leave(movie, args)
+
+    def advance(self, pc, idle, now):
+        if self.done or not self.address:
+            return ""
+        try:
+            movie = pc.PressStartMovie
+            if (movie is None or movie._get_address() != self.address
+                    or pc.Pawn is not None or pc.GetFrontendMovie() is not None):
+                self.done = True
+                return ""
+            if (not idle or pc.Class.Name != "WillowPlayerController"
+                    or pc.bDeleteMe is not False or pc.bReturningToMenu is not False
+                    or not _enum(pc.WorldInfo.NetMode, 0) or pc.IsPrimaryPlayer() is not True
+                    or movie.Class.Name != "WillowGFxMoviePressStart"
+                    or str(movie.Name).startswith("Default__") or movie.GetWillowOwner() != pc
+                    or movie.bRenderingDisabled is not False or movie.bAsyncInProgress is not False
+                    or not _enum(movie.CurrentStartupStep, 0) or movie.IsDialogOpen() is not False
+                    or movie.IsAttractPlaying() is not False or pc.IsLoadingMoviePlaying() is not False
+                    or not _enum(movie.GetControllerId(0), 0)):
+                self.since = None
+                return _TITLE_WAIT if idle else "Chiudi F8 per proseguire."
+            if self.since is None:
+                self.since = now
+                return _TITLE_WAIT
+            if now - self.since < .5:
+                return _TITLE_WAIT
+            # This particular movie consumes IE_Released. It runs the normal
+            # DLC, sign-in and session checks. Do not fast-forward those steps.
+            self.done = True
+            movie.HandleInputKey_AtTitle(0, "Enter", RELEASE)
+            return _TITLE_SENT
+        except Exception:
+            self.done = True
+            return _TITLE_MANUAL
 
 
 def _online_mode(movie, settings):

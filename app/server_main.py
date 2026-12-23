@@ -335,7 +335,7 @@ class Server:
         # A modal Tk dialog continues processing timers. Never confirm a later selection.
         pid, candidate = self.pid, self.candidate
         if not self.confirm("Abbina personaggio", self.message + "\n\n"
-                            "Abbinare questo personaggio e avviare la partita solo per gli amici? "
+                            "Abbinare questo personaggio e avviare la partita con la modalità di rete indicata? "
                             "L’abbinamento vale solo per questo salvataggio, a tutte le difficoltà. "
                             "BL2 gestisce i livelli OP."):
             return

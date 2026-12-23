@@ -24,6 +24,12 @@ class _HostFrames:
     zone = role = start = last = None
     note = ""
 
+    def serviced(self, started):
+        # PlayerTick and PostRender both pump services. Sum their actual work
+        # between rendered frames, excluding time spent waiting for the game.
+        if started is not None and self.start is not None:
+            self.pending_ns += max(0, monotonic_ns() - started)
+
     def sample(self,server,panel_open):
         state = server.last if server is not None and server.started is True else None
         if (state is None or state.hosting is not True or state.role not in ("host","solo")
@@ -44,6 +50,9 @@ class _HostFrames:
             gap = now-self.last
             if gap>0:
                 self.frames += 1
+                self.service_ns += self.pending_ns
+                self.service_peak = max(self.service_peak, self.pending_ns)
+                self.pending_ns = 0
                 if gap>100_000_000:
                     self.slow += 1
                 if gap>self.peak:
@@ -52,11 +61,14 @@ class _HostFrames:
                 elapsed = (now-self.start)/1e9
                 noun = "fotogramma" if self.slow==1 else "fotogrammi"
                 self.note = (f"Fluidità host · {elapsed:.1f} s · {self.frames/elapsed:.1f} FPS medi · "
-                             f"{self.slow} {noun} oltre 100 ms · Durata massima {self.peak/1e6:.0f} ms").replace(".",",")
+                             f"{self.slow} {noun} oltre 100 ms · Durata massima {self.peak/1e6:.0f} ms · "
+                             f"Ciclo mod per fotogramma · Media {self.service_ns/self.frames/1e6:.1f} ms · "
+                             f"Picco {self.service_peak/1e6:.1f} ms").replace(".",",")
                 self.start = None
         if self.start is None and not panel_open:
             self.start = now
             self.frames = self.slow = self.peak = 0
+            self.pending_ns = self.service_ns = self.service_peak = 0
         self.last = now
         return self.note
 
@@ -525,6 +537,7 @@ class Bridge:
         if now-self.last_poll<.045:
             return
         self.last_poll = now
+        started = monotonic_ns() if self._frames.start is not None else None
         lobby_note = self.runtime.service_lobby(self._pc)
         if isinstance(lobby_note,str) and lobby_note:
             self.log.info("BL2 Mod | Lobby | "+lobby_note)
@@ -574,3 +587,4 @@ class Bridge:
             except Exception as exc:
                 self.server = None
                 self.log.warning("BL2 Mod | Monitor sospeso | "+type(exc).__name__)
+        self._frames.serviced(started)

@@ -90,6 +90,7 @@ class Session:
     def __init__(self, runtime, bind, client):
         self.runtime, self.bind, self.client = runtime, bind, client
         self.front = server_frontend.Frontend()
+        self.title = server_frontend.TitleScreen()
         self.until, self.poll = monotonic()+45, 0.
         self.started = self.attempted = False
         self.paired = self.expected = self.stable = self.problem = ""
@@ -116,6 +117,8 @@ class Session:
         self.started = True
         if not self.front.bind(self.bind):
             self.problem = "Menu di BL2 non disponibile. Profilo sospeso."
+        elif self.client.expected():
+            self.title.bind(self.bind)
 
     def reply(self, result):
         if not self.started or self.problem:
@@ -240,7 +243,18 @@ class Session:
         return message
 
     def _menu(self, pc, idle, now):
+        if self.title.address and not self.title.done:
+            if not self.client.expected():
+                self.title.done = True
+            else:
+                notice = self.title.advance(pc, idle, now)
+                if notice:
+                    self.stable = ""
+                    self.client.publish(notice)
+                    return
         digest, message = self.front.inspect(pc)
+        if digest:
+            self.title.done = True
         if not idle or not digest:
             if idle and message == server_frontend._WAIT:
                 message = self._manual(pc, now)
@@ -418,6 +432,7 @@ class Session:
             pc = None
         if pc is None:
             self.stable = ""
+            self.title.since = None
             self.candidate = None
             self.partial = None
             self.client.publish(_WAIT)

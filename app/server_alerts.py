@@ -21,7 +21,9 @@ _ONLINE_NOTICE = "Profilo in attesa. Verifica «Solo amici online» o «Pubblica
 _SAVE_NOTICE = "Profilo in attesa. Verifica il salvataggio del personaggio abbinato al server."
 _F8_NOTICE = "Profilo in attesa. Chiudi il pannello F8 sul server per completare l’attivazione."
 _STARTUP = {
-    _MENU_WAIT: "BL2 attende il menu principale da due minuti. Verifica che «Continua» sia disponibile.",
+    _MENU_WAIT: "BL2 attende il menu principale da due minuti. Se vedi «Premi qualsiasi tasto», premi Invio. Verifica che «Continua» sia disponibile.",
+    "Schermata del titolo. Attendo «Premi qualsiasi tasto».":
+        "BL2 è fermo al titolo. Controlla se ci sono avvisi e premi Invio solo su «Premi qualsiasi tasto».",
     "Partita avviata a mano. Per l’avvio automatico torna al menu principale con Salva ed esci.":
         "Avvio manuale rilevato. Il profilo automatico non è attivo. Controlla F8 sul server.",
     "Partita avviata a mano. Modalità Solo amici online non verificata. Controlla la rete in BL2.": _NETWORK_NOTICE,
