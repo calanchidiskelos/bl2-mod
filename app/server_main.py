@@ -161,9 +161,11 @@ class Server:
         controls.pack(side="bottom", fill="x", pady=(px(13), 0))
         self.pair = button(controls, "Abbina personaggio", self.character_action, "left")
         label(right, "Mod automatiche", 19, TEXT, True)
-        label(right, "Host permanente, nemici e bottino da ×3 a ×7, secondarie in dialogo e quinto posto sperimentale.",
+        label(right, "Host permanente, Nemici e bottino da ×3 a ×7, "
+                     "secondarie in dialogo e 5° posto sperimentale.",
               gap=10, width=400)
-        label(right, "Con un ospite si attivano anche il raduno con un giocatore e il viaggio con E.",
+        label(right, "Salta dialoghi (prova) · F8 → 5 → 5 per spegnerlo.\n"
+                     "Con ospiti si attivano Raduno e Viaggio con E.",
               gap=7, width=400)
         label(right, "Deathtrap OFF   ·   Teletrasporto solo per l’host", 15, GOLD, True, 11, 400)
         label(right, "Menu sul server    F8 oppure Ins", 15, TEXT, True, 5, 400)
@@ -217,7 +219,8 @@ class Server:
             detail = self.message
         elif state == "current" and not reason:
             title = "BL2 Mod verificato"
-            detail = "Apri Steam con il profilo del server. Il monitor riavvia BL2 solo dopo un arresto anomalo riconosciuto."
+            detail = ("Apri Steam e premi «Avvia host» anche se poi scegli «Continua» a mano. "
+                      "Il monitor riavvia BL2 solo dopo un arresto anomalo riconosciuto.")
         self.title.configure(text=title)
         self.detail.configure(text=detail)
         self.path.configure(text=self.info.get("path") or "Percorso Steam da verificare")
@@ -227,8 +230,10 @@ class Server:
         self.verify.configure(state="normal" if idle else "disabled")
         if self.bound:
             self.character.configure(text="Personaggio abbinato")
-            self.guide.configure(text="Il server riprende il personaggio abbinato solo con «Solo amici online». "
-                                 "Per cambiare personaggio, chiudi BL2, ferma il monitor e rimuovi l’abbinamento.")
+            self.guide.configure(text="Usa «Solo amici online» e lo stesso salvataggio.\n"
+                                 "Puoi cambiare difficoltà e livello OP in BL2.\n"
+                                 "Per cambiare personaggio, chiudi BL2\n"
+                                 "e premi «Rimuovi abbinamento».")
             enabled = idle and self.info.get("path") and not self.info.get("busy")
             caption = "Rimuovi abbinamento"
         else:
@@ -331,7 +336,8 @@ class Server:
         pid, candidate = self.pid, self.candidate
         if not self.confirm("Abbina personaggio", self.message + "\n\n"
                             "Abbinare questo personaggio e avviare la partita solo per gli amici? "
-                            "Il server riprenderà solo questo salvataggio."):
+                            "L’abbinamento vale solo per questo salvataggio, a tutte le difficoltà. "
+                            "BL2 gestisce i livelli OP."):
             return
         try:
             if self.stop.is_set() or self.pid != pid or candidate != self.candidate:

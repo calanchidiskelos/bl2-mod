@@ -9,7 +9,7 @@ from engine import FarmSettings
 _CARDS = (
     ("enemies", "Nemici comuni", "crosshair", "variants", "Varianti casuali",
      "Da ×2 aggiungi 1 per compagno. Boss, unici e gruppi di missione riconosciuti esclusi."),
-    ("loot", "Quantità di equipaggiamento", "chest", "randomize", "Bottino casuale dal blu in su",
+    ("loot", "Quantità di equipaggiamento", "chest", "randomize", "Armi casuali e altri equipaggiamenti dal blu in su",
      "Da ×2 aggiungi 1 per compagno. Escluse le tabelle di missione riconosciute."),
 )
 _GUIDE = (
@@ -19,9 +19,9 @@ _GUIDE = (
     ("chest", "Equipaggiamento",
      "A ×2 e ×3 aggiungi un’estrazione per compagno. L’equipaggiamento standard esce al 15%. "
      "A ×1 la quantità resta invariata. Le tabelle delle missioni riconosciute sono escluse."),
-    ("shuffle", "Bottino casuale dal blu in su",
-     "Armi 7/7 ed Extra 3/3 indicano le tabelle protette per i nuovi rilasci. "
-     "Mix indicativo · 50% blu, 35% viola e 15% leggendari o superiori."),
+    ("shuffle", "Bottino casuale",
+     "Anche le casse e i bonus possono dare armi bianche o verdi. Il filtro Blu+ vale per scudi, "
+     "mod granata, mod di classe e reliquie nelle tabelle compatibili."),
     ("gem", "Raccolta al contatto",
      "Avvicinati fino a toccare le risorse. Il gioco gestisce la raccolta e i limiti di capienza. "
      "Prova con nuovi oggetti. Se cambi zona controlla lo stato della mod."),

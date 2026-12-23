@@ -50,7 +50,7 @@ class HostPresetTests(unittest.TestCase):
         self.world.Game.NumPlayers = 2
         self.members.append(Obj(bIsSaving=False))
         flags = {"gate": True}
-        for action in ("hosting", "fifth", "farm", "missions", "exit_key"):
+        for action in ("hosting", "fifth", "farm", "missions", "dialog_skip", "exit_key"):
             self.tick()
             self.assertEqual(self.mode.pending, action)
             flags[action] = True
@@ -91,7 +91,7 @@ class HostPresetTests(unittest.TestCase):
         self.tick()
         self.runtime.request.assert_not_called()
         flags = {"fifth": True, "gate": True}
-        for action in ("hosting", "farm", "missions", "exit_key"):
+        for action in ("hosting", "farm", "missions", "dialog_skip", "exit_key"):
             self.tick()
             self.runtime.request.assert_called_with(action, mode._FARM if action=="farm" else True,
                                                     server_session=STAMP)
@@ -101,13 +101,13 @@ class HostPresetTests(unittest.TestCase):
         self.assertTrue(self.client.publish.call_args.args[0].startswith("Mod ripristinate dopo il cambio mappa. "))
         self.tick(10)
         self.assertNotIn("Mod ripristinate", self.client.publish.call_args.args[0])
-        self.assertEqual(self.runtime.request.call_count, 4)
+        self.assertEqual(self.runtime.request.call_count, 5)
         self.assertIn("Mod del gruppo attive", self.client.publish.call_args.args[0])
         self.front.launch.assert_called_once()
 
     def test_manual_off_before_and_during_recovery_has_priority(self):
         flags = self.coop()
-        for action in ("farm", "exit_key"):
+        for action in ("farm", "dialog_skip", "exit_key"):
             flags[action] = False
             self.mode.reply(runtime.Reply(action, True, "", role="host", **flags))
         self.change_zone()
@@ -361,15 +361,99 @@ class HostPresetTests(unittest.TestCase):
         self.assertEqual(self.mode.problem, mode._LOST)
         self.runtime.request.assert_called_once()
 
-    def test_manual_game_shows_hint_and_never_arms_profile(self):
+    def test_unpaired_manual_game_shows_hint_and_never_arms_profile(self):
         self.front.inspect.return_value = "", mode.server_frontend._WAIT
+        self.client.expected.return_value = ""
         self.tick()
         self.tick(10)
         self.assertIn("Salva ed esci", self.client.publish.call_args.args[0])
         self.front.launch.assert_not_called()
         self.runtime.request.assert_not_called()
+        self.client.expected.return_value = SAVE
         self.front.inspect.return_value = SAVE, "Solo amici online."
         self.start()
+
+    def test_same_binding_launches_actual_difficulty_and_stays_pinned(self):
+        actual = "c"*64
+        self.front.inspect.return_value = actual, "Solo amici online."
+        self.character.return_value = actual
+        with patch.object(mode.server_frontend, "matches_binding", return_value=True) as matches:
+            self.tick()
+            self.tick(4)
+            matches.assert_called_with(self.pc, actual, SAVE)
+        self.front.launch.assert_called_once_with(self.pc, actual)
+        self.tick()
+        self.runtime.request.assert_called_once_with("hosting", True, server_session=STAMP)
+        self.mode.reply(runtime.Reply("hosting", True, "", hosting=True))
+        self.character.return_value = SAVE
+        self.tick()
+        self.assertEqual(self.mode.problem, mode._LOST)
+
+    def test_difficulty_change_restarts_stability_window(self):
+        self.tick()
+        self.front.inspect.return_value = "b"*64, "Solo amici online."
+        with patch.object(mode.server_frontend, "matches_binding", return_value=True):
+            self.tick(4)
+            self.tick(3)
+            self.front.launch.assert_not_called()
+            self.tick()
+        self.front.launch.assert_called_once_with(self.pc, "b"*64)
+
+    def test_manual_start_adopts_only_verified_host_without_a_second_continue(self):
+        self.front.inspect.return_value = "", mode.server_frontend._WAIT
+        self.character.return_value = "c"*64
+        with patch.object(mode.server_frontend, "matches_binding", return_value=True) as matches, \
+                patch.object(mode.server_frontend, "friends_in_game", return_value=True):
+            self.tick()
+            matches.assert_called_with(self.pc, "c"*64, SAVE, in_game=True)
+            self.tick(4, idle=False)
+            self.tick()
+            self.tick(3)
+            self.assertFalse(self.mode.attempted)
+            self.tick()
+            self.assertTrue(self.mode.manual)
+            self.members[0].bIsSaving = True
+            self.tick()
+            self.members[0].bIsSaving = False
+            self.pc.PlayerReplicationInfo.bGFxMenuOpen = True
+            self.tick()
+            self.runtime.request.assert_not_called()
+            self.pc.PlayerReplicationInfo.bGFxMenuOpen = False
+            self.tick()
+        self.runtime.request.assert_called_once_with("hosting", True, server_session=STAMP)
+        self.front.launch.assert_not_called()
+
+    def test_manual_start_rechecks_privacy_before_arming(self):
+        self.front.inspect.return_value = "", mode.server_frontend._WAIT
+        with patch.object(mode.server_frontend, "friends_in_game", return_value=True) as friends:
+            self.tick()
+            self.tick(4)
+            friends.return_value = False
+            self.tick()
+            self.tick(20)
+            self.client.publish.assert_called_with(mode._NETWORK)
+            self.runtime.request.assert_not_called()
+            friends.return_value = True
+            self.tick()
+        self.runtime.request.assert_called_once_with("hosting", True, server_session=STAMP)
+
+    def test_manual_start_wrong_save_unknown_network_and_guests_stay_off(self):
+        self.front.inspect.return_value = "", mode.server_frontend._WAIT
+        self.tick()
+        self.tick(10)
+        self.client.publish.assert_called_with(mode._NETWORK)
+        with patch.object(mode.server_frontend, "friends_in_game", return_value=True):
+            self.character.return_value = "d"*64
+            self.tick()
+            self.tick(6)
+            self.client.publish.assert_called_with(mode._WRONG_SAVE)
+            self.character.return_value = SAVE
+            self.world.NetMode = 3
+            self.tick()
+            self.tick(6)
+        self.assertFalse(self.mode.attempted)
+        self.front.launch.assert_not_called()
+        self.runtime.request.assert_not_called()
 
     def test_stable_selection_requires_closed_panel(self):
         self.tick()
@@ -460,7 +544,7 @@ class HostPresetTests(unittest.TestCase):
     def test_all_toggles_except_robot_plus_delayed_coop_travel(self):
         self.start()
         flags = {}
-        for action in ("hosting","fifth","farm","missions"):
+        for action in ("hosting","fifth","farm","missions","dialog_skip"):
             self.tick()
             self.runtime.request.assert_called_with(action, mode._FARM if action=="farm" else True,
                                                     server_session=STAMP)
@@ -468,7 +552,7 @@ class HostPresetTests(unittest.TestCase):
             flags[action] = True
             self.mode.reply(runtime.Reply(action,True,"",role="solo",**flags))
         self.tick()
-        self.assertEqual(self.runtime.request.call_count,4)
+        self.assertEqual(self.runtime.request.call_count,5)
         self.world.NetMode = 2
         self.world.Game.NumPlayers = 5
         self.members.extend([Obj(bIsSaving=False) for _ in range(4)])
@@ -479,7 +563,7 @@ class HostPresetTests(unittest.TestCase):
         self.assertIn("5 giocatori",self.client.publish.call_args.args[0])
         self.mode.reply(runtime.Reply("farm",True,"",hosting=True))
         self.tick()
-        self.assertEqual(self.runtime.request.call_count,5)
+        self.assertEqual(self.runtime.request.call_count,6)
 
     def test_busy_slot_retries_without_duplicating_jobs(self):
         self.runtime.request.side_effect = [False, True]
@@ -493,7 +577,7 @@ class HostPresetTests(unittest.TestCase):
     def test_guest_join_arms_travel_even_if_host_has_a_popup(self):
         self.start()
         flags = {}
-        for action in ("hosting","fifth","farm","missions"):
+        for action in ("hosting","fifth","farm","missions","dialog_skip"):
             self.tick()
             flags[action] = True
             self.mode.reply(runtime.Reply(action,True,"",role="solo",**flags))

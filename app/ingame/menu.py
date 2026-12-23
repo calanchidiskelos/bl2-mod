@@ -155,7 +155,7 @@ class Menu:
     @staticmethod
     def _stamp(s):
         return (s.role,s.character,s.farm,s.farm_warning,s.gate,s.missions,s.single,s.escape,
-                s.exit_key,s.robot,s.hosting,s.fifth)
+                s.exit_key,s.robot,s.hosting,s.fifth,s.dialog_skip)
 
     def home(self):
         self.close()
@@ -212,13 +212,14 @@ class Menu:
             ("Deathtrap ×100  ·  "+_flag(robot),partial(self._toggle,"robot",None if robot else _ROBOT)),
             ("Spostamenti",self._movement),("Missioni e gestione mod",self._more)],
             shortcuts=s.role in ("solo","host") and not (s.farm_warning or (gate_notice and not s.gate)),tips=(
-                s.farm_warning or "Nemici e risorse da ×3 a ×7. Bonus per élite e Badass. Bottino Blu+ dove disponibile. Raccolta a 360° per la squadra.",
+                s.farm_warning or "Nemici e risorse da ×3 a ×7. Bonus per élite e Badass. Raccolta a 360°. "
+                "Bottino casuale extra. Anche armi bianche e verdi, altro equipaggiamento dal blu in su.",
                 ("Spegnendo il raduno disattivi anche Host permanente." if s.hosting and s.gate else "") or
                 (s.gate_note if s.gate else "") or "Basta un giocatore. BL2 ricontrolla anche un compagno già dentro la zona. "
                 "Chi resta fuori può trovare la porta chiusa.",
                 "Moltiplica per 100 salute e danni di Deathtrap dalla prossima evocazione. Serve Gaige in squadra.",
                 "Raggiungi un obiettivo, liberati dagli ostacoli o cambia mappa con il gruppo.",
-                "Gestisci le missioni secondarie, la cooperativa e il registro o spegni tutte le mod."))
+                "Gestisci le missioni secondarie, il salto dei dialoghi e la cooperativa, consulta il registro o spegni tutte le mod."))
 
     def _toggle(self,action,value):
         reason = self._denied(action,value)
@@ -240,12 +241,15 @@ class Menu:
             ("Missioni secondarie",self._missions),("Stato delle mod e registro",self._status),
             ("Disattiva tutto",partial(self._confirm,"stop",None,"Disattivare tutte le mod?",
                 "Le missioni accettate e il bottino raccolto rimangono nella partita. Se siete in cinque il posto si chiuderà alla prima uscita.",self._more)),
-            ("Cooperativa",self._coop)
+            ("Cooperativa",self._coop),
+            ("Salta dialoghi  ·  "+_flag(self.state.dialog_skip),
+             partial(self._instant,"dialog_skip",not self.state.dialog_skip,self._more))
         ],self._main,tips=(
             "Visualizza le offerte, cerca le missioni ignote o attiva l’accettazione durante i dialoghi.",
             "Controlla le mod attive, le fonti del bottino e le ultime operazioni.",
             "Disattiva le modifiche in corso. Le missioni già accettate restano nel diario.",
-            "Prepara i raduni con l’host fermo o aggiungi un quinto posto alla partita."))
+            "Prepara i raduni con l’host fermo o aggiungi un quinto posto alla partita.",
+            "Salta le battute dei personaggi e le comunicazioni ECHO durante il gioco. I filmati restano attivi."))
 
     def _coop(self):
         s = self.state
@@ -264,6 +268,7 @@ class Menu:
         s = self.state
         text = (self._who()+f"\nNemici e bottino ×3 {_farm_flag(s)}   ·   Raduno con un giocatore {_flag(s.gate)}"
                 f"\nMissioni automatiche {_flag(s.missions)}   ·   Viaggio con E {_flag(s.exit_key)}"
+                f"   ·   Salta dialoghi {_flag(s.dialog_skip)}"
                 f"\nDeathtrap {_flag(s.robot==_ROBOT)}   ·   "+(s.robot.label() if s.robot else "Non rilevato"))
         return self._page("Stato delle mod",text,[
             ("Aggiorna",partial(self._request,"status",then=self._status)),
@@ -290,8 +295,8 @@ class Menu:
         return self._page(title,text,rows,self._status)
 
     def _denied(self,action,value):
-        if action in ("stop","stop_escape") or (action in ("farm","missions","gate","exit_key","hosting","fifth")
-                                                and not value):
+        if action in ("stop","stop_escape") or (not value and action in (
+                "farm","missions","gate","exit_key","hosting","fifth","dialog_skip")):
             return ""
         role = self.state.role
         if role=="guest":
@@ -327,8 +332,9 @@ class Menu:
     def _farm_switch(self,enable):
         if enable==self.state.farm:
             return self._notice("Nemici e bottino","Lo stato richiesto è già impostato.",self._main)
-        text = ("Nemici e bottino ×3 con varianti, equipaggiamento casuale blu o superiore "
-                "e raccolta delle risorse.\nBackup del salvataggio prima dell’attivazione.")
+        text = ("Nemici e bottino ×3 con varianti, raccolta delle risorse e bottino casuale extra. "
+                "Anche armi bianche e verdi, altro equipaggiamento dal blu in su.\n"
+                "Backup del salvataggio prima dell’attivazione.")
         if self.state.role=="host":
             text += " "+_GROUP+" ×6 in quattro, ×7 in cinque."
         return self._confirm("farm",_FARM if enable else None,

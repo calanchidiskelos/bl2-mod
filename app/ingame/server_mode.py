@@ -8,7 +8,11 @@ from .menu import _FARM
 
 _PLAN = {"hosting": ("Host permanente", True), "fifth": ("Quinto posto", True),
          "farm": ("Nemici e bottino", _FARM), "missions": ("Missioni in dialogo", True),
-         "exit_key": ("Viaggio con E", True)}
+         "dialog_skip": ("Salta dialoghi", True), "exit_key": ("Viaggio con E", True)}
+_WRONG_SAVE = "Seleziona in BL2 il salvataggio del personaggio abbinato al server."
+_MANUAL = "Partita avviata a mano. Per l’avvio automatico torna al menu principale con Salva ed esci."
+_NETWORK = "Partita avviata a mano. Modalità Solo amici online non verificata. Controlla la rete in BL2."
+_CHECKING = "Partita avviata a mano. Verifico il profilo del server."
 _LOST = "Sessione cambiata. Profilo sospeso fino al prossimo avvio."
 _WAIT = "Attendo la partita. Verifica eventuali richieste di BL2 sul server."
 _TIMEOUT = "Caricamento non confermato. Profilo sospeso. Verifica BL2."
@@ -62,7 +66,8 @@ class Session:
         self.front = server_frontend.Frontend()
         self.until, self.poll = monotonic()+45, 0.
         self.started = self.attempted = False
-        self.expected = self.stable = self.problem = ""
+        self.paired = self.expected = self.stable = self.problem = ""
+        self.manual = False
         self.since = 0.
         self.identity = None
         self.todo = list(_PLAN)
@@ -161,16 +166,52 @@ class Session:
         self.reset_until = 0.
         return ""
 
+    def _stable(self, key, now):
+        if self.stable != key:
+            self.stable, self.since = key, now
+        return now - self.since >= 4
+
+    def _manual_candidate(self, pc):
+        """A player may have clicked Continue first in this monitor's own process."""
+        world = pc.WorldInfo
+        zone, _ = _level(world, False)
+        if not zone or pc.Pawn is None or world.NetMode not in (0, 2) or pc.bReturningToMenu:
+            return None, server_frontend._WAIT
+        paired = self.client.expected()
+        if not paired:
+            return None, _MANUAL
+        digest = server_frontend.character(pc)
+        if not digest:
+            return None, "Attendo la conferma del personaggio caricato. Verifica il salvataggio in BL2."
+        if digest != paired and not server_frontend.matches_binding(pc, digest, paired, in_game=True):
+            return None, _WRONG_SAVE
+        if not server_frontend.friends_in_game(pc):
+            return None, _NETWORK
+        return (lobby._identity(pc)[:4], zone, digest, paired), _CHECKING
+
+    def _manual(self, pc, now):
+        try:
+            key, message = self._manual_candidate(pc)
+        except Exception:
+            # Pointers can disappear while BL2 moves between maps.
+            key, message = None, "Attendo i dati della partita. Verifica la mappa in BL2."
+        if not key:
+            self.stable = ""
+        elif self._stable(("manual", key), now):
+            # The next tick goes through every ordinary _world check, including
+            # the current save, network settings and roster. Never press Continue.
+            self.identity, _, self.expected, self.paired = key
+            self.deadline = now + 180
+            self.attempted = self.manual = True
+        return message
+
     def _menu(self, pc, idle, now):
         digest, message = self.front.inspect(pc)
         if not idle or not digest:
-            self.stable = ""
             if idle and message == server_frontend._WAIT:
-                try:
-                    if pc.Pawn is not None and pc.WorldInfo.NetMode in (0, 2) and _level(pc.WorldInfo, False)[0]:
-                        message = "Partita avviata a mano. Per l’avvio automatico torna al menu principale con Salva ed esci."
-                except Exception:
-                    pass  # The hint is optional during level transitions.
+                message = self._manual(pc, now)
+            else:
+                self.stable = ""
             self.client.publish(message if idle else "Chiudi F8 per proseguire.")
             return
         expected = self.client.expected()
@@ -178,20 +219,20 @@ class Session:
             self.stable = ""
             self.client.publish(message+" Abbina questo personaggio nel monitor.", digest)
             return
-        if digest != expected:
+        if digest != expected and not server_frontend.matches_binding(pc, digest, expected):
             self.stable = ""
-            self.client.publish("Seleziona in BL2 il personaggio e la partita abbinati al server.")
+            self.client.publish(_WRONG_SAVE)
             return
-        if self.stable != digest:
-            self.stable, self.since = digest, now
-        if now-self.since < 4:
+        if not self._stable(("menu", digest, expected), now):
             self.client.publish(message+" Avvio tra pochi secondi. Apri F8 per sospendere.")
             return
         self.attempted = True
-        self.expected = expected
+        # Keep the existing binding on disk. Pin this run to the specific
+        # playthrough selected in BL2, even if the original one was different.
+        self.paired, self.expected = expected, digest
         self.deadline = now+180
         try:
-            self.client.publish(self.front.launch(pc, expected))
+            self.client.publish(self.front.launch(pc, digest))
         except ValueError as exc:
             self.problem = str(exc)
             self.client.publish(self.problem)
@@ -227,8 +268,11 @@ class Session:
             return _NO_REPLY
         if (self.zone != zone or (self.todo and (self.todo[0] != "exit_key" or count > 1))
                 or self.detected or (self.recheck and now < self.recheck_until)):
-            if self.client.expected() != self.expected:
+            if self.client.expected() != self.paired:
                 return _LOST
+            if self.manual and not server_frontend.friends_in_game(pc):
+                self.candidate = None
+                return _NETWORK
             # A native popup can be open when the first guest joins. Arming
             # the already authorized travel key does not itself start a trip.
             travel_only = (self.zone == zone and self.todo == ["exit_key"] and count > 1

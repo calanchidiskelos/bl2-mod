@@ -4,6 +4,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
+from ingame import server_frontend
 from server_alerts import Alerts
 
 
@@ -17,6 +18,10 @@ _LOADING = "Caricamento della mappa in corso."
 _RESTORED = "Mod ripristinate dopo il cambio mappa. "
 _REQUEST = "Avvio di Borderlands 2 richiesto a Steam."
 _CRASH = "Arresto anomalo di BL2 (0xC0000005). Riavvio 1/3 tra 15 s."
+_MANUAL = "Partita avviata a mano. Per l’avvio automatico torna al menu principale con Salva ed esci."
+_CHECKING = "Partita avviata a mano. Verifico il profilo del server."
+_NETWORK = "Partita avviata a mano. Modalità Solo amici online non verificata. Controlla la rete in BL2."
+_ON_FOOT = "Attendo che l’host sia in mappa e a piedi."
 
 
 class AlertTests(unittest.TestCase):
@@ -39,7 +44,7 @@ class AlertTests(unittest.TestCase):
         self.assertFalse(self.alerts.log("BL2 in esecuzione. Verifica nel gioco che la partita sia pronta."))
         for status in ("BL2 in avvio. Attendo il collegamento al menu del gioco.",
                        "Solo amici online. Salvataggio 3, partita 1. Abbina questo personaggio nel monitor.",
-                       "Partita avviata a mano. Per l’avvio automatico torna al menu principale con Salva ed esci.",
+                       _MANUAL, _CHECKING,
                        "Continua richiesto. Attendo il caricamento della mappa.",
                        "Attivo Host permanente.", "Attivo Viaggio con E."):
             self.assertFalse(self.poll(status))
@@ -52,6 +57,62 @@ class AlertTests(unittest.TestCase):
         self.alerts.session(987654)  # Windows can reuse a PID.
         self.assertIn("Partita avviata", self.poll(_GROUP)[0])
 
+    def test_persistent_startup_blocks_warn_once_without_announcing_a_game(self):
+        cases = (
+            (_MANUAL, "manuale"), (_NETWORK, "Solo amici online"),
+            (server_frontend._FRIENDS, "Solo amici online"), (server_frontend._REOPEN, "Continua"),
+            (server_frontend._SAVE, "personaggio"),
+            ("Seleziona in BL2 il personaggio e la partita abbinati al server.", "personaggio"),
+            ("Seleziona in BL2 il salvataggio del personaggio abbinato al server.", "personaggio"),
+            ("Conferma la difficoltà nel gioco.", "difficoltà"),
+            ("Chiudi i dialoghi e torna al menu principale di BL2.", "finestre"),
+            ("Chiudi F8 per proseguire.", "F8"), ("Chiudi F8 per completare il profilo.", "F8"),
+            ("Chiudi i menu e attendi la fine del caricamento per completare il profilo.", "menu"),
+            (_ON_FOOT, "a piedi"),
+        )
+        for message, cue in cases:
+            with self.subTest(message=message):
+                self.alerts.stop()
+                self.alerts.session(987654)
+                self.assertFalse(self.poll(message))
+                self.assertFalse(self.poll(message, 19))
+                warning, = self.poll(message, 1)
+                self.assertIn(cue, warning)
+                self.assertNotIn("Partita avviata", warning)
+                self.assertFalse(self.poll(message, 600))
+                self.assertFalse(self.poll(_CHECKING))
+                self.assertIn("Partita avviata", self.poll(_GROUP)[0])
+                self.assertFalse(self.poll(_GROUP, 6))
+
+    def test_intro_and_blocked_start_have_independent_delays_but_one_notice(self):
+        self.assertFalse(self.poll(server_frontend._WAIT))
+        self.assertFalse(self.poll(server_frontend._WAIT, 119))
+        self.assertFalse(self.poll(_NETWORK))
+        self.assertFalse(self.poll(_NETWORK, 19))
+        self.assertIn("Solo amici online", self.poll(_NETWORK, 1)[0])
+        for message in (server_frontend._WAIT, _MANUAL, "Chiudi F8 per proseguire."):
+            self.assertFalse(self.poll(message))
+            self.assertFalse(self.poll(message, 300))
+        self.alerts.session(None)
+        self.alerts.session(987654)
+        self.assertFalse(self.poll(server_frontend._WAIT))
+        self.assertIn("Continua", self.poll(server_frontend._WAIT, 120)[0])
+        self.assertFalse(self.poll(_MANUAL))
+        self.assertFalse(self.poll(_MANUAL, 30))
+
+    def test_no_startup_warning_for_setup_manual_verification_or_playing_in_a_vehicle(self):
+        for message in (_CHECKING, _NETWORK + " 987654",
+                        "Solo amici online. Salvataggio 3, partita 1. Abbina questo personaggio nel monitor.",
+                        "Profilo automatico fermato da F8. Controlla lo stato delle mod."):
+            self.assertFalse(self.poll(message))
+            self.assertFalse(self.poll(message, 600))
+        self.assertFalse(self.poll(_NETWORK))
+        self.assertFalse(self.poll(_CHECKING, 19))
+        self.assertIn("Partita avviata", self.poll(_SOLO)[0])
+        self.assertFalse(self.poll(_ON_FOOT))
+        self.assertFalse(self.poll(_ON_FOOT, 300))
+        self.assertFalse(self.poll(_SOLO))
+
     def test_normal_map_transition_and_intentional_pauses_are_silent(self):
         self.poll(_SOLO)
         for status in (_LOADING, _VERIFY, _LINK, "Attivo Nemici e bottino.", _SOLO,
@@ -60,6 +121,11 @@ class AlertTests(unittest.TestCase):
             self.assertFalse(self.poll(status))
             self.assertFalse(self.poll(status, 8))
         self.assertFalse(self.poll(_SOLO, 240))
+
+    def test_dialog_skip_is_recognized_even_with_another_missing_mod(self):
+        message = "2 giocatori in partita. Controlla in F8 • Salta dialoghi, Raduno"
+        self.assertIn("Partita avviata", self.poll(message)[0])
+        self.assertIn("Salta dialoghi, Raduno", self.poll(message, 20)[0])
 
     def test_first_game_with_partial_mods_does_not_claim_success(self):
         start, = self.poll(_ISSUE)

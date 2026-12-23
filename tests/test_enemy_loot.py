@@ -59,37 +59,45 @@ class EnemyLootTests(unittest.TestCase):
         s = self.s
         original = bytes(s.memory)
         expected = s.children(self.rare)
-        high = s.children(self.regular)[2:]
+        weapons = s.children(self.regular)
         status = self.mod.start(self.steam,3,True)
         self.assertIn("Armi 1/7",status)
         self.assertIn("Extra 3/3",status)
-        self.assertEqual(len(s.refs),17)
-        self.assertEqual(s.children(self.regular),[high[0],high[0],*high])
+        self.assertEqual(len(s.refs),12)
+        self.assertEqual(s.children(self.regular),weapons)
+        a = s.arrays[self.regular]
+        self.assertEqual(s.memory[a:a+56],original[a:a+56])
         for p in self.extra:
-            self.assertEqual(s.children(p),expected)
+            a = s.arrays[p]
+            self.assertEqual(s.memory[a:a+28],original[a:a+28])
+            self.assertEqual(s.children(p)[1:],expected[1:])
             for i in range(5):
                 a = s.arrays[p]+28*i
                 self.assertEqual(s.memory[a+4:a+28],original[a+4:a+28])
             self.assertEqual(s.memory[p:p+0x70],original[p:p+0x70])
         s.role,s.players = "host",4
         self.assertIn("×6",self.mod.tick(self.steam))
-        self.assertEqual(len(s.refs),17)
+        self.assertEqual(len(s.refs),12)
         self.assertEqual(s._unpack("f",self.regular+0x5C),(6.,))
         self.assertEqual(self.mod.stop(),gp._STOP)
         self.assertEqual(bytes(s.memory),original)
 
-    def test_all_standard_weapon_families_filter_at_x1(self):
+    def test_all_standard_weapon_families_keep_low_tiers_and_randomize_at_x1(self):
         s = self.s
         tables = [self.regular]
         for family in enemy._TYPES-{"all"}:
             name = enemy._WEAPON+family
-            tables.append(s.selector(name,tuple(name+"_"+tier for tier in
-                                    ("01_common","02_uncommon","04_rare","05_veryrare"))))
+            tiers = ("01_common","02_uncommon","04_rare","05_veryrare",
+                     "05_veryrare_alien","06_legendary","07_legendarypluspearl")
+            rows = tuple(name+"_"+tier for tier in tiers)
+            tables.append(s.weighted(parent=name,children=rows))
         original = bytes(s.memory)
         self.assertIn("Armi 7/7",self.mod.start(self.steam,1,True))
         for p in tables:
             self.assertEqual(s._unpack("f",p+0x5C),(1.,))
-            self.assertEqual(len(set(s.children(p)[:3])),1)
+            a = s.arrays[p]
+            self.assertEqual(s.memory[a:a+56],original[a:a+56])
+            self.assertEqual(s._unpack("f",a+2*28+20),(.5,))
         self.mod.stop()
         self.assertEqual(s.memory,original)
 
@@ -108,7 +116,7 @@ class EnemyLootTests(unittest.TestCase):
         other = s.selector("GD_Itempools.WeaponPools.Pool_Weapons_SMG")
         before = bytes(s.memory)
         self.assertIn("Extra 1/3",self.mod.start(self.steam,3,True))
-        self.assertEqual(len(s.refs),5)
+        self.assertEqual(len(s.refs),4)
         self.assertNotIn(s.arrays[other],s.refs)
         for p in [self.regular,*self.extra[:2]]:
             a = s.arrays[p]
@@ -131,6 +139,7 @@ class EnemyLootTests(unittest.TestCase):
 
     def test_reflection_mismatch_blocks_references_without_breaking_float_filter(self):
         s = self.s
+        s.shields()
         s.put(s.properties["ItmPoolDefinition"]+0x80,"I",s.mission_cls)
         self.assertIn("Blu+ 1",self.mod.start(self.steam,3,True))
         self.assertFalse(s.refs)
@@ -144,7 +153,7 @@ class EnemyLootTests(unittest.TestCase):
             s.role = "solo"
             s.refs.clear()
             def faulty(*args):
-                if fault=="refused" and len(s.refs)==4 and args[1]==s.arrays[self.extra[0]]+56:
+                if fault=="refused" and len(s.refs)==4 and args[1]==s.arrays[self.extra[1]]+28:
                     return False
                 ok = write(*args)
                 if len(s.refs)==4:
@@ -162,7 +171,7 @@ class EnemyLootTests(unittest.TestCase):
         s = self.s
         original = bytearray(s.memory)
         self.mod.start(self.steam,3,True)
-        a = s.arrays[self.extra[0]]
+        a = s.arrays[self.extra[0]]+28
         s.put(a,"I",self.extra[1])
         struct.pack_into("<I",original,a,self.extra[1])
         self.assertEqual(self.mod.tick(self.steam),gp._RESTART)
@@ -183,7 +192,7 @@ class EnemyLootTests(unittest.TestCase):
     def test_foreign_edit_with_same_blue_child_prevents_rollback_of_that_row(self):
         s = self.s
         self.mod.start(self.steam,3,True)
-        address = s.arrays[self.extra[0]]
+        address = s.arrays[self.extra[0]]+28
         s.put(address+8,"f",.5)
         foreign = bytes(s.memory[address:address+28])
         self.assertEqual(self.mod.tick(self.steam),gp._RESTART)

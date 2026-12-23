@@ -120,6 +120,11 @@ class Fixture:
             self.put(start+i*28, "IIfIIfI", child, 0, 1., 0, 0, weights[i], 1)
         return pointer
 
+    def shields(self, **kwargs):
+        children = tuple(_SHIELDS+"_"+tier for tier in
+                         ("01_Common","02_Uncommon","04_Rare","05_VeryRare","06_Legendary"))
+        return self.selector(_SHIELDS,children,**kwargs)
+
     def containers(self):
         # Observed pistol and SMG selectors. Epic chest weights are synthetic.
         group = self.make("Weighting", "Package", self.make("GD_Balance", "Package"))
@@ -240,14 +245,15 @@ class GearPoolTests(unittest.TestCase):
             self.s.selector(parent, (child+"_01_Common", child+"_02_Uncommon", child+rare))
         before = bytes(self.s.memory)
         changes = gp.plan(self.s, 3, True)
-        self.assertEqual(gp.coverage(changes), (8,8))
-        self.assertEqual(len(changes), 24)
+        self.assertEqual(gp.coverage(changes), (8,5))
+        self.assertEqual(len(changes), 18)
+        self.assertFalse(any(c.row in (0,1) and "_Weapons_" in c.pool.name for c in changes))
         self.assertEqual(self.s.memory, before)
         self.assertFalse(self.s.writes)
 
     def test_only_quantity_and_low_scales_change_then_exact_restore(self):
         s = self.s
-        pool = s.selector()
+        pool = s.shields()
         rows = s.arrays[pool]
         # Include source-selected weights. Keep the references and constants.
         s.put(rows+12, "II", 0x27000, 0x27010)
@@ -270,7 +276,7 @@ class GearPoolTests(unittest.TestCase):
         self.assertEqual(len(s.writes), 6)
 
     def test_quantity_and_filter_are_independent(self):
-        pool = self.s.selector()
+        pool = self.s.shields()
         rows = self.s.arrays[pool]
         self.assertEqual(gp.plan(self.s,1,False), ())
         self.mod.start(self.steam,2,False)
@@ -280,6 +286,26 @@ class GearPoolTests(unittest.TestCase):
         self.mod.start(self.steam,1,True)
         self.assertEqual(self.s.writes, [(rows+20,0.25,0.), (rows+48,1.75,0.)])
         self.mod.stop()
+
+    def test_native_disabled_weapons_stay_disabled_while_nonweapon_filter_runs(self):
+        s = self.s
+        guns = s.weighted(weights=(0.,1.,1.,1.,1.,1.,1.))
+        shield = s.shields()
+        old = bytes(s.memory)
+        self.mod.start(self.steam,3,True)
+        self.assertNotIn("Filtro parziale",self.mod.tick(self.steam))
+        a = s.arrays[guns]
+        self.assertEqual(s.memory[a:a+56],old[a:a+56])
+        self.assertAlmostEqual(s._unpack("f",a+2*28+20)[0],.5)
+        self.assertEqual([s._unpack("f",s.arrays[shield]+i*28+20)[0] for i in (0,1)],[0.,0.])
+        self.mod.stop()
+        self.assertEqual(bytes(s.memory),old)
+
+    def test_mismatched_selector_cannot_reclassify_weapon_as_shield_or_reverse(self):
+        s = self.s
+        s.selector(_SHIELDS)
+        s.selector(_WEAPONS,(_SHIELDS+"_01_Common",_WEAPONS+"_04_Rare"))
+        self.assertEqual(gp.plan(s,3,True),())
 
     def test_existing_quantities_and_disabled_low_rows(self):
         pool = self.s.selector(quantity=2., weights=(0.,0.,1.,1.,1.,1.,1.))
@@ -306,7 +332,7 @@ class GearPoolTests(unittest.TestCase):
             self.assertEqual(s.memory[ptr:ptr+0x100],original[ptr:ptr+0x100])
             self.assertEqual(s.memory[row:row+0x1000],original[row:row+0x1000])
         self.assertEqual(s._unpack("f",tables[_CHEST]+0x5C),(3.,))
-        self.assertEqual(s._unpack("f",s.arrays[tables[_EPIC]]+20),(0.,))
+        self.assertEqual(s._unpack("f",s.arrays[tables[_EPIC]]+20),(_WEIGHTS[0],))
         self.mod.stop()
         self.assertEqual(s.memory,original)
 
@@ -320,8 +346,7 @@ class GearPoolTests(unittest.TestCase):
         original = bytes(s.memory)
         self.assertEqual({c.pool.ptr for c in gp.plan(s,3,True)},{ordinary})
         self.mod.start(self.steam,3,True)
-        self.assertEqual({addr for addr,_,_ in s.writes},
-                         {ordinary+0x5C,s.arrays[ordinary]+20,s.arrays[ordinary]+48})
+        self.assertEqual({addr for addr,_,_ in s.writes},{ordinary+0x5C})
         self.mod.stop()
         self.assertEqual(s.memory,original)
 
@@ -332,8 +357,7 @@ class GearPoolTests(unittest.TestCase):
         original = bytes(s.memory)
         self.assertEqual({c.pool.ptr for c in gp.plan(s,3,True)},{ordinary})
         self.mod.start(self.steam,3,True)
-        self.assertEqual({addr for addr,_,_ in s.writes},
-                         {ordinary+0x5C,s.arrays[ordinary]+20,s.arrays[ordinary]+48})
+        self.assertEqual({addr for addr,_,_ in s.writes},{ordinary+0x5C})
         self.mod.stop()
         self.assertEqual(s.memory,original)
 
@@ -384,7 +408,7 @@ class GearPoolTests(unittest.TestCase):
         s = self.s
         self.enterContext(patch.object(party_size,"_host",(s.actor[0],s.actor[2],s.gri)))
         s.role,s.players = "host",4
-        selector = s.selector(quantity=2.)
+        selector = s.shields(quantity=2.)
         original = bytes(s.memory)
         self.mod.start(self.steam,3,True)
         writes = s.writes.copy()
@@ -400,7 +424,7 @@ class GearPoolTests(unittest.TestCase):
     def test_party_bonus_excludes_filter_only_dynamic_and_custom_quantities(self):
         s = self.s
         s.role, s.players = "host",4
-        standard = s.selector()
+        standard = s.shields()
         for value in (2.,3.,4.,5.,6.,7.):
             s.selector(quantity=value)
         for att,init,scale in ((0x26000,0,1.),(0,0x27000,1.),(0,0,2.)):
@@ -492,7 +516,7 @@ class GearPoolTests(unittest.TestCase):
         self.assertIn("Mix 1",status)
         self.assertEqual(self.mod.tick(self.steam),status)
         expected = bytearray(original)
-        for i, weight in enumerate((0.,0.,0.50,0.175,0.175,0.075,0.075)):
+        for i, weight in enumerate((*_WEIGHTS[:2],0.50,0.175,0.175,0.075,0.075)):
             offset = rows+28*i
             init = s._uint(offset+16)
             factor = s._unpack("f",init+0x44)[0] if init else 1.
@@ -503,18 +527,18 @@ class GearPoolTests(unittest.TestCase):
         self.mod.stop()
         self.assertEqual(s.memory,original)
 
-    def test_real_pistol_and_smg_routes_filter_both_colors_and_restore(self):
+    def test_real_pistol_and_smg_routes_keep_both_colors_with_random_mix_and_restore(self):
         s = self.s
         tables = s.containers()
         original = bytes(s.memory)
         status = self.mod.start(self.steam,3,True)
-        self.assertEqual(status,"×3 · 5 tabelle · Blu+ 5 · Mix 4 · Armi 0/7 · Extra 0/3 · Casse e armadietti ✓")
+        self.assertEqual(status,"×3 · 5 tabelle · Altri oggetti Blu+ 0 · Mix 4 · Armi 3/7 · Extra 0/3 · Casse e armadietti ✓")
         for name in (_WEAPONS,_PISTOLS,_SMG,_CHEST,_EPIC):
             rows = s.arrays[tables[name]]
             for i in (0,1):
                 offset = rows+28*i
-                self.assertEqual(s.memory[offset:offset+20],original[offset:offset+20])
-                self.assertEqual(s._unpack("f",offset+20),(0.,))
+                self.assertEqual(s.memory[offset:offset+28],original[offset:offset+28])
+                self.assertGreater(s._unpack("f",offset+20)[0],0.)
         for name in (_LOCKER,_MIXED):
             ptr = tables[name]
             rows = s.arrays[ptr]
@@ -527,7 +551,7 @@ class GearPoolTests(unittest.TestCase):
         self.assertEqual(self.mod.stop(),gp._STOP)
         self.assertEqual(s.memory,original)
 
-    def test_mix_or_quantity_without_filter_cannot_confirm_containers(self):
+    def test_mix_or_quantity_without_active_low_rows_cannot_confirm_containers(self):
         tables = self.s.containers()
         self.assertIn("Blu+ spento",self.mod.start(self.steam,2,False))
         self.mod.stop()
@@ -538,7 +562,7 @@ class GearPoolTests(unittest.TestCase):
                 for i in (0,1):
                     self.s.put(rows+28*i+20,"f",0.)
                 status = self.mod.start(self.steam,3,True)
-                self.assertIn("Blu+ 4 · Mix 4",status)
+                self.assertIn("Blu+ 0 · Mix 4",status)
                 self.assertIn("parziali",status)
                 self.mod.stop()
                 self.s.memory[rows:rows+56] = old
@@ -546,7 +570,7 @@ class GearPoolTests(unittest.TestCase):
     def test_locker_route_drift_only_updates_status(self):
         s = self.s
         tables = s.containers()
-        self.assertIn("armadietti ✓",self.mod.start(self.steam,1,True))
+        self.assertIn("armadietti ✓",self.mod.start(self.steam,3,True))
         writes = s.writes.copy()
         for source, row in ((_LOCKER,0), (_MIXED,0), (_MIXED,1)):
             with self.subTest(source=source,row=row):
@@ -565,7 +589,7 @@ class GearPoolTests(unittest.TestCase):
         tables = s.containers()
         scale = s.arrays[tables[_CHEST]]+20
         s.put(scale,"f",0.)
-        self.assertIn("armadietti ✓",self.mod.start(self.steam,1,True))
+        self.assertIn("armadietti ✓",self.mod.start(self.steam,3,True))
         s.put(scale,"f",0.5)
         self.assertIn("parziali",self.mod.tick(self.steam))
         self.mod.stop()
@@ -577,18 +601,18 @@ class GearPoolTests(unittest.TestCase):
         self.s.put(pool+0x5C, "fIIf", 1., 0x26000, 0, 1.)
         original = bytes(self.s.memory)
         self.mod.start(self.steam,3,True)
-        self.assertEqual({a for a,_,_ in self.s.writes}, {rows+i*28+20 for i in (0,1,2,4)})
+        self.assertEqual({a for a,_,_ in self.s.writes}, {rows+i*28+20 for i in (2,4)})
         self.assertAlmostEqual(self.s._unpack("f",rows+2*28+20)[0],50/85)
         self.assertAlmostEqual(self.s._unpack("f",rows+4*28+20)[0]*0.1,35/85)
         self.mod.stop()
         self.assertEqual(self.s.memory,original)
 
-    def test_one_active_tier_or_unrecognized_initializers_only_filter_low_rows(self):
+    def test_one_active_tier_or_unrecognized_initializers_keep_native_weapon_weights(self):
         s = self.s
         pool = s.weighted()
         row = s.arrays[pool]+2*28
         init = s._uint(row+16)
-        expected = [(0,0.),(1,0.)]
+        expected = []
 
         def verify():
             self.assertEqual([(c.row,c.wanted) for c in gp.plan(s,1,True)],expected)
@@ -615,7 +639,7 @@ class GearPoolTests(unittest.TestCase):
         self.s.fail_at = self.s.arrays[pool]+4*28+20
         self.mod.start(self.steam,3,True)
         self.assertFalse(self.mod.active)
-        self.assertEqual(len(self.s.writes),10)
+        self.assertEqual(len(self.s.writes),6)
         self.assertEqual(self.s.memory,original)
 
     def test_drifted_initializer_stops_without_touching_its_row(self):
@@ -691,7 +715,7 @@ class GearPoolTests(unittest.TestCase):
             self.s.put(prop+field,"I",initial)
 
     def test_rollback_on_partial_application_failure(self):
-        pool = self.s.selector()
+        pool = self.s.shields()
         original = bytes(self.s.memory)
         self.s.fail_at = self.s.arrays[pool]+48
         self.mod.start(self.steam,3,True)
@@ -700,7 +724,7 @@ class GearPoolTests(unittest.TestCase):
         self.assertEqual(self.s.memory,original)
 
     def test_rollback_includes_last_completed_write_if_confirmation_failed(self):
-        self.s.selector()
+        self.s.shields()
         original = bytes(self.s.memory)
         write = self.s._float_change
 
@@ -749,7 +773,7 @@ class GearPoolTests(unittest.TestCase):
         self.assertEqual(self.s.memory, initial)
 
     def test_no_restore_in_reused_process(self):
-        self.s.selector()
+        self.s.shields()
         self.mod.start(self.steam,2,True)
         self.s.owner += (999,)
         self.mod.tick(self.steam)
@@ -757,7 +781,7 @@ class GearPoolTests(unittest.TestCase):
         self.assertFalse(self.mod.active)
 
     def test_expired_process_requires_no_write(self):
-        self.s.selector()
+        self.s.shields()
         self.mod.start(self.steam,2,True)
         self.pid.return_value = None
         self.mod.tick(dict(self.steam,pid=None))
@@ -815,7 +839,7 @@ class GearPoolTests(unittest.TestCase):
         self.assertFalse(self.s.writes)
 
     def test_unrelated_change_is_not_overwritten_on_stop(self):
-        pool = self.s.selector()
+        pool = self.s.shields()
         row = self.s.arrays[pool]
         self.mod.start(self.steam,3,True)
         self.s.put(row+20,"f",0.5)
@@ -826,7 +850,7 @@ class GearPoolTests(unittest.TestCase):
         self.assertEqual(self.s._unpack("f",pool+0x5C)[0],1.)
 
     def test_no_restore_into_recycled_table(self):
-        pool = self.s.selector()
+        pool = self.s.shields()
         self.mod.start(self.steam,3,True)
         self.s.put(self.s.objects+4*self.s._uint(pool+0x20),"I",0)
         self.mod.stop()

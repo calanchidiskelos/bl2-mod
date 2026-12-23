@@ -9,8 +9,36 @@ _IN_GAME = re.compile(r"(Solo l’host|[2-5] giocatori) in partita\. (.+?)(?: Co
 _SOLO = "Mod attive. Raduno e viaggio con E in attesa di ospiti."
 _GROUP = "Mod del gruppo attive."
 _CHECK = "Controlla in F8 • "
-_MODS = ("Host permanente", "Quinto posto", "Nemici e bottino", "Missioni in dialogo",
+_MODS = ("Host permanente", "Quinto posto", "Nemici e bottino", "Missioni in dialogo", "Salta dialoghi",
          "Viaggio con E", "Raduno", "Nemici e bottino (parziale)", "Nemici e bottino (in attesa)")
+
+# Only these exact startup prompts can generate an alert. In particular, keep the
+# pairing prompt (which includes save details) and manual verification silent.
+_MENU_WAIT = "Attendo il menu principale con Continua disponibile."
+_NETWORK_NOTICE = "Profilo in attesa. Verifica «Solo amici online» nelle opzioni di rete di BL2 sul server."
+_SAVE_NOTICE = "Profilo in attesa. Verifica il salvataggio del personaggio abbinato al server."
+_F8_NOTICE = "Profilo in attesa. Chiudi il pannello F8 sul server per completare l’attivazione."
+_STARTUP = {
+    _MENU_WAIT: "BL2 attende il menu principale da due minuti. Verifica che «Continua» sia disponibile.",
+    "Partita avviata a mano. Per l’avvio automatico torna al menu principale con Salva ed esci.":
+        "Avvio manuale rilevato. Il profilo automatico non è attivo. Controlla F8 sul server.",
+    "Partita avviata a mano. Modalità Solo amici online non verificata. Controlla la rete in BL2.": _NETWORK_NOTICE,
+    "Avvio sospeso. Scegli «Solo amici online» in Opzioni di rete → Modalità rete.": _NETWORK_NOTICE,
+    "Continua non rilevato. Riapri il menu principale di BL2 con un personaggio salvato.":
+        "«Continua» non disponibile. Riapri il menu principale di BL2 con il personaggio abbinato.",
+    "Seleziona un personaggio già salvato nel menu di BL2.": _SAVE_NOTICE,
+    "Seleziona in BL2 il personaggio e la partita abbinati al server.": _SAVE_NOTICE,
+    "Seleziona in BL2 il salvataggio del personaggio abbinato al server.": _SAVE_NOTICE,
+    "Conferma la difficoltà nel gioco.": "Profilo in attesa. Controlla la richiesta di difficoltà in BL2 sul server.",
+    "Chiudi i dialoghi e torna al menu principale di BL2.":
+        "Avvio in attesa. Controlla le finestre aperte nel menu principale di BL2 sul server.",
+    "Chiudi F8 per proseguire.": _F8_NOTICE,
+    "Chiudi F8 per completare il profilo.": _F8_NOTICE,
+    "Chiudi i menu e attendi la fine del caricamento per completare il profilo.":
+        "Profilo in attesa. Verifica il caricamento e chiudi i menu di BL2 sul server.",
+    "Attendo che l’host sia in mappa e a piedi.":
+        "Profilo in attesa. Verifica che il personaggio dell’host sia in mappa e a piedi.",
+}
 
 _LINK = {
     "BL2 non risponde al monitor. Verifica il gioco.",
@@ -71,6 +99,8 @@ _FAILED = {
 
 def _state(message):
     """Return only closed categories and known labels. Never forward a raw message."""
+    if message in _STARTUP:
+        return ("menu" if message == _MENU_WAIT else "startup"), ()
     if message in _LINK:
         return "link", ()
     if message in _SUSPENDED:
@@ -146,6 +176,12 @@ class Alerts:
             if self._warned and elapsed >= 5:
                 self._warned.clear()
                 notice = "Partita operativa. Il monitor riceve i dati e le mod previste sono attive."
+        elif phase in ("menu", "startup") and not self._announced:
+            # Give the title screen its own grace period. A chain of changing
+            # prompts gets one alert until BL2 confirms a game or the PID changes.
+            if "startup" not in self._warned and elapsed >= (120 if phase == "menu" else 20):
+                self._warned.add("startup")
+                notice = _STARTUP[message]
         elif phase in _PROBLEMS and phase not in self._warned:
             delay, text = _PROBLEMS[phase]
             if elapsed >= delay:

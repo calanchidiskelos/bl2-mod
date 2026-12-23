@@ -138,7 +138,7 @@ class RuntimeTest(unittest.TestCase):
         self.core.notes.clear()
         self.assertEqual(result.notes,("Pronto",))
         self.assertEqual(result.role,"waiting")
-        self.assertFalse(result.farm or result.missions or result.gate or result.exit_key)
+        self.assertFalse(result.farm or result.missions or result.gate or result.exit_key or result.dialog_skip)
         self.assertEqual(self.core.changes,[])
         self.robot.assert_not_called()
         with self.assertRaises(FrozenInstanceError):
@@ -146,6 +146,76 @@ class RuntimeTest(unittest.TestCase):
         self.assertTrue(self.app.close(timeout=2))
         self.assertTrue(self.app.close(timeout=0))
         self.assertFalse(self.app.request("farm",rt.engine.FarmSettings()))
+
+    def test_dialog_skip_only_on_game_thread_and_cancelled_by_off_stop_and_close(self):
+        pc = Mock()
+        dialog = self.app._dialog = Mock()
+        main_thread = get_ident()
+        dialog.tick.side_effect = lambda _: self.assertEqual(get_ident(), main_thread)
+        self.app.service_dialog_skip(pc)
+        pc.assert_not_called()
+        for action,args in (("dialog_skip",(False,)),("stop",()),("close",())):
+            with self.subTest(action=action):
+                dialog.reset_mock()
+                self.assertTrue(self.send("dialog_skip",True).dialog_skip)
+                self.assertTrue(self.app._monitoring())
+                dialog.tick.assert_not_called()
+                self.app.service_dialog_skip(pc)
+                dialog.tick.assert_called_once_with(pc.return_value)
+                if action=="close":
+                    self.assertTrue(self.app.close(timeout=2))
+                    reply = self.wait("close")
+                else:
+                    reply = self.send(action,*args)
+                self.assertFalse(reply.dialog_skip)
+                dialog.cancel.assert_called_once_with()
+                self.app.service_dialog_skip(pc)
+                dialog.tick.assert_called_once()
+        self.assertEqual(self.core.changes,[])
+
+    def test_dialog_skip_report_counts_requests_only_while_active(self):
+        self.send("dialog_skip",True)
+        self.app._dialog.requests = 3
+        self.assertIn("Richieste inviate a BL2 dall’attivazione · 3", self.send("status").notes[-1])
+        self.assertFalse(any("Richieste inviate" in item for item in self.send("dialog_skip",False).notes))
+        self.assertEqual(self.app._dialog.requests, 0)
+
+    def test_dialog_skip_revokes_authority_on_role_or_session_loss(self):
+        pc = Mock()
+        dialog = self.app._dialog = Mock()
+        self.host()
+        for role in ("guest","waiting","solo"):
+            self.assertTrue(self.send("dialog_skip",True).dialog_skip)
+            self.info.return_value = (role,"")
+            self.assertFalse(self.send("status").dialog_skip)
+            self.host()
+            self.assertFalse(self.send("status").dialog_skip)
+            self.app.service_dialog_skip(pc)
+        self.assertTrue(self.send("dialog_skip",True).dialog_skip)
+        self.probe.return_value = {**self.game,"build":"stale"}
+        self.assertFalse(self.send("status").dialog_skip)
+        pc.assert_not_called()
+        dialog.tick.assert_not_called()
+
+    def test_dialog_skip_survives_friends_joining_only_under_verified_permanent_host(self):
+        host = Mock(note="Host permanente",waiting_until=1.)
+        self.app._hosting = host
+        self.assertTrue(self.send("dialog_skip",True).dialog_skip)
+        self.host()
+        self.assertTrue(self.send("status").dialog_skip)
+        host.verify.side_effect = rt.PatchError("Partita cambiata.")
+        changed = self.send("status")
+        self.assertFalse(changed.ok or changed.dialog_skip or changed.hosting)
+
+    def test_dialog_skip_server_requires_correct_session_and_enable_only(self):
+        stamp = (1,2,3,4)
+        self.assertFalse(self.app.request("dialog_skip",False,server_session=stamp))
+        with patch.object(rt.hosting,"_identity",return_value=(stamp+(5,),True)):
+            self.assertTrue(self.app.request("dialog_skip",True,server_session=(1,2,3,6)))
+            stale = self.wait("dialog_skip")
+            self.assertFalse(stale.ok or stale.dialog_skip)
+            self.assertTrue(self.app.request("dialog_skip",True,server_session=stamp))
+            self.assertTrue(self.wait("dialog_skip").dialog_skip)
 
     def test_only_publish_the_collectors_live_host_or_solo_identity(self):
         pc = Mock()
@@ -182,6 +252,7 @@ class RuntimeTest(unittest.TestCase):
 
     def test_only_local_build_and_typed_requests(self):
         for action,value in (("inject",None),("farm",True),("missions",1),("gate",None),
+                             ("dialog_skip",1),("dialog_skip",None),("dialog_skip","on"),
                              ("jump",None),("robot",{}),("back","x"),("choose","quest"),
                              ("confirm_exit",2),("status",1),("stop_escape",None)):
             self.assertFalse(self.app.request(action,value))
@@ -196,6 +267,7 @@ class RuntimeTest(unittest.TestCase):
         self.assertEqual(self.send("status").character,"Gaige")
         self.info.return_value = ("guest","Maya")
         for action,value in (("farm",rt.engine.FarmSettings()),("gate",True),("robot",None),
+                             ("dialog_skip",True),
                              ("robot",rt.deathtrap.Tuning(100,100,10)),("hosting",True),("fifth",True),
                              ("missions",True),("back",None),("ghost",None),("narrow",None),
                              ("exit",None),("exit_key",True),("confirm_exit","1"),("quests",None)):

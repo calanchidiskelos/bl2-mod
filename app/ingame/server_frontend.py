@@ -1,4 +1,4 @@
-"""Observe BL2's main menu and request the native Continue action once.
+"""Verify BL2's character and network settings and request native Continue once.
 
 Game-thread only. Event 0 also means Play or Credits in other providers.
 No input synthesis, character selection, networking changes or dialog actions.
@@ -57,35 +57,51 @@ def _save(pc):
     _require(pc.HasCachedSaveGame() is True, _SAVE)
     save = pc.GetCachedSaveGame()
     _require(save is not None, _SAVE)
-    return _digest(save, save.SaveGameId, save.LastPlaythroughNumber), save
+    return save, save.SaveGameId, save.LastPlaythroughNumber
+
+
+def _loaded_save(pc):
+    _require(pc.Class.Name == "WillowPlayerController" and pc.bDeleteMe is False
+             and pc.bWaitingForSaveGameId is False and pc.bWaitingForAsyncCharacterLoad is False
+             and pc.bLoadingCharacterPackageForClassSwitch is False)
+    slot, play = pc.SaveGameFileId, pc.GetCurrentPlaythrough()
+    save = getattr(pc, "LastLoadedSaveGame", None)
+    # SaveGameId and LastPlaythroughNumber are transient on the loaded
+    # object. Only the menu cache, when needed, must agree on those fields.
+    if save is None:
+        save, cached_slot, cached_play = _save(pc)
+        _require(type(cached_slot) is int and cached_slot == slot
+                 and type(cached_play) is int and cached_play == play)
+    # CharacterClass is the live class read by the host panel. Depending
+    # on replication, PlayerClass may still be empty after Continue.
+    player = getattr(pc, "PlayerClass", None)
+    current = getattr(pc, "CharacterClass", None)
+    selected = _class_path(save.PlayerClassDefinition)
+    _require(player is not None or current is not None)
+    _require(all(_class_path(c) == selected for c in (player, current) if c is not None))
+    return save, slot, play
 
 
 def character(pc):
     """Reconstruct the paired digest in game using the controller's live slot and difficulty."""
     try:
-        _require(pc.Class.Name == "WillowPlayerController" and pc.bDeleteMe is False
-                 and pc.bWaitingForSaveGameId is False and pc.bWaitingForAsyncCharacterLoad is False
-                 and pc.bLoadingCharacterPackageForClassSwitch is False)
-        slot, play = pc.SaveGameFileId, pc.GetCurrentPlaythrough()
-        save = getattr(pc, "LastLoadedSaveGame", None)
-        # SaveGameId and LastPlaythroughNumber are transient on the loaded
-        # object. Only the menu cache, when needed, must agree on those fields.
-        if save is None:
-            _require(pc.HasCachedSaveGame() is True)
-            save = pc.GetCachedSaveGame()
-            _require(type(save.SaveGameId) is int and save.SaveGameId == slot
-                     and type(save.LastPlaythroughNumber) is int and save.LastPlaythroughNumber == play)
-        # CharacterClass is the live class read by the host panel. Depending
-        # on replication, PlayerClass may still be empty after Continue.
-        player = getattr(pc, "PlayerClass", None)
-        current = getattr(pc, "CharacterClass", None)
-        selected = _class_path(save.PlayerClassDefinition)
-        _require(player is not None or current is not None)
-        _require(all(_class_path(c) == selected for c in (player, current) if c is not None))
-        # The caller compares this GUID-bound digest with the one from Continua.
-        return _digest(save, slot, play)
+        return _digest(*_loaded_save(pc))
     except Exception:
         return ""
+
+
+def matches_binding(pc, digest, paired, *, in_game=False):
+    """Compare the same save across playthroughs, leaving the selected difficulty intact."""
+    try:
+        _require(type(digest) is str and type(paired) is str and type(in_game) is bool)
+        _require(pc.Class.Name == "WillowPlayerController" and pc.bDeleteMe is False)
+        save, slot, play = _loaded_save(pc) if in_game else _save(pc)
+        # A stale reading is invalid even when it equals the stored binding.
+        _require(digest == _digest(save, slot, play))
+        return paired == digest or any(paired == _digest(save, slot, previous)
+                                       for previous in range(3) if previous != play)
+    except Exception:
+        return False
 
 
 def _key(items):
@@ -99,6 +115,34 @@ def _key(items):
 def _enum(value, expected):
     # PythonSDK can return an IntEnum. False must not stand in for WNT_Internet.
     return isinstance(value, int) and not isinstance(value, bool) and value == expected
+
+
+def _friends(movie, settings):
+    return (settings is not None and settings.Class.Name == "WillowOnlineGameSettings"
+            and not str(settings.Name).startswith("Default__")
+            and _enum(movie.GetNetworkType(settings), 0)  # WNT_Internet
+            and _enum(movie.GetInviteType(settings), 1))  # WIT_FriendsOnly
+
+
+def friends_in_game(pc):
+    """Check all available network settings through the current controller's HUD."""
+    try:
+        _require(pc.Class.Name == "WillowPlayerController" and pc.bDeleteMe is False
+                 and pc.bReturningToMenu is False)
+        world = pc.WorldInfo
+        _require(_enum(world.NetMode, 0) or _enum(world.NetMode, 2))
+        # GetWPCOwner belongs to the frontend. The HUD inherits GetWillowOwner.
+        hud = pc.GetHUDMovie()
+        _require(hud is not None and hud.Class.Name == "WillowHUDGFxMovie"
+                 and not str(hud.Name).startswith("Default__") and hud.GetWillowOwner() == pc)
+        cached = pc.GetOnlineGameSettingsViaDatastore()
+        interface = world.Game.GameInterface
+        live = interface.GetGameSettings(pc.PlayerReplicationInfo.SessionName) if interface is not None else None
+        # Neither an empty result nor a stale friends-only cache may authorize a public game.
+        _require(cached is not None or live is not None)
+        return all(_friends(hud, settings) for settings in (live, cached) if settings is not None)
+    except Exception:
+        return False
 
 
 class Frontend:
@@ -155,12 +199,9 @@ class Frontend:
         _require(provider is not None and provider.Class.Name == _PROVIDER)
         events = tuple(items.IndexToEventId)
         _require(all(type(v) is int for v in events) and events.count(_CONTINUE) == 1)
-        settings = pc.GetOnlineGameSettingsViaDatastore()
-        _require(settings is not None and settings.Class.Name == "WillowOnlineGameSettings"
-                 and not str(settings.Name).startswith("Default__")
-                 and _enum(movie.GetNetworkType(settings), 0)  # WNT_Internet
-                 and _enum(movie.GetInviteType(settings), 1), _FRIENDS)  # WIT_FriendsOnly
-        digest, save = _save(pc)
+        _require(_friends(movie, pc.GetOnlineGameSettingsViaDatastore()), _FRIENDS)
+        save, slot, play = _save(pc)
+        digest = _digest(save, slot, play)
         _require(save.bShowNewPlaythroughNotification is False, "Conferma la difficoltà nel gioco.")
         return digest, save, provider, items
 

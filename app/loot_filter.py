@@ -1,4 +1,4 @@
-"""Blue fallback routes for stock world equipment, planned before a draw.
+"""Blue fallback routes for stock grenade mods, planned before a draw.
 
 This module only reads selectors already accepted by gear_pools. It returns
 ordinary enemy_loot.Link records so authority checks, validation, rollback
@@ -14,19 +14,13 @@ _GRENADES = "gd_itempools.grenademodpools.pool_grenademods"
 _SHIELDS = "gd_itempools.shieldpools.pool_shields_all"
 _CLASS = "gd_itempools.classmodpools.pool_classmod"
 _TIERS = ("01_common", "02_uncommon", "04_rare", "05_veryrare", "06_legendary")
-_GUNS = {
-    "weapons_pistols": ("pistols",),
-    "weapons_launchers": ("launchers",),
-    "weapons_longguns": ("assaultrifles", "shotguns", "smg", "sniperrifles"),
-}
 _WEIGHTS = {
     1: "1_common_raremod", 2: "2_uncommon", 4: "4_rare", 5: "5_veryrare", 6: "6_legendary",
 }
 
 
 def _layouts():
-    # Stock 9218157 layouts. A long-gun selector contains four separate
-    # five-row families. A blue shotgun must never replace a low SMG.
+    # Weapon chest selectors keep their original common/uncommon references.
     yield _GRENADES+"_all", (_GRENADES,), _TIERS, (1,2,4,5,6)
     for epic in (False,True):
         prefix = _CHEST + ("epicchest_" if epic else "weaponchest_")
@@ -35,12 +29,6 @@ def _layouts():
         yield prefix+"grenademods", (_GRENADES,), tiers, weights
         mixed = (_SHIELDS,_GRENADES) if epic else (_SHIELDS,_GRENADES,_CLASS)
         yield prefix+"items", mixed, tiers, (2,4,5,6) if epic else (2,2,4,6)
-        tiers = _TIERS[:4]+("05_veryrare_alien",)
-        if epic:
-            tiers = tiers[1:]+("07_legendarypluspearl",)
-        weights = (2,4,5,5,6) if epic else (2,2,4,6,6)
-        for suffix, families in _GUNS.items():
-            yield prefix+suffix, tuple(enemy._WEAPON+f for f in families), tiers, weights
 
 
 _STOCK = {name:(families,tiers,weights) for name,families,tiers,weights in _layouts()}
@@ -58,8 +46,6 @@ def _routes(s,pool,layout):
         refs = []
         for i,(tier,weight) in enumerate(zip(tiers,weights,strict=True),first):
             name = family+"_"+tier
-            if tier=="07_legendarypluspearl":
-                name = name.replace("gd_itempools.","gd_gladiolus_itempools.")
             child = enemy._child(s,table,i,name)
             ref,_,base,att,init,scale,flags = table.row(s,i)
             check(ref==child.ptr and pool.children[i]==(ref,base,att,init,tier)

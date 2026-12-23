@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/"app"))
-from ingame.server_frontend import Frontend, character
+from ingame.server_frontend import Frontend, character, friends_in_game, matches_binding
 
 
 class Object:
@@ -264,6 +264,134 @@ class ServerFrontendTests(unittest.TestCase):
                     if loaded is None or name not in ("SaveGameFileId", "GetCurrentPlaythrough"):
                         self.assertEqual(actual, "")
             self.assertEqual(character(self.pc), self.expected)
+
+    def test_binding_follows_only_the_paired_save_across_all_three_playthroughs(self):
+        self.add()
+        digests = []
+        for play in range(3):
+            self.save.LastPlaythroughNumber = play
+            digests.append(self.front.inspect(self.pc)[0])
+        self.assertEqual(len(set(digests)), 3)
+        self.pc.SetCurrentPlaythrough = Mock()
+        self.pc.SetCurrentOverpowerLevel = Mock()
+        self.save.LastOverpowerChoice = 3
+        for play, digest in enumerate(digests):
+            self.save.LastPlaythroughNumber = play
+            self.pc.GetCurrentPlaythrough = Mock(return_value=play)
+            for paired in digests:
+                for in_game in (False, True):
+                    with self.subTest(play=play, paired=paired, in_game=in_game):
+                        self.assertTrue(matches_binding(self.pc, digest, paired, in_game=in_game))
+                        if paired != digest:
+                            self.assertFalse(matches_binding(self.pc, paired, paired, in_game=in_game))
+            self.assertEqual(self.save.LastPlaythroughNumber, play)
+            self.assertEqual(self.save.LastOverpowerChoice, 3)
+        self.pc.SetCurrentPlaythrough.assert_not_called()
+        self.pc.SetCurrentOverpowerLevel.assert_not_called()
+        # Continue still requires the exact digest from the latest menu observation.
+        with self.assertRaises(ValueError):
+            self.front.launch(self.pc, digests[0])
+        self.provider.HandleClick.assert_not_called()
+        self.front.launch(self.pc, digests[2])
+        self.provider.HandleClick.assert_called_once_with(0, self.items)
+
+    def test_binding_rejects_other_guid_slot_class_and_malformed_digests(self):
+        self.add()
+        self.save.LastPlaythroughNumber = 1
+        self.pc.GetCurrentPlaythrough = lambda:1
+        self.pc.LastLoadedSaveGame = self.save
+        for obj, field, value in ((self.save.SaveGuid, "A", 10), (self.save, "SaveGameId", 5),
+                                  (self.desc._path_name, "return_value", "GD_Siren.Character.CharClass_Siren")):
+            with self.subTest(field=field), patch.object(obj, field, value):
+                with patch.object(self.pc, "SaveGameFileId", self.save.SaveGameId):
+                    digest = self.front.inspect(self.pc)[0]
+                    self.assertTrue(digest)
+                    self.assertEqual(digest, character(self.pc))
+                    for in_game in (False, True):
+                        self.assertFalse(matches_binding(self.pc, digest, self.expected, in_game=in_game))
+        digest = self.front.inspect(self.pc)[0]
+        for bad in (None, "", Mock(), self.expected.upper(), "a"*64):
+            with self.subTest(bad=bad):
+                self.assertFalse(matches_binding(self.pc, digest, bad))
+                self.assertFalse(matches_binding(self.pc, bad, self.expected, in_game=True))
+        self.save.LastPlaythroughNumber = 3
+        self.pc.GetCurrentPlaythrough = lambda:3
+        self.assertFalse(matches_binding(self.pc, digest, self.expected))
+        self.assertFalse(matches_binding(self.pc, digest, self.expected, in_game=True))
+
+    def test_binding_checks_actual_loaded_controller_even_if_cache_still_matches(self):
+        self.pc.LastLoadedSaveGame = Object("PlayerSaveGame", 30, PlayerClassDefinition=self.desc,
+                                            SaveGuid=SimpleNamespace(A=2**32-1, B=1, C=2, D=3))
+        self.pc.GetCurrentPlaythrough = lambda:2
+        digest = character(self.pc)
+        self.assertTrue(matches_binding(self.pc, digest, self.expected, in_game=True))
+        self.assertFalse(matches_binding(self.pc, digest, self.expected))
+        self.assertFalse(matches_binding(self.pc, self.expected, self.expected, in_game=True))
+        self.pc.LastLoadedSaveGame.SaveGuid.B = 2
+        self.assertFalse(matches_binding(self.pc, character(self.pc), self.expected, in_game=True))
+        self.pc.LastLoadedSaveGame = None
+        self.assertFalse(matches_binding(self.pc, digest, self.expected, in_game=True))
+        self.assertTrue(matches_binding(self.pc, self.expected, self.expected))
+
+    def game_hud(self):
+        live = Object("WillowOnlineGameSettings", 16)
+        interface = SimpleNamespace(GetGameSettings=Mock(return_value=live))
+        self.pc.WorldInfo.Game = SimpleNamespace(GameInterface=interface)
+        self.pc.WorldInfo.NetMode = 2
+        self.pc.PlayerReplicationInfo = SimpleNamespace(SessionName="Game")
+        self.pc.GetFrontendMovie = Mock(side_effect=AssertionError())
+        hud = Object("WillowHUDGFxMovie", 15, GetWillowOwner=lambda:self.pc,
+                     GetNetworkType=Mock(return_value=0), GetInviteType=Mock(return_value=1))
+        self.pc.GetHUDMovie = Mock(return_value=hud)
+        return hud, interface, live
+
+    def test_in_game_friends_checks_every_available_source_through_hud_only(self):
+        hud, interface, live = self.game_hud()
+        class Invite(IntEnum):
+            FriendsOnly = 1
+        hud.GetInviteType.return_value = Invite.FriendsOnly
+        self.assertTrue(friends_in_game(self.pc))
+        self.pc.GetFrontendMovie.assert_not_called()
+        interface.GetGameSettings.assert_called_once_with("Game")
+        for settings in (self.settings, live):
+            hud.GetNetworkType.assert_any_call(settings)
+            hud.GetInviteType.assert_any_call(settings)
+        with patch.object(self.pc, "GetOnlineGameSettingsViaDatastore", return_value=None):
+            self.assertTrue(friends_in_game(self.pc))
+            interface.GetGameSettings.return_value = None
+            self.assertFalse(friends_in_game(self.pc))
+        self.pc.WorldInfo.NetMode = 0
+        self.assertTrue(friends_in_game(self.pc))
+        interface.GetGameSettings.side_effect = RuntimeError("unavailable session")
+        self.assertFalse(friends_in_game(self.pc))
+
+    def test_in_game_friends_rejects_conflicting_or_malformed_settings(self):
+        hud, _, live = self.game_hud()
+        for settings in (live, self.settings):
+            for field, mode, allowed in (("GetInviteType", 0, 1), ("GetInviteType", 2, 1),
+                                         ("GetInviteType", True, 1), ("GetNetworkType", 1, 0),
+                                         ("GetNetworkType", None, 0), ("GetNetworkType", False, 0)):
+                def check(item):
+                    return mode if item is settings else allowed
+                with self.subTest(field=field, mode=mode), patch.object(hud, field, side_effect=check):
+                    self.assertFalse(friends_in_game(self.pc))
+            with patch.object(settings, "Name", "Default__WillowOnlineGameSettings"):
+                self.assertFalse(friends_in_game(self.pc))
+            with patch.object(settings.Class, "Name", "OnlineGameSettings"):
+                self.assertFalse(friends_in_game(self.pc))
+
+    def test_in_game_friends_rejects_wrong_owner_client_and_missing_hud(self):
+        hud, _, _ = self.game_hud()
+        for obj, field, value in ((self.pc, "GetHUDMovie", lambda:None), (self.pc, "bDeleteMe", True),
+                                  (self.pc, "bReturningToMenu", True), (self.pc.WorldInfo, "NetMode", 3),
+                                  (self.pc.WorldInfo, "NetMode", False), (hud, "GetWillowOwner", lambda:object()),
+                                  (hud, "Name", "Default__WillowHUDGFxMovie"),
+                                  (hud.Class, "Name", "FrontendGFxMovie")):
+            with self.subTest(field=field), patch.object(obj, field, value):
+                self.assertFalse(friends_in_game(self.pc))
+        hud.GetNetworkType.assert_not_called()
+        hud.GetInviteType.assert_not_called()
+        self.pc.GetFrontendMovie.assert_not_called()
 
     def test_native_dispatch_cannot_reenter(self):
         self.add()

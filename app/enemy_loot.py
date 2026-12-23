@@ -1,4 +1,4 @@
-"""Use existing blue BL2 branches for ordinary weapon fallbacks and fixed enemy draws.
+"""Use existing blue BL2 branches for non-weapon gear in fixed enemy draws.
 
 Only the ItmPoolDefinition link in a verified stock row can change. Never edit
 an enemy's equipment, a reward, an item instance, a drop count or a target pool.
@@ -140,33 +140,9 @@ def _child(s,table,i,name):
     return child
 
 
-def _regular(s,pool):
-    # Keep the actual weighted draws. If the engine falls back to a zero-weight
-    # row, it still resolves to a blue weapon of the same family.
-    table = _Table.read(s,pool.ptr,pool.cls)
-    name = table.ref.name
-    _check(name==pool.name.casefold() and pool.array==table.header[0]
-           and len(pool.children)==table.header[1])
-    by_tier = {row[-1]:i for i,row in enumerate(pool.children)}
-    _check(len(by_tier)==len(pool.children) and {"01_common","02_uncommon","04_rare"}<=by_tier.keys())
-    j = by_tier["04_rare"]
-    rare = _child(s,table,j,name+"_04_rare")
-    _check(pool.scales[j]>0 and not s._uint(rare.ptr+0x4C)&2)
-    links = []
-    for tier in ("01_common","02_uncommon"):
-        i = by_tier[tier]
-        low = _child(s,table,i,name+"_"+tier)
-        _check(not s._uint(low.ptr+0x4C)&2)
-        _,bal,base,att,init,_,flags = table.row(s,i)
-        _check(flags==1 and low.ptr==pool.children[i][0])
-        links.append(Link(table,i,low,rare,table,j,(bal,base,att,init,0.,flags)))
-    return links
-
-
 def _extra(s,table,witness,tier):
-    # An additional guaranteed green draw can bypass the mixed selector. Match
-    # all five categories to the native blue draw. Keep the quantity, weights
-    # and bDropOnDeath bits (including the special shield row) unchanged.
+    # Validate all five categories, including the native weapon row at
+    # index zero. Only shields, grenades, class mods and relics use blue links.
     _check(table.header[1]==witness.header[1]==len(_KINDS))
     links = []
     for i,kind in enumerate(_KINDS):
@@ -175,24 +151,18 @@ def _extra(s,table,witness,tier):
         rare = _child(s,witness,i,prefix+("03_rare" if i==4 else "04_rare"))
         fields = table.row(s,i)[1:]
         _check(fields==witness.row(s,i)[1:] and fields[-1]==int(i!=1) and fields[-2]>0)
-        links.append(Link(table,i,low,rare,witness,i,fields))
+        if i != 0:
+            links.append(Link(table,i,low,rare,witness,i,fields))
     return links
 
 
-def plan(s,cls,guard,filtered):
-    """Only stock selectors already in the float plan and three enemy-only bonus pools."""
+def plan(s,cls,guard):
+    """Only the three stock enemy-only bonus pools."""
     try:
         _layout(s,cls)
     except (KeyError,*live._ERRORS):
         return ()
     links = []
-    for pool in filtered.values():
-        if pool.ptr in guard.blocked or pool.name.casefold() not in WEAPON_TABLES:
-            continue
-        try:
-            links.extend(_regular(s,pool))
-        except (KeyError,*live._ERRORS):
-            continue
     tables = {}
     for ptr in obj.instances(s,"ItemPoolDefinition"):
         if ptr in guard.blocked or not s._name(ptr).casefold().startswith("pool_gunsandgear_0"):

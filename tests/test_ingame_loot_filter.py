@@ -68,14 +68,15 @@ class FilterTests(unittest.TestCase):
         before = {p:s.children(p) for p in pools.values()}
         status = self.mod.start(self.steam,3,True)
         self.assertIn("Armi 0/7",status)
-        self.assertIn("Casse e granate · 6",status)
-        self.assertEqual(len(s.refs),18)
+        self.assertIn("Mix 6",status)
+        self.assertFalse(s.refs)
         for (epic,kind),p in pools.items():
             rare = 1 if epic else 2
-            expected = before[p][:]
-            for first in range(0,len(expected),5):
-                expected[first:first+rare] = [expected[first+rare]]*rare
-            self.assertEqual(s.children(p),expected)
+            self.assertEqual(s.children(p),before[p])
+            for first in range(0,len(before[p]),5):
+                start = s.arrays[p]+28*first
+                self.assertEqual(s.memory[start:start+28*rare],old[start:start+28*rare])
+                self.assertLess(s._unpack("f",start+28*rare+20)[0],1.)
         s.players = 4
         self.assertIn("×6",self.mod.tick(self.steam))
         self.assertEqual(self.mod.stop(),gp._STOP)
@@ -124,7 +125,7 @@ class FilterTests(unittest.TestCase):
 
     def test_no_links_if_blue_disabled_or_guest_and_rollback_on_host_loss(self):
         s = self.s
-        s.chest()
+        s.draw(_GRENADE+"_All",(_GRENADE,),_TIERS,(1,2,4,5,6))
         old = bytes(s.memory)
         self.mod.start(self.steam,3,False)
         self.mod.stop()

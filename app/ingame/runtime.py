@@ -21,6 +21,7 @@ import teleport
 from deathtrap import PatchError
 from .fast_travel import FastTravel, HostMenu
 from .container_loot import ContainerLoot
+from .dialog_skip import DialogSkip
 from .enemy_drops import EnemyDrops
 from . import arena_gather, hosting
 from .hosting import Hosting
@@ -51,13 +52,14 @@ class Reply:
     hosting_note: str = ""
     fifth: bool = False
     fifth_note: str = ""
+    dialog_skip: bool = False
 
 
 _PLAIN = {"status", "travel", "quick_travel", "quests", "back", "ghost", "narrow", "stop_escape",
           "exit", "stop"}
 _INPUTS = {"farm": (engine.FarmSettings,type(None)), "robot": (deathtrap.Tuning,type(None)),
            "gate": (bool,), "missions": (bool,), "exit_key": (bool,),
-           "hosting": (bool,), "fifth": (bool,),
+           "hosting": (bool,), "fifth": (bool,), "dialog_skip": (bool,),
            "jump": (teleport.Point,), "choose": (bl2_sdk.Quest,), "confirm_exit": (str,)}
 _HOST = "Solo l’host con almeno un compagno può usare questa funzione."
 _STALE = "La selezione è cambiata. Aggiorna l’elenco e scegli di nuovo."
@@ -138,6 +140,8 @@ class Runtime:
         self._busy = self._escape = self._character = ""
         self._role = "waiting"
         self._exit_key = False
+        self._dialog_skip = False
+        self._dialog = DialogSkip()
         self._hosting = self._seat = None
         self.lobby = Lobby()
         self._fast_travel = FastTravel()
@@ -162,7 +166,7 @@ class Runtime:
                 action not in _PLAIN and type(value) not in _INPUTS.get(action,())):
             return False
         if server_session is not None:
-            if (action not in ("hosting","fifth","farm","missions","exit_key") or not value
+            if (action not in ("hosting","fifth","farm","missions","exit_key","dialog_skip") or not value
                     or type(server_session) is not tuple or len(server_session)!=4
                     or not all(type(a) is int and a>0 for a in server_session)):
                 return False
@@ -383,6 +387,23 @@ class Runtime:
         if not (self._busy or self._closing or self._stopping or self._interrupt.is_set()):
             return self._containers.update(get_pc,self._collect_for)
 
+    def _set_dialog_skip(self,enabled):
+        self._dialog_skip = enabled
+        if not enabled:
+            self._dialog.cancel()
+
+    def service_dialog_skip(self,get_pc):
+        """Only PlayerTick may resolve a controller and interact with BL2 dialogue."""
+        if (not self._dialog_skip or self._role not in ("solo","host") or self._closing
+                or self._stopping or self._interrupt.is_set() or self._busy=="dialog_skip"):
+            return
+        try:
+            pc = get_pc()
+        except Exception:
+            return
+        if self._dialog_skip and not (self._closing or self._stopping):
+            self._dialog.tick(pc)
+
     def _active_drops(self):
         if (not self._closing and not self._stopping and not self._interrupt.is_set()
                 and self._role in ("solo","host") and self._busy!="farm"):
@@ -470,10 +491,13 @@ class Runtime:
         hosting_note = self._hosting.note if self._hosting else ""
         notes = tuple(filter(None,(*report.farm.values(),report.gate,report.info,m.last,m.note,
                                    hosting_note,self.lobby.status)))
+        if self._dialog_skip:
+            notes += (f"Salta dialoghi · Richieste inviate a BL2 dall’attivazione · {self._dialog.requests}. "
+                      "Alcune battute possono continuare sui PC dei compagni.",)
         reply = Reply(action,ok,message,self._role,self._character,c.farm_active,c.gate_active,
                       c.missions_active,c.single_active,self._escape,travel,quests,self._robot,
                       ticket,notes,self._exit_key,report.gate,getattr(c,"farm_warning",""),
-                      bool(self._hosting),hosting_note,self.lobby.active,self.lobby.status)
+                      bool(self._hosting),hosting_note,self.lobby.active,self.lobby.status,self._dialog_skip)
         if action=="tick":
             if reply==self._last:
                 return
@@ -499,6 +523,11 @@ class Runtime:
             role,character = bl2_sdk.session_info(data)
             data.update(role=role,character=character,recheck_team=True)
         finally:
+            # A permanent host verifies the same session below, including when
+            # companions join or leave. Never carry the opt-in over to a guest.
+            if self._dialog_skip and (role not in ("solo","host")
+                                      or (role!=self._role and not self._hosting)):
+                self._set_dialog_skip(False)
             self._role,self._character = role,character
             # A failed probe must not leave the previous host's opt-in or
             # selectable rows visible as valid for a future session.
@@ -516,13 +545,15 @@ class Runtime:
                 self._hosting = None
                 self._entry = None
                 self._exit_key = False
+                self._set_dialog_skip(False)
                 if self._core.gate_active:
                     self._core.gate(data,False)
                 raise PatchError("Host permanente OFF. Verifica la nuova partita.") from None
         return data
 
     def _monitoring(self):
-        return self._core.active or self._exit_key or self._hosting is not None or self.lobby.active
+        return (self._core.active or self._exit_key or self._dialog_skip
+                or self._hosting is not None or self.lobby.active)
 
     def _monitor(self):
         c = self._core
@@ -596,6 +627,7 @@ class Runtime:
     def _stop(self,action,problem=""):
         self._entry = None
         self._exit_key = False
+        self._set_dialog_skip(False)
         self._hosting = None
         self._ticket = self._travel = self._quests = None
         problems = [problem] if problem else []
@@ -667,7 +699,7 @@ class Runtime:
             self._emit(action,c.single.stop())
             return
         disabling = (action=="farm" and value is None) or (
-            action in ("gate","missions","exit_key","hosting","fifth") and not value)
+            action in ("gate","missions","exit_key","hosting","fifth","dialog_skip") and not value)
         if not disabling:
             if action in ("gate","exit","confirm_exit","exit_key","assist_exit"):
                 _check(self._role=="host",_HOST)
@@ -677,6 +709,9 @@ class Runtime:
             self._emit(action,self._set_hosting(data,value))
         elif action=="fifth":
             self._emit(action,self._seat_request(value,data))
+        elif action=="dialog_skip":
+            self._set_dialog_skip(value)
+            self._emit(action,"Salta dialoghi ON. I filmati restano attivi." if value else "Salta dialoghi OFF.")
         elif action in ("gate","farm","missions"):
             if action=="gate":
                 self._entry = None

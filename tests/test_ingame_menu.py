@@ -115,6 +115,7 @@ class NativeMenuTests(unittest.TestCase):
                       ("Spostamenti","Noclip e sblocco","Passaggio stretto"),
                       ("Spostamenti","Cambio mappa","Verifica"),
                       ("Spostamenti","Cambio mappa","Viaggio con E"),
+                      ("Missioni e gestione","Salta dialoghi"),
                       ("Missioni e gestione","Missioni secondarie","Proposte"),
                       ("Missioni e gestione","Missioni secondarie","Accetta in dialogo")):
             with self.subTest(route=route):
@@ -123,6 +124,26 @@ class NativeMenuTests(unittest.TestCase):
                 self.assertIn("host",page.message)
                 self.assertNotIn("Conferma",page.buttons)
                 self.request.assert_not_called()
+
+    def test_dialog_skip_f8_five_five_toggles_directly_independent_of_missions(self):
+        for role in ("solo","host"):
+            with self.subTest(role=role):
+                self.start(role,missions=True)
+                more = self.display(self.m.select(4))
+                self.assertEqual(more.buttons[4],"Salta dialoghi  ·  OFF")
+                self.assertIn("filmati",more.tips[4])
+                self.m.select(4)
+                self.request.assert_called_once_with("dialog_skip",True)
+                more = self.display(self.answer("dialog_skip",role,missions=True,dialog_skip=True))
+                self.assertEqual(more.buttons[4],"Salta dialoghi  ·  ON")
+                status = self.click("Stato delle mod")
+                self.assertIn("Salta dialoghi ON",status.message)
+                self.assertIn("Missioni automatiche ON",status.message)
+                self.m.back()
+                self.m.select(4)
+                self.request.assert_called_with("dialog_skip",False)
+                more = self.display(self.answer("dialog_skip",role,missions=True))
+                self.assertEqual(more.buttons[4],"Salta dialoghi  ·  OFF")
 
     def test_guest_cannot_arm_permanent_host_or_fifth_slot_from_f8(self):
         for index,label in enumerate(("Host permanente","Quinto giocatore")):
@@ -172,6 +193,9 @@ class NativeMenuTests(unittest.TestCase):
 
     def test_farm_single_button_fixed_preset_shows_actual_state(self):
         page = self.start("solo")
+        self.assertIn("armi bianche e verdi",page.tips[0])
+        self.assertIn("dal blu in su",page.tips[0])
+        self.assertIn("Bottino casuale extra",page.tips[0])
         self.assertEqual(page.buttons[:3],("Nemici e bottino ×3  ·  OFF","Raduno con un giocatore  ·  OFF",
                                            "Deathtrap ×100  ·  OFF"))
         self.click("Nemici e bottino")
@@ -191,6 +215,9 @@ class NativeMenuTests(unittest.TestCase):
             self.request.assert_not_called()
         page = self.start(line="bl2 farm on")
         self.assertEqual(page.buttons,("Annulla","Conferma"))
+        self.assertIn("armi bianche e verdi",page.message)
+        self.assertIn("dal blu in su",page.message)
+        self.assertIn("bottino casuale extra",page.message)
         self.assertIn("squadra",page.message)
         self.click("Annulla")
         self.request.assert_not_called()

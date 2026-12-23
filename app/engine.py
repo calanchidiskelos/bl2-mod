@@ -98,7 +98,7 @@ class Engine:
             return ""
         if self._load_until is not None:
             return "Caricamento della mappa. Controlli in attesa."
-        labels = {"loot":"bottino e filtro Blu+", "chance":"rilascio standard",
+        labels = {"loot":"bottino e filtro Blu+ (armi escluse dal filtro)", "chance":"rilascio standard",
                   "enemies":"nemici", "collect":"raccolta"}
         missing = [title for name,title in labels.items()
                    if name in self._notes and not self._mods[name].active]
@@ -584,7 +584,9 @@ class EnginePanel:
         if choice is not None:
             flag = lambda x: "sì" if x else "no"
             prompt = (f"Nemici comuni ×{choice.enemies}  ·  Varianti con Badass {flag(choice.variants and choice.enemies > 1)}\n"
-                      f"Equipaggiamento ×{choice.loot}  ·  Dal blu in su {flag(choice.randomize)}\n"
+                      f"Equipaggiamento ×{choice.loot}  ·  Bottino casuale {flag(choice.randomize)}\n"
+                      "Le armi possono essere bianche o verdi anche nelle casse e nei bonus. "
+                      "Con il bottino casuale, il filtro Blu+ vale per gli altri tipi di equipaggiamento.\n"
                       f"Equipaggiamento standard al 15% {flag(choice.loot > 1)}\n"
                       f"Raccolta al contatto {flag(choice.collect)}\n\n"
                         "A ×2 e ×3 ogni compagno aggiunge 1 al valore di base, fino a ×6. "

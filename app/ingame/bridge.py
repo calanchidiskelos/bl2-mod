@@ -488,6 +488,7 @@ class Bridge:
             self.log.info("BL2 Mod | Raduno | "+str(check))
             self._notice(str(check))
         if not (self.controls.opened or self.menu.visible or self.target or self.pending):
+            self.runtime.service_dialog_skip(self._pc)
             note = self.runtime.service_loot(self._pc)
             if note:
                 self.log.info("BL2 Mod | "+str(note))

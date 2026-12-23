@@ -1,25 +1,37 @@
-# BL2 Mod 0.8.16 · Prova server
+# BL2 Mod Server 0.8.17
 
-Menu interno sperimentale per **Borderlands 2 su Steam, Windows, build 9218157**. Il desktop serve per installare, verificare, aggiornare e rimuovere i file. Durante la partita basta avviare il gioco da Steam.
+Menu interno sperimentale per **Borderlands 2 su Steam, Windows, build 9218157**. Sul PC che ospita la partita usa **BL2 Mod Server 0.8.17**. Per l’installazione standard sul PC di gioco resta disponibile la **0.8.11**. Le due versioni hanno strumenti di aggiornamento separati.
 
 ## Server su un secondo PC
 
-Per la prova con gli amici usa la versione **0.8.16** sul server. **F8** apre il menu interno. Se il desktop remoto intercetta i tasti funzione, usa **Ins** mentre il monitor è collegato.
+**BL2-Mod-Server-0.8.17.exe** installa le mod e controlla la partita. Lascia aperti Steam, la sessione Windows, il monitor e BL2 sul server. Puoi scollegare il desktop remoto e spegnere il PC da cui giochi. Il personaggio dell’host occupa un posto e resta vulnerabile. Lascialo al sicuro.
 
-Dopo un cambio mappa, la 0.8.16 aspetta che la nuova zona sia stabile per due secondi e verifica la partita e il personaggio abbinato. Se il caricamento ha spento delle mod, prova a riattivare una volta quelle del profilo che erano accese. Rispetta le disattivazioni manuali. Se **Nemici e bottino** funziona solo in parte, il monitor lo segnala. Gli abbinamenti precedenti restano validi.
+### Primo avvio e abbinamento
 
-Se entri a mano senza aver abbinato il personaggio, usa **Salva ed esci** per tornare al menu principale. In cooperativa questo scollega gli ospiti.
+1. Con BL2 chiuso, apri Steam con il profilo del server. Avvia il monitor, verifica il percorso e conferma **Installa BL2 Mod** o **Aggiorna BL2 Mod**. Il monitor lascia intatti i comandi della console. In caso di conflitti o vecchi file si ferma.
+2. Premi **Avvia host**. Al menu principale scegli un personaggio già salvato e la difficoltà. Verifica la spunta su **Opzioni di rete → Modalità rete → Solo amici online** e torna al menu principale senza premere **Continua**.
+3. Torna al monitor e premi **Abbina personaggio**. Verifica il numero di salvataggio e conferma. Dopo alcuni secondi la mod chiede a BL2 di continuare. Se il gioco chiede conferma della difficoltà, rispondi sul server.
+4. Verifica lo stato nel monitor e in **F8**. Se il desktop remoto intercetta i tasti funzione, usa **Ins** mentre il monitor è collegato.
 
-**BL2-Mod-Server-0.8.16.exe** è il programma portatile per il PC che ospita la partita. Include l’installazione delle mod e il monitor. La copia di Steam, la sessione Windows e BL2 devono rimanere aperti su quel PC. Puoi scollegare il desktop remoto e spegnere il PC da cui giochi. Il personaggio dell’host occupa un posto, resta vulnerabile e può subire danni. Lasciarlo al sicuro è compito di chi gestisce la partita.
+Se entri in partita prima di abbinare il personaggio, usa **Salva ed esci** per tornare al menu principale. In cooperativa questo scollega gli ospiti.
 
-1. Con BL2 chiuso, apri Steam con il profilo del server. Avvia il programma, verifica il percorso e conferma **Installa BL2 Mod** o **Aggiorna BL2 Mod**. Il monitor lascia intatti i comandi della console. In caso di conflitti o vecchi file si ferma.
-2. Premi **Avvia host**. Al menu principale scegli un personaggio già salvato e la difficoltà. Verifica la spunta su **Opzioni di rete → Modalità rete → Solo amici online** e torna al menu principale senza premere Continua. Il monitor controlla la spunta anche prima dell’avvio automatico e si ferma se la modalità è diversa. Gli amici del profilo del server potranno entrare e contribuire alla progressione. Se serve un nuovo personaggio, crealo e salvalo manualmente prima di configurare il server.
-3. Torna al monitor e premi **Abbina personaggio**. Verifica il numero di salvataggio e conferma. Dopo alcuni secondi stabili la mod chiede al gioco di continuare. Se BL2 mostra richieste, gestiscile dal desktop remoto. Il programma lascia a te la scelta della rete e del personaggio. Se i dati cambiano, attende il ripristino delle scelte corrette. Per scegliere un altro personaggio chiudi BL2 e usa **Rimuovi abbinamento**.
-4. Verifica lo stato nel monitor e in **F8**. Si attivano Host permanente, quinto posto sperimentale, Nemici e bottino e accettazione delle secondarie nei dialoghi dell’host. All’ingresso di un compagno si aggiungono il raduno e il viaggio con E. Deathtrap resta spento. F7, teletrasporto e sblocco richiedono un’azione dell’host. Gli effetti di gruppo funzionano per le meccaniche compatibili. Il quinto posto e la ripresa automatica richiedono una prova in gioco.
+### Riprendere la partita
+
+L’abbinamento resta valido a tutte e tre le difficoltà. Puoi usare la stessa Gaige con lo **stesso salvataggio**, anche dopo un cambio di difficoltà. BL2 gestisce la scelta della difficoltà e i livelli OP. Un’altra Gaige su un salvataggio diverso richiede un nuovo abbinamento. Per cambiare personaggio chiudi BL2 e usa **Rimuovi abbinamento**.
+
+Premi sempre **Avvia host** nel monitor. Se poi premi **Continua** a mano, il monitor può riconoscere la partita solo nella copia di BL2 che ha avviato. Prima di attivare il profilo verifica il personaggio, il salvataggio e **Solo amici online**. Se la verifica resta in attesa, chiudi F8 e gli altri menu, torna a piedi e controlla il messaggio nel monitor. Il monitor lascia a te la scelta della rete.
+
+### Mod automatiche sul server
+
+- **Host permanente**, **quinto posto sperimentale** e **Nemici e bottino** si attivano insieme all’accettazione delle secondarie nei dialoghi dell’host. Con il primo ospite si aggiungono **Raduno con un giocatore** e **Viaggio con E**. Deathtrap resta spento. F7, teletrasporto e sblocco richiedono un’azione dell’host.
+- **Salta dialoghi** è sperimentale e si attiva con il profilo del server. Per disattivarlo premi **F8 → 5 → 5**. La mod chiede a BL2 di terminare le singole battute riconosciute, comprese quelle ECHO. Esclude i filmati. In **F8 → 5 → 2 → Resoconto delle mod** l’ultima voce conta le richieste inviate a BL2 dall’attivazione. Il gioco può ignorare una richiesta e i compagni possono ancora sentire alcune voci sul proprio PC. Le pause previste dagli script di missione possono durare anche dopo la fine della battuta.
+- **Nemici e bottino** mantiene le estrazioni casuali. Se le tabelle originali di BL2 lo consentono, puoi trovare **armi bianche e verdi** anche nei bonus dei nemici e nelle casse. Il filtro dal blu in su resta attivo per scudi, mod granata, mod di classe e reliquie nelle tabelle compatibili. Restano protetti i rilasci di missione riconosciuti.
+
+Dopo un cambio mappa il monitor attende due secondi di stabilità e verifica la partita e il personaggio. Se il caricamento ha spento delle mod, prova una volta a riattivare quelle del profilo che erano accese. Rispetta le disattivazioni manuali e segnala se **Nemici e bottino** funziona solo in parte. Il quinto posto, la ripresa automatica e il salto dei dialoghi richiedono una prova in gioco.
 
 Il monitor riconosce alcuni arresti anomali e chiede a Steam fino a tre riavvii, dopo 15, 45 e 120 secondi. Una chiusura volontaria, un blocco senza uscita, il ritorno al menu o una disconnessione richiedono un intervento. **Ferma monitor** lascia aperto BL2 con le mod correnti. Per spegnerle usa **F8 → 5 → 3**. Se Windows viene riavviato, accedi e riapri il monitor. Avviando il gioco direttamente da Steam le mod partono spente.
 
-L’abbinamento risiede in `%LOCALAPPDATA%\BL2 Mod\Server` come impronta del personaggio e della partita. Il monitor comunica solo con il processo avviato nella sessione locale. Non richiede password, porte aggiuntive o un servizio di rete. Host permanente controlla il salvataggio **più recente sul disco** all’attivazione e ogni 15 minuti fino a otto copie distinte per attivazione. Se usi più profili, il file più recente può essere di un altro personaggio. Conserva una copia separata dei salvataggi importanti.
+Il monitor conserva l’impronta del personaggio abbinato in `%LOCALAPPDATA%\BL2 Mod\Server`. Il collegamento locale con BL2 non richiede password, porte aggiuntive o un servizio di rete. Host permanente controlla il salvataggio **più recente sul disco** all’attivazione e ogni 15 minuti fino a otto copie distinte per attivazione. Se usi più profili, il file più recente può essere di un altro personaggio. Conserva una copia separata dei salvataggi importanti.
 
 ### Notifiche Telegram facoltative
 
@@ -27,14 +39,22 @@ L’abbinamento risiede in `%LOCALAPPDATA%\BL2 Mod\Server` come impronta del per
 2. Invia nella chat privata del bot il comando `/start` seguito dal codice mostrato. Il pulsante **Copia** copia il comando completo. Entro dieci minuti premi **Collega e attiva** nel monitor. La verifica richiede un solo mittente privato corrispondente. Se il bot usa già un webhook o ci sono troppi messaggi in attesa, il monitor interrompe l’abbinamento e lascia intatte le altre configurazioni.
 3. Premi **Invia prova**. Il monitor conserva il collegamento in Gestione credenziali di Windows per il profilo corrente su quel PC. **Scollega** spegne gli avvisi e rimuove la credenziale locale. Per revocare il token del bot usa [@BotFather](https://t.me/BotFather).
 
-Il monitor invia avvisi per l’avvio effettivo della partita, per le mod spente o parziali e il profilo sospeso dopo 20 secondi, per la mancata risposta di BL2 dopo 45 secondi e per i caricamenti oltre due minuti. Notifica anche gli arresti anomali riconosciuti, i tentativi di riavvio e la ripresa della partita. Raggruppa le segnalazioni ripetute. Usa testi predefiniti e indica solo le mod riconosciute. La chat non comanda il gioco. Il monitor deve restare aperto e connesso a Internet. Un messaggio non consegnato viene segnalato nel monitor. Se l’intero PC si spegne, il bot sullo stesso PC non può avvisare.
+Il monitor avvisa quando la partita è effettivamente iniziata, dopo un arresto anomalo riconosciuto, durante i tentativi di riavvio e alla ripresa. Per evitare avvisi durante i passaggi normali aspetta che il problema persista.
+
+| Attesa | Quando arriva l’avviso |
+| --- | --- |
+| 20 secondi | L’avvio richiede un intervento sulla rete, sul personaggio, sulla difficoltà o sui menu. Vale anche per il profilo sospeso e le mod spente o parziali. |
+| 45 secondi | BL2 non invia dati validi al monitor. |
+| 2 minuti | Il monitor attende ancora il menu principale con **Continua** disponibile o il caricamento della mappa. |
+
+Il monitor raggruppa gli avvisi ripetuti e usa testi predefiniti. La chat non comanda il gioco. Il monitor deve restare aperto e connesso a Internet. Segnala nella finestra eventuali problemi di consegna. Se l’intero PC si spegne, il bot sullo stesso PC non può avvisare.
 
 ### Aggiornare il monitor da GitHub
 
-1. Scarica [Updater-Server.exe](https://github.com/calanchidiskelos/bl2-mod/releases/download/server-v0.8.16/Updater-Server.exe) una volta sul PC host. Tienilo nella stessa cartella di **BL2-Mod-Server-0.8.16.exe** e conserva i nomi originali. Se manca il monitor, puoi scaricarlo anche da una cartella vuota con il solo updater.
+1. Scarica [Updater-Server.exe](https://github.com/calanchidiskelos/bl2-mod/releases/download/server-v0.8.17/Updater-Server.exe) una volta sul PC host. Tienilo nella stessa cartella di **BL2-Mod-Server-0.8.17.exe** e conserva i nomi originali. Se manca il monitor, puoi scaricarlo anche da una cartella vuota con il solo updater.
 2. Apri **Updater-Server.exe**. Il controllo usa il profilo GitHub CLI del PC host con accesso al repository privato. Per accedere, apri un nuovo terminale sul server e usa [gh auth login](https://cli.github.com/manual/gh_auth_login) con `gh auth login --hostname github.com --web`. In alternativa seleziona **Usa token temporaneo** e inserisci sul server un token GitHub fine-grained limitato a `calanchidiskelos/bl2-mod`, con **Contents** in sola lettura. Premi **Verifica**. L’updater tiene il token in memoria per questa operazione. Evita di condividere il token o di salvarlo nella cartella del programma.
 3. Confronta la versione locale con quella disponibile. **Aggiorna** scarica il nuovo monitor accanto al precedente, verifica dimensioni e SHA-256 e conserva gli altri file. Questo passaggio si può fare anche durante una partita. Il controllo parte solo quando apri l’updater o premi **Verifica**.
-4. Quando puoi interrompere la sessione, salva e chiudi BL2 sul server e chiudi il vecchio monitor. Premi **Apri monitor**. Se serve aggiornare il menu F8 in Steam, conferma **Aggiorna BL2 Mod** dal nuovo monitor, quindi **Avvia host**. Il personaggio rimane abbinato.
+4. Quando puoi interrompere la sessione, salva e chiudi BL2 sul server e chiudi il vecchio monitor. Premi **Apri monitor**. Se necessario, conferma **Aggiorna BL2 Mod** per aggiornare anche i file della mod in Steam. Il personaggio rimane abbinato. Quando la finestra **Server 0.8.17** indica **BL2 Mod verificato**, puoi premere **Avvia host**.
 
 Lo stesso repository privato ospita due tipi di release. Per pubblicare un aggiornamento del monitor compila con `python build_setup.py --server percorso-archivio-willow2 cartella-output` e `python build_setup.py --server-updater cartella-output`. Dopo i test crea una release stabile **senza contrassegnarla come ultima** (`--latest=false`) con tag `server-vX.Y.Z`, file `BL2-Mod-Server-X.Y.Z.exe` e `Updater-Server.exe`. L’updater sceglie la versione server stabile più alta. La release più recente per **Updater.exe** sul PC di gioco mantiene il tag `vX.Y.Z` e i suoi pacchetti separati. I singoli commit e le bozze non attivano aggiornamenti.
 
@@ -66,13 +86,13 @@ Per una verifica senza modifiche usa `BL2-Mod-Setup-0.8.11.exe --check`. Il form
 
 Il caricatore locale, UnrealSDK e Python vengono caricati nel processo del gioco. BL2 Mod fornisce il codice di avvio e il menu. Il gestore Willow2 e le altre mod dell’archivio rimangono esclusi. L’installazione usa i percorsi `Binaries\Win32`, `Binaries\Win32\Plugins` e `sdk_mods`. L’eseguibile e i pacchetti originali di BL2 restano invariati. Durante la partita le mod attive possono cambiare dati in memoria e influire sui progressi salvati dal gioco.
 
-## Interruttori F8
+## Interruttori F8 della versione standard 0.8.11
 
 Le mod partono **OFF**. Premi il numero accanto a una voce per attivarla, disattivarla o aprirla. Puoi anche usare le frecce e **Invio** oppure fare clic sulla voce. Per le azioni con conferma, il numero seleziona la risposta e **Invio** la conferma. **Esc** torna indietro e **F8** chiude il pannello. In cooperativa solo l’host può attivare le modifiche. Prima di attivarle avvisa la squadra.
 
 F8 usa la freccia di Windows quando è visibile. Quando BL2 la nasconde, muovendo il mouse compare una freccia bianca con bordo scuro nel pannello. Il pannello usa il carattere dei sottotitoli da 33 pixel ridotto alla dimensione della voce. Se manca, prova il font dell’HUD e limita l’ingrandimento dei caratteri di riserva. Le dimensioni dei sottotitoli e dell’interfaccia del gioco restano invariate.
 
-- **Nemici e bottino ×3** unisce aumento dei nemici comuni, varianti, estrazioni di equipaggiamento, filtro casuale dal blu in su e raccolta automatica delle risorse compatibili. Il profilo è fisso. Le vecchie preferenze del programma desktop vengono ignorate.
+- **Nemici e bottino ×3** aumenta i nemici comuni e le varianti, aggiunge estrazioni di equipaggiamento e raccoglie le risorse compatibili. Nella 0.8.11 il filtro dal blu in su comprende le armi. Sul server 0.8.17 le armi possono essere anche bianche o verdi. Il profilo è fisso. Le vecchie preferenze del programma desktop vengono ignorate.
 - **Raduno con un giocatore** si attiva con **F8 → 2** dall’host in gruppi da 2 a 4, oppure da 5 con il quinto posto attivo. Con ON basta un giocatore. Con OFF servono tutti. Se l’host o un compagno è già dentro, la mod chiede una volta a BL2 di ricontrollare l’ingresso nei punti compatibili. Se un compagno è fuori e il gioco prevede la disattivazione all’uscita, OFF fa ricontrollare anche il pulsante già abilitato. Le fasi già avviate restano attive. In pausa, riprendi entro 30 secondi. Durante la guida la ricerca dei nuovi punti si sospende. Al cambio di mappa la mod attende fino a un minuto e verifica di nuovo l’host e la zona. Se perde l’host o la sessione, si disattiva e indica il motivo nel pannello.
 - **Deathtrap** porta a ×100 salute e danni dalla prossima evocazione. La velocità rimane normale. Serve Gaige nella squadra e il file originale di Deathtrap.
 
@@ -122,7 +142,7 @@ Le tabelle condivise modificate dall’host si applicano anche se il colpo final
 
 ## Cooperativa sperimentale
 
-Apri **F8 → 5 → 4** dopo aver caricato la mappa. Per la prima prova usa **Solo invito** e invita gli amici dopo aver scelto le opzioni. Sono indipendenti. L’host attiva le mod e conserva l’uso esclusivo del teletrasporto con F7, F8 o T. Nessuna opzione cambia la privacy della lobby.
+Apri **F8 → 5 → 4** dopo aver caricato la mappa. Per una prova manuale con la versione standard puoi usare **Solo invito** e invitare gli amici dopo aver scelto le opzioni. Sul server con il monitor usa **Solo amici online**. L’host attiva le mod e conserva l’uso esclusivo del teletrasporto con F7, F8 o T. Nessuna opzione cambia la privacy della lobby.
 
 ### 1 · Host permanente
 

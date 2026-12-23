@@ -61,7 +61,7 @@ def _preview(key,choice,count):
     if key=="farm on":
         enemies = live.group_multiplier(choice.enemies,count)
         loot = live.group_multiplier(choice.loot,count)
-        flags = [label for label,value in (("blu+",choice.randomize),("raccolta",choice.collect),
+        flags = [label for label,value in (("armi casuali, altri oggetti Blu+",choice.randomize),("raccolta",choice.collect),
                  ("varianti",choice.variants and enemies>1)) if value]
         text = f"Nemici ×{enemies}  ·  Bottino ×{loot}  ·  Backup del salvataggio"
         if flags:

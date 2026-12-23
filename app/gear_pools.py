@@ -40,8 +40,8 @@ _LOW = {"01_common", "02_uncommon"}
 _WEAPONS = "gd_itempools.weaponpools.pool_weapons_"
 _PISTOLS, _SMG = _WEAPONS+"pistols", _WEAPONS+"smg"
 _CHESTS = "gd_itempools.treasure_chestpools.pool_"
-_CHECK_FILTER = {_WEAPONS+"all", _PISTOLS, _SMG, _CHESTS+"weaponchest_weapons_pistols",
-                 _CHESTS+"epicchest_weapons_pistols"}
+_CHECK_WEAPONS = {_WEAPONS+"all", _PISTOLS, _SMG, _CHESTS+"weaponchest_weapons_pistols",
+                  _CHESTS+"epicchest_weapons_pistols"}
 # These source tables are observed only. Never include them in _PARENT.
 _LOCKERS = {"gd_itempools.lootablepools.pool_locker_items":(_PISTOLS,),
             "gd_itempools.lootablepools.pool_locker_items_smgsandpistols":(_PISTOLS,_SMG)}
@@ -66,6 +66,11 @@ def _check(ok):
         raise PatchError(_UNSAFE)
 
 
+def _weapons(name):
+    # Only for paths accepted by _PARENT / _CHILD, including Iris and chests.
+    return "_weapons_" in name.casefold()
+
+
 def _tier(s, ptr, name, child):
     path = objects.path(s,child).casefold()
     family = name.casefold()
@@ -79,6 +84,7 @@ def _tier(s, ptr, name, child):
         return tier
     match = _CHILD.fullmatch(path)
     _check(match and (not path.startswith("gd_gladiolus_") or match[1] == "07_legendarypluspearl"))
+    _check(_weapons(family) == _weapons(path))
     return match[1]
 
 
@@ -279,7 +285,11 @@ def plan(s, quantity, blue, lockers=None, guard=None):
                     # Dynamic quantity is independent of rarity.
                     pass
             if blue:
-                changes.extend(_Change(pool,i,v,0.) for i,v in pool.low.items())
+                # Both the stock roll and the bonus use these same selectors.
+                # Preserve native common/uncommon weapon rows, including zero
+                # weights. Continue mixing higher tiers where the map has them.
+                if not _weapons(pool.name):
+                    changes.extend(_Change(pool,i,v,0.) for i,v in pool.low.items())
                 changes.extend(_Change(pool,i,pool.scales[i],wanted)
                                for i,(_,wanted) in pool.targets.items() if pool.scales[i] != wanted)
         except live._ERRORS:
@@ -364,27 +374,33 @@ def _accessories(s,cls,sources,filtered,guard):
     return tuple(changes),tuple(links)
 
 
-def _containers_verified(s, changes, lockers, current, *, dumpster=False):
-    # A mix-only adjustment does not prove that the filter ran. Require
-    # ownership of low-tier edits AND no positive low rows on re-reading.
-    filtered = {c.pool.name.casefold(): c.pool for c in changes
-                if c.row in c.pool.low and c.wanted == 0.}
+def _weapon_pools(s, changes, current):
+    # Count routes whose quantity or higher-tier mix we manage. Unowned
+    # common/uncommon rows must still match the map's original weights.
+    pools = {c.pool.ptr:c.pool for c in changes if _weapons(c.pool.name)}
+    by_name = {}
+    for pool in pools.values():
+        name = pool.name.casefold()
+        observed = current[pool.ptr] if current is not None else pool.validate_children(s,applied=True)
+        if name in by_name or not pool.low or observed.low != pool.low:
+            by_name[name] = None
+        else:
+            by_name[name] = pool
+    return {name:pool for name,pool in by_name.items() if pool is not None}
+
+
+def _containers_verified(s, weapons, lockers, *, dumpster=False):
     sources = {_DUMPSTER:_DUMPSTER_GUNS} if dumpster else _LOCKERS
-    expected = set(_DUMPSTER_GUNS) if dumpster else _CHECK_FILTER
-    if not (expected <= filtered.keys() and sources.keys() <= lockers.keys()):
+    expected = set(_DUMPSTER_GUNS) if dumpster else _CHECK_WEAPONS
+    if not (expected <= weapons.keys() and sources.keys() <= lockers.keys()):
         return False
     try:
-        for name in expected:
-            pool = filtered[name]
-            observed = current[pool.ptr] if current is not None else pool.validate_children(s, applied=True)
-            if observed.low:
-                return False
         # Reuse the references from the initial scan. A locker can also
         # offer non-weapons. Its pistol links can have bDropOnDeath cleared.
         for name, destinations in sources.items():
             index, ptr = lockers[name]
             _check(s._object(index) == ptr and s._uint(ptr+0x20) == index
-                   and s._uint(ptr+0x34) == filtered[_PISTOLS].cls
+                   and s._uint(ptr+0x34) == weapons[_PISTOLS].cls
                    and objects.path(s, ptr).casefold() == name)
             address, count, cap = s._unpack("III", ptr+_ROWS)
             _check(1 <= count <= cap <= 128 and address >= 65536 and address % 4 == 0)
@@ -395,23 +411,17 @@ def _containers_verified(s, changes, lockers, current, *, dumpster=False):
                 child,balance,_,_,_,scale,_ = s._unpack("IIfIIfI", address+i*_STRIDE)
                 if child and not balance and math.isfinite(scale) and scale > 0.:
                     children.add(child)
-            _check(all(filtered[dest].ptr in children for dest in destinations))
+            _check(all(weapons[dest].ptr in children for dest in destinations))
         return True
     except (KeyError, *live._ERRORS):
         return False
 
 
-def _junk_verified(s,changes,sources,current):
+def _junk_verified(s,weapons,sources):
     # StandardPile uses Nest_Items[2] -> GunsAndGear[0] -> Weapons_All.
     # Do not infer the rarity of relics or other non-weapon draws from that.
     try:
-        pools = {c.pool.ptr:c.pool for c in changes if c.row in c.pool.low
-                 and c.wanted==0. and c.pool.name.casefold()==_WEAPONS+"all"}
-        if len(pools)!=1:
-            return False
-        pool = next(iter(pools.values()))
-        observed = current[pool.ptr] if current is not None else pool.validate_children(s,applied=True)
-        _check(not observed.low)
+        pool = weapons[_WEAPONS+"all"]
         for name,count,row,target in ((_NEST,5,2,sources[_GEAR][1]),(_GEAR,12,0,pool.ptr)):
             index,ptr = sources[name]
             table = enemy_loot._Table.read(s,ptr,pool.cls)
@@ -451,25 +461,26 @@ class GearPools:
             parts.append(f"Munizioni in base alle scorte {len(self._ammo)//2}/3 liste")
         if self._blue:
             balanced = len({c.pool.index for c in self._changed if c.row in c.pool.targets})
-            verified = _containers_verified(s, self._changed, self._lockers, current)
+            weapons = _weapon_pools(s, self._changed, current)
+            verified = _containers_verified(s, weapons, self._lockers)
             regular = {link.table.ref.name for link in self._links if link.regular}
-            weapons = regular & enemy_loot.WEAPON_TABLES
+            families = weapons.keys() & enemy_loot.WEAPON_TABLES
             bonus = {link.table.ref.ptr for link in self._links if not link.regular
                      and link.table.ref.name not in (_GEAR,_GROUP_GEAR)}
-            parts.extend((f"Blu+ {filters}", f"Mix {balanced}", f"Armi {len(weapons)}/7",
+            parts.extend((f"Altri oggetti Blu+ {filters}", f"Mix {balanced}", f"Armi {len(families)}/7",
                           f"Extra {len(bonus)}/3",
                           "Casse e armadietti ✓" if verified else "Casse e armadietti parziali"))
-            if regular-weapons:
-                parts.append(f"Casse e granate · {len(regular-weapons)} tabelle")
+            if regular:
+                parts.append(f"Casse e granate · {len(regular)} tabelle")
             if self._mix:
                 parts.append(f"Reliquie e mod di classe · {len(self._mix)//2} tabelle, livello richiesto invariato")
             if _DUMPSTER in self._lockers:
-                guns = _containers_verified(s,self._changed,self._lockers,current,dumpster=True)
+                guns = _containers_verified(s,weapons,self._lockers,dumpster=True)
                 parts.append("Armi nei cassonetti ✓" if guns else "Armi nei cassonetti parziali")
             if _NEST in self._lockers or _GEAR in self._lockers:
-                guns = _junk_verified(s,self._changed,self._lockers,current)
+                guns = _junk_verified(s,weapons,self._lockers)
                 parts.append("Armi nei mucchi ✓" if guns else "Armi nei mucchi parziali")
-            if current and any(p.low for p in current.values()):
+            if current and any(p.low and not _weapons(p.name) for p in current.values()):
                 parts.insert(0,"Filtro parziale")
         else:
             parts.append("Blu+ spento")
@@ -575,7 +586,7 @@ class GearPools:
                     ammo = standard_ammo.plan(s,guard,money)
                     big = standard_money.plan_big(s,guard,money)
                     filtered = {c.pool.ptr:c.pool for c in changes if c.row in c.pool.low}
-                    links = enemy_loot.plan(s,_layout(s),guard,filtered) if blue and changes else ()
+                    links = enemy_loot.plan(s,_layout(s),guard) if blue and changes else ()
                     mix = ()
                     if blue and filtered:
                         links += loot_filter.plan(s,_layout(s),guard,filtered)

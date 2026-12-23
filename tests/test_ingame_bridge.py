@@ -125,6 +125,20 @@ class BridgeTests(unittest.TestCase):
         self.now += .1
         self.fire("PlayerTick")
 
+    def test_dialog_skip_runs_on_game_tick_outside_panel_and_map_preview(self):
+        service = self.runtime.service_dialog_skip
+        self.press("F8")
+        self.draw()
+        self.tick()
+        service.assert_not_called()
+        self.press("F8")
+        self.ui.target = object()
+        self.tick()
+        service.assert_not_called()
+        self.ui.target = None
+        self.tick()
+        service.assert_called_once_with(self.ui._pc)
+
     def test_gather_feedback_appears_only_when_the_game_thread_reports_it(self):
         msg = "Controllo di presenza richiesto a BL2."
         self.runtime.service_gate.side_effect = [None,msg,None]

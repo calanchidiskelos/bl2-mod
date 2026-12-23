@@ -27,17 +27,17 @@ def selector(s, name=ROOT+NAMES[0], tiers=TIERS, scales=(1.,)*6):
 
 
 class IrisTests(unittest.TestCase):
-    def test_only_filter_and_mix_the_eight_enemy_tables(self):
+    def test_mix_the_eight_enemy_tables_without_removing_common_and_uncommon(self):
         s = Fixture()
         pools = {selector(s,ROOT+suffix) for suffix in NAMES}
         before = bytes(s.memory)
         self.assertEqual(gp.plan(s,3,False),())
         changes = gp.plan(s,3,True)
-        self.assertEqual(gp.coverage(changes),(0,8))
+        self.assertEqual(gp.coverage(changes),(0,0))
         self.assertEqual({c.pool.ptr for c in changes},pools)
         for pool in pools:
             self.assertEqual({c.row:c.wanted for c in changes if c.pool.ptr == pool},
-                             {0:0.,1:0.,2:.5,3:1.75,4:1.75,5:15.})
+                             {2:.5,3:1.75,4:1.75,5:15.})
         self.assertEqual(bytes(s.memory),before)
 
     def test_party_resize_does_not_change_iris_quantity_and_restores_exactly(self):
@@ -56,7 +56,7 @@ class IrisTests(unittest.TestCase):
         s.role,s.players = "host",4
         mod.tick(steam)
         self.assertTrue(mod.active)
-        self.assertEqual([a for a,_,_ in s.writes],[s.arrays[pool]+28*i+20 for i in range(6)])
+        self.assertEqual([a for a,_,_ in s.writes],[s.arrays[pool]+28*i+20 for i in range(2,6)])
         mod.stop()
         self.assertEqual(bytes(s.memory),before)
 

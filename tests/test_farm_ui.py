@@ -127,6 +127,16 @@ class FarmPanelTests(unittest.TestCase):
         self.assertEqual(p.farm_report()["stato"], p.farm_notes)
         self.assertFalse(p.farm_report()["attiva"])
 
+    def test_loot_guide_limits_blue_filter_to_non_weapon_gear(self):
+        p = self.panel
+        p.farm_view()
+        self.assertIn("Armi casuali e altri equipaggiamenti dal blu in su", p.labels)
+        p.reset()
+        p.farm_guide()
+        guide = " ".join(p.labels)
+        self.assertIn("casse e i bonus possono dare armi bianche o verdi", guide)
+        self.assertIn("scudi, mod granata, mod di classe e reliquie", guide)
+
     def test_views_fit_the_supported_sizes(self):
         p = self.panel
         for p.w, p.h in ((968,650), (1000,700), (1120,798), (968,798)):

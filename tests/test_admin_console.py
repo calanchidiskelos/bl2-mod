@@ -157,6 +157,7 @@ class Requests(unittest.TestCase):
         self.dispatch()
         self.d._action.assert_not_called()
         self.assertIn("×5",self.admin.notice.show.call_args.args[0])
+        self.assertIn("armi casuali, altri oggetti Blu+",self.admin.notice.show.call_args.args[0])
         self.dispatch()
         _,prompt,change,choice = self.d._action.call_args.args
         self.assertFalse(prompt)
