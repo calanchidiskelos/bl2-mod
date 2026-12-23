@@ -16,7 +16,7 @@ def selector(s, name=ROOT+NAMES[0], tiers=TIERS, scales=(1.,)*6):
     pool = s.selector(name,tuple(name+"_"+tier for tier in tiers),scales)
     s.put(pool+0x4C,"I",4)
     group = s.make("Weighting","Package",s.make("GD_Balance","Package"))
-    weights = (("1_Common_RareMod",1.),("2_Uncommon",1.),("4_Rare",1.),
+    weights = (("1_Common_RareMod",100.),("2_Uncommon",10.),("4_Rare",1.),
                ("5_VeryRare",.1),("5_VeryRare",.1),("6_Legendary",.01))
     for i,(label,factor) in enumerate(weights[:len(tiers)]):
         init = s.make("Weight_"+label,"AttributeInitializationDefinition",group)
@@ -36,8 +36,10 @@ class IrisTests(unittest.TestCase):
         self.assertEqual(gp.coverage(changes),(0,0))
         self.assertEqual({c.pool.ptr for c in changes},pools)
         for pool in pools:
-            self.assertEqual({c.row:c.wanted for c in changes if c.pool.ptr == pool},
-                             {2:.5,3:1.75,4:1.75,5:15.})
+            scales = {c.row:c.wanted for c in changes if c.pool.ptr == pool}
+            factors = (100.,10.,1.,.1,.1,.01)
+            for i,share in enumerate((2/9,3/9,2/9,7/90,7/90,6/90)):
+                self.assertAlmostEqual(scales[i]*factors[i],share)
         self.assertEqual(bytes(s.memory),before)
 
     def test_party_resize_does_not_change_iris_quantity_and_restores_exactly(self):
@@ -56,7 +58,7 @@ class IrisTests(unittest.TestCase):
         s.role,s.players = "host",4
         mod.tick(steam)
         self.assertTrue(mod.active)
-        self.assertEqual([a for a,_,_ in s.writes],[s.arrays[pool]+28*i+20 for i in range(2,6)])
+        self.assertEqual([a for a,_,_ in s.writes],[s.arrays[pool]+28*i+20 for i in range(6)])
         mod.stop()
         self.assertEqual(bytes(s.memory),before)
 

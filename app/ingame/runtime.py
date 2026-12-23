@@ -53,11 +53,13 @@ class Reply:
     fifth: bool = False
     fifth_note: str = ""
     dialog_skip: bool = False
+    farm_missing: tuple[str, ...] = ()
 
 
 _PLAIN = {"status", "travel", "quick_travel", "quests", "back", "ghost", "narrow", "stop_escape",
           "exit", "stop"}
-_INPUTS = {"farm": (engine.FarmSettings,type(None)), "robot": (deathtrap.Tuning,type(None)),
+_INPUTS = {"farm": (engine.FarmSettings,type(None)), "repair_farm": (engine.FarmSettings,),
+           "robot": (deathtrap.Tuning,type(None)),
            "gate": (bool,), "missions": (bool,), "exit_key": (bool,),
            "hosting": (bool,), "fifth": (bool,), "dialog_skip": (bool,),
            "jump": (teleport.Point,), "choose": (bl2_sdk.Quest,), "confirm_exit": (str,)}
@@ -165,8 +167,10 @@ class Runtime:
         if type(action) is not str or (action in _PLAIN and value is not None) or (
                 action not in _PLAIN and type(value) not in _INPUTS.get(action,())):
             return False
+        if action=="repair_farm" and server_session is None:
+            return False
         if server_session is not None:
-            if (action not in ("hosting","fifth","farm","missions","exit_key","dialog_skip") or not value
+            if (action not in ("hosting","fifth","farm","repair_farm","missions","exit_key","dialog_skip") or not value
                     or type(server_session) is not tuple or len(server_session)!=4
                     or not all(type(a) is int and a>0 for a in server_session)):
                 return False
@@ -406,7 +410,7 @@ class Runtime:
 
     def _active_drops(self):
         if (not self._closing and not self._stopping and not self._interrupt.is_set()
-                and self._role in ("solo","host") and self._busy!="farm"):
+                and self._role in ("solo","host") and self._busy not in ("farm","repair_farm")):
             return self._drop_rules
 
     def prepare_drops(self,pawn,get_pc,sdk):
@@ -497,7 +501,8 @@ class Runtime:
         reply = Reply(action,ok,message,self._role,self._character,c.farm_active,c.gate_active,
                       c.missions_active,c.single_active,self._escape,travel,quests,self._robot,
                       ticket,notes,self._exit_key,report.gate,getattr(c,"farm_warning",""),
-                      bool(self._hosting),hosting_note,self.lobby.active,self.lobby.status,self._dialog_skip)
+                      bool(self._hosting),hosting_note,self.lobby.active,self.lobby.status,self._dialog_skip,
+                      getattr(c,"farm_missing",()))
         if action=="tick":
             if reply==self._last:
                 return
@@ -678,6 +683,9 @@ class Runtime:
         if action!="status":
             self._ticket = None
         data = self._context()
+        if action=="repair_farm":
+            _check(isinstance(value,_ServerJob) and self._hosting and not self._hosting.waiting_until,
+                   "Recupero sospeso. Verifica Host permanente.")
         if isinstance(value,_ServerJob):
             stamp,ready = hosting._identity(data)
             _check(ready and stamp[:4]==value.identity and monotonic()-pressed<5.,
@@ -712,6 +720,10 @@ class Runtime:
         elif action=="dialog_skip":
             self._set_dialog_skip(value)
             self._emit(action,"Salta dialoghi ON. I filmati restano attivi." if value else "Salta dialoghi OFF.")
+        elif action=="repair_farm":
+            report = c.repair_farm(data,value)
+            self._emit(action,report.message,report=report,
+                       ok=c.farm_active and not c.farm_warning and "Ripristino" not in report.message)
         elif action in ("gate","farm","missions"):
             if action=="gate":
                 self._entry = None

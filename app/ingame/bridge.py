@@ -1,6 +1,6 @@
 """BL2 canvas and key events. SDK objects never leave the game thread."""
 from html import escape
-from time import monotonic
+from time import monotonic, monotonic_ns
 
 from . import map_target, system_pointer
 from .menu import Page, travel_notice
@@ -17,6 +17,48 @@ _DROP_RANKS = ("Comune","Élite o Badass","Super Badass","Ultimate Badass")
 
 def _literal(text):
     return escape(str(text),quote=False).replace("\n","<br>")
+
+
+class _HostFrames:
+    """Local PostRender intervals. No SDK calls, per-frame history or worker messages."""
+    zone = role = start = last = None
+    note = ""
+
+    def sample(self,server,panel_open):
+        state = server.last if server is not None and server.started is True else None
+        if (state is None or state.hosting is not True or state.role not in ("host","solo")
+                or server.problem or server.candidate or not server.zone
+                or state.farm_warning.startswith("Caricamento")):
+            self.zone = self.start = self.last = None
+            return ""
+        now = monotonic_ns()
+        if (server.zone!=self.zone or state.role!=self.role or self.last is None
+                or now<self.last or now-self.last>=1_500_000_000):
+            self.zone,self.role = server.zone,state.role
+            self.start = None
+            self.note = "Fluidità host · La prima misura richiede 10 secondi di gioco con F8 chiuso."
+        if panel_open:
+            # Keep the last complete window available while reading the report.
+            self.start = None
+        elif self.start is not None:
+            gap = now-self.last
+            if gap>0:
+                self.frames += 1
+                if gap>100_000_000:
+                    self.slow += 1
+                if gap>self.peak:
+                    self.peak = gap
+            if now-self.start>=10_000_000_000:
+                elapsed = (now-self.start)/1e9
+                noun = "fotogramma" if self.slow==1 else "fotogrammi"
+                self.note = (f"Fluidità host · {elapsed:.1f} s · {self.frames/elapsed:.1f} FPS medi · "
+                             f"{self.slow} {noun} oltre 100 ms · Durata massima {self.peak/1e6:.0f} ms").replace(".",",")
+                self.start = None
+        if self.start is None and not panel_open:
+            self.start = now
+            self.frames = self.slow = self.peak = 0
+        self.last = now
+        return self.note
 
 
 class Bridge:
@@ -41,6 +83,7 @@ class Bridge:
         self.drop_depth = 0
         self.logged_drops = set()
         self.server = None
+        self._frames = _HostFrames()
 
     def _bind(self,name,call,*,post=False,required=True):
         phase = self.hooks.Type.POST if post else self.hooks.Type.PRE
@@ -215,6 +258,13 @@ class Bridge:
         # The worker is polled at most once per 45 ms. The Canvas is transient
         # and must be painted on *every* frame including the frames in between.
         self._tick(obj,args)
+        if self.server is not None or self._frames.zone is not None:
+            try:
+                self.menu.host_frames = self._frames.sample(self.server,self.controls.opened)
+            except Exception:
+                # Missing monitor state must never close F8 or interrupt rendering.
+                self._frames = _HostFrames()
+                self.menu.host_frames = ""
         if not self.controls.opened:
             return
         now = monotonic()

@@ -99,6 +99,9 @@ def _verified_gates():
 
 
 _GATES = _verified_gates()
+_LAYERS = frozenset(name.partition(".")[0] for name in _GATES)
+_BRANCHES = frozenset(name.rpartition("_")[0] for name in _GATES)
+_RESCAN = 12.
 BANDIT_GATE = "BanditSlaughter_Combat.TheWorld:PersistentLevel.Main_Sequence.SeqAct_IsInVolume_0"
 
 
@@ -263,9 +266,9 @@ def _field(s, kind, name, typ, offset):
     return matches[0]
 
 
-def _link_layout(s):
+def _link_layout(s, sequence=None):
     # Resolve the array element via local reflection before reading any link.
-    cls = _obj(s, objects.classes(s)["SequenceOp"], "Class")
+    cls = _obj(s, objects.classes(s)["SequenceOp"] if sequence is None else sequence, "Class")
     _check(s._path(cls) == "Engine.SequenceOp")
     links = _field(s, cls, "VariableLinks", "ArrayProperty", 0x64)
     inner = s._uint(links + 0x80)
@@ -308,7 +311,7 @@ class _Target:
         return True
 
 
-def _validate(s, name, obj, world):
+def _validate(s, name, obj, world, sequence=None):
     kind, player, variable, volume = _GATES[name]
     package, prop, offset, mask = _FIELDS[kind]
     _obj(s, obj, kind)
@@ -319,7 +322,7 @@ def _validate(s, name, obj, world):
     _check(s._uint(field + 0x80) == mask)
     parent = _obj(s, s._uint(obj + 0x28), "Sequence")
     _check(s._uint(obj + 0x40) == parent)
-    stride = _link_layout(s)
+    stride = _link_layout(s, sequence)
     expected = (player, variable) if player else (variable,)
     links, count = _array(s, obj + 0x64, len(expected), len(expected))
     resolved = {}
@@ -337,12 +340,49 @@ def _validate(s, name, obj, world):
     return _Target(name, obj, s._uint(obj + 0x20), cls, world, tuple(resolved.values()), region)
 
 
+def _outside_layers(path):
+    # Unknown naming conventions still need discovery. BL2 reports either
+    # separator between TheWorld and PersistentLevel depending on the reader.
+    package, _, suffix = path.partition(".")
+    return (bool(package) and package not in _LAYERS
+            and suffix in ("TheWorld.PersistentLevel", "TheWorld:PersistentLevel"))
+
+
+@dataclass(frozen=True)
+class _Discovery:
+    key: tuple
+    until: float
+    sequence: int | None
+    targets: tuple
+    unresolved: tuple
+
+    def unchanged(self, s, key, levels):
+        if self.key != key or monotonic() >= self.until:
+            return False
+        # A numbered node can finish loading within an existing sequence.
+        for index, obj, number in self.unresolved:
+            if index >= s.count or s._object(index) != obj or s._uint(obj+0x30) != number:
+                return False
+        for target in self.targets:
+            _check(target.index < s.count and s._object(target.index) == target.obj)
+            _check(_in_zone(s, target.obj, levels)
+                   and _validate(s, target.path, target.obj, target.world, self.sequence) == target
+                   and s._uint(target.region+0x28) in levels)
+            _, _, offset, mask = _FIELDS[_GATES[target.path][0]]
+            if s._read(target.obj+offset, 1)[0] & mask:
+                # Rediscover before considering a write, including a formerly
+                # inactive gate. Cached observations never authorize changes.
+                return False
+        return True
+
+
 class PartyGate:
     """Only start() authorizes changes. Never persist an ON state."""
     def __init__(self):
         self._lock = RLock()
         self._owner = self._folder = self._host = None
         self._zone = self._deadline = None
+        self._discovery = None
         self.arena_entry = None
         self._changed = {}
 
@@ -357,6 +397,29 @@ class PartyGate:
     def tick(self, steam):
         with self._lock:
             return self._run(steam) if self.active else _OFF
+
+    def _candidates(self, s, world, zone, levels):
+        layers = frozenset((p, s._uint(p+0x20), s._path(p)) for p in levels)
+        key = zone, layers
+        if self._discovery and self._discovery.unchanged(s, key, levels):
+            return {t.path:t for t in self._discovery.targets}, False
+        candidates, unresolved = {}, []
+        if self._changed or not all(_outside_layers(path) for _, _, path in layers):
+            for kind in _FIELDS:
+                for obj in objects.instances(s, kind):
+                    name = objects.path(s, obj)
+                    if name in _GATES and _in_zone(s, obj, levels):
+                        _check(name not in candidates)
+                        candidates[name] = _validate(s, name, obj, world)
+                        _check(s._uint(candidates[name].region+0x28) in levels)
+                    elif name.rpartition("_")[0] in _BRANCHES and _in_zone(s, obj, levels):
+                        unresolved.append((s._uint(obj+0x20), obj, s._uint(obj+0x30)))
+        # Each poll has a fresh session. Retain only scalar identities, including
+        # SequenceOp so its layout can be verified without a second class scan.
+        sequence = objects.classes(s)["SequenceOp"] if candidates else None
+        self._discovery = _Discovery(key, monotonic()+_RESCAN, sequence,
+                                     tuple(candidates.values()), tuple(unresolved))
+        return candidates, True
 
     def _run(self, steam, *, manual=False, allow_guest=False):
         self.arena_entry = None
@@ -375,24 +438,19 @@ class PartyGate:
                 zone = _zone(s,host[0])
                 if not zone:
                     _check(self.active,"Attendi il caricamento prima di attivare il raduno.")
+                    self._discovery = None
                     if self._deadline is None:
                         self._deadline = monotonic()+60.
                     return _LOADING
                 if self.active and _host(s,allow_driver=True)[1]:
                     _check(_roster(s)[0]==host,_NEW_SESSION)
+                    self._discovery = None
                     self._deadline = None
                     return _DRIVING
                 _check(_host(s)==host,_HOST)
                 self._deadline = None
                 levels = stations._levels(s,host[0],zone[0])
-                candidates = {}
-                for kind in _FIELDS:
-                    for obj in objects.instances(s, kind):
-                        name = objects.path(s, obj)
-                        if name in _GATES and _in_zone(s,obj,levels):
-                            _check(name not in candidates)
-                            candidates[name] = _validate(s, name, obj, host[0])
-                            _check(s._uint(candidates[name].region+0x28) in levels)
+                candidates, fresh = self._candidates(s, host[0], zone, levels)
                 _check(_host(s) == host and _zone(s,host[0])==zone,_NEW_SESSION)
                 retired = []
                 for name,target in tuple(self._changed.items()):
@@ -406,11 +464,12 @@ class PartyGate:
                     else:
                         del self._changed[name]
                 pending = []
-                for name, target in candidates.items():
-                    _, _, offset, mask = _FIELDS[_GATES[name][0]]
-                    if s._read(target.obj + offset, 1)[0] & mask:
-                        _check(name not in self._changed or self._changed[name] in retired)
-                        pending.append(target)
+                if fresh:
+                    for name, target in candidates.items():
+                        _, _, offset, mask = _FIELDS[_GATES[name][0]]
+                        if s._read(target.obj + offset, 1)[0] & mask:
+                            _check(name not in self._changed or self._changed[name] in retired)
+                            pending.append(target)
             self._owner, self._folder, self._host = owner, folder, host
             self._zone = zone
             if pending or retired:
@@ -469,3 +528,4 @@ class PartyGate:
                 self._changed.clear()
                 self._owner = self._folder = self._host = None
                 self._zone = self._deadline = None
+                self._discovery = None

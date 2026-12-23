@@ -1,6 +1,6 @@
 # Nemici e bottino
 
-Entra in partita in singolo o da host con uno qualsiasi dei sei personaggi e attiva **F8 → Nemici e bottino ×3**. Lo stesso interruttore disattiva la mod. Il profilo interno parte da ×3 e dà priorità alle risorse.
+Sul server 0.8.18 il monitor attiva la mod con il profilo dell’host. Per gestirla a mano, entra in partita in singolo o da host con uno qualsiasi dei sei personaggi e usa **F8 → Nemici e bottino ×3**. Lo stesso interruttore disattiva la mod. Il profilo interno parte da ×3 e dà priorità alle risorse.
 
 ## Come cambia il moltiplicatore
 
@@ -19,21 +19,41 @@ Le quote dei gruppi partono sempre dai valori originali. Se un giocatore lascia 
 - **Nemici comuni** aumenta fino a ×6 i limiti dei gruppi riconosciuti. Con **Varianti casuali** sono inclusi i gruppi misti di banditi verificati, anche con Badass. Sono esclusi boss, unici, gruppi di missione riconoscibili e gruppi dubbi. Se anche un solo membro possibile è un nemico unico viene escluso l’intero gruppo. Il totale indicato è la somma dei limiti dei gruppi modificati. I nemici effettivi possono essere meno numerosi per i limiti generali del gioco, le ondate e gli incontri già avviati.
 - **Equipaggiamento** ha una probabilità del 15% sul rilascio standard. Il moltiplicatore regola le estrazioni quando la tabella viene chiamata. Alcuni nemici, oggetti e contenitori hanno regole proprie o spazi limitati.
 - **Élite e Badass** ricevono più risorse e un tentativo aggiuntivo di equipaggiamento al 15%, che sale al 30% per i Super Badass e al 45% per gli Ultimate Badass. Queste probabilità sostituiscono quella del tentativo bonus comune. Per il Marauder Elite senza tiro generale la mod riunisce i due tiri del 15% in un tentativo al 27,75%. In singolo, se il gioco accetta tutti i rilasci, i minimi sono rispettivamente 8, 12 e 16 risorse contro le 4 dei comuni. Il bonus dipende dalla categoria e dalla tabella riconosciuta. Il registro distingue le fasce e riporta quante aggiunte BL2 ha confermato prima della raccolta.
-- **Risorse** mantiene al 100% la probabilità di denaro nelle tre liste standard compatibili, usa la mazzetta grande quando disponibile e aumenta le estrazioni di munizioni secondo le scorte.
-- **Bottino casuale dal blu in su** azzera il peso di bianco e verde nelle tabelle riconosciute. Dove sono presenti tutte le fasce e i loro pesi sono verificabili, il programma propone 50% blu, 35% viola incluse le varianti aliene e 15% leggendari o superiori. Se manca una fascia, le altre si ripartiscono il peso. Il gioco determina il livello e le varianti disponibili. Altre fonti possono ancora rilasciare oggetti bianchi o verdi. Il programma non altera le armi impugnate dai nemici, le ricompense dedicate o gli oggetti già generati e raccolti.
+- **Risorse** mantiene al 100% la probabilità di denaro nelle tre liste standard compatibili, usa la mazzetta grande quando disponibile e aumenta le estrazioni di munizioni secondo le scorte. Sul server 0.8.18 il moltiplicatore delle risorse dei nemici resta attivo sulle liste verificate anche se la mod non modifica alcuna tabella di equipaggiamento.
+- **Bottino casuale** mantiene il filtro dal blu in su per scudi, mod granata, mod di classe e reliquie nelle tabelle compatibili. Nella versione standard 0.8.11 il filtro comprende anche le armi. Il gioco determina il livello e le varianti disponibili. La mod lascia intatti le armi impugnate dai nemici, le ricompense dedicate e gli oggetti già generati o raccolti.
 - **Raccolta automatica** cerca a 360° attorno al personaggio locale le risorse ferme a terra e quelle esposte nei contenitori aperti. Chiudi F8 e avvicinati a piedi senza mirare. Il raggio segue la distanza d’interazione del gioco, fino a 512 unità. BL2 controlla la capienza e gestisce la condivisione in cooperativa. L’equipaggiamento resta a raccolta manuale.
 
-## Prima prova
+## Rarità delle armi sul server 0.8.18
 
-Apri **F8 → Missioni e gestione mod → Stato delle mod e registro → Resoconto delle mod**. **Blu+** indica il numero di tabelle filtrate e **Mix** quelle ribilanciate. **Casse e armadietti ✓** conferma che i pesi bianchi e verdi sono a zero nelle tabelle controllate di armi, pistole, mitragliette e casse e che gli armadietti usano i collegamenti previsti. Prova con un gruppo nuovo, una cassa ancora chiusa e un armadietto appena caricato.
+Puoi trovare armi bianche e verdi anche nelle casse e nei bonus dei nemici. I pesi indicati valgono quando BL2 ha già scelto di estrarre un’arma da una tabella mista completa e verificata. La probabilità di ottenere equipaggiamento da un nemico resta separata.
 
-**Armi 7/7** indica che il filtro ha verificato la tabella generale e sei famiglie di armi. Oltre ad azzerare i pesi di bianco e verde, collega le righe di riserva al gruppo blu della stessa famiglia. Le estrazioni ordinarie continuano a usare i pesi delle rarità superiori.
+| Gruppo | Peso previsto | Ripartizione nel gruppo |
+| --- | --- | --- |
+| Armi bianche | 2/9 ≈ 22,2% | Comuni |
+| Armi verdi | 3/9 ≈ 33,3% | Non comuni |
+| Armi dal blu in su | 4/9 ≈ 44,4% | 50% blu, 35% viola incluse le varianti aliene, 15% leggendarie o superiori |
 
-**Extra 3/3** riguarda tre tabelle di rilascio aggiuntive, una bianca e due verdi. Anche alcuni Loader Badass possono usare direttamente una di queste tabelle. Per ogni categoria riconosciuta il filtro usa la corrispondente selezione blu del gioco. Non aggiunge un altro moltiplicatore. Le tabelle di equipaggiamento dei nemici e gli oggetti già generati restano invariati.
+Con tutte le fasce disponibili, il rapporto 2:3:4 assegna alle armi blu circa il 22,2% del totale, alle viola il 15,6% e alle leggendarie o superiori il 6,7%. Il modificatore di BL2 `RareMod` può cambiare le frequenze effettive.
+
+La mod ridistribuisce i pesi in proporzione tra i gruppi disponibili, senza aggiungere rarità assenti o riattivare righe disabilitate. Se la tabella esclude solo le armi bianche, il peso delle verdi sale a circa il 42,9% e quello delle armi dal blu in su al 57,1%. Se manca soltanto la fascia leggendaria, il gruppo dal blu in su conserva 4/9 del peso e li divide tra blu e viola in rapporto 50 a 35.
+
+## Prima prova sul server
+
+Apri **F8 → Missioni e gestione mod → Stato delle mod e registro → Resoconto delle mod**. Prova con un gruppo nuovo, una cassa ancora chiusa e un armadietto appena caricato.
+
+Anche se leggi **0 tabelle equipaggiamento**, controlla le voci **Denaro** e **Munizioni**. Il moltiplicatore delle risorse può essere attivo. Se invece leggi **Risorse extra non disponibili · 0/3 liste**, la mod non ha trovato liste standard utilizzabili per il bonus.
+
+**Altri oggetti Blu+** conta le tabelle filtrate e **Mix** quelle ribilanciate. **Casse e armadietti ✓** conferma che la mod ha verificato le tabelle delle armi e i collegamenti degli armadietti.
+
+**Armi 7/7** indica che la mod ha verificato la tabella generale e sei famiglie di armi. Il contatore misura la copertura delle tabelle. Puoi comunque trovare armi bianche e verdi.
+
+**Extra 3/3** riguarda tre tabelle di rilascio aggiuntive, una bianca e due verdi. Anche alcuni Loader Badass possono usare direttamente una di queste tabelle. La mod conserva la selezione originale delle armi e usa quella blu per le altre categorie riconosciute. Non aggiunge un altro moltiplicatore.
 
 Un contatore incompleto indica una copertura parziale. Prova con un gruppo di robot Hyperion generato dopo l’attivazione. Controlla il colore del nome nella scheda dell’arma. Per segnalare un problema annota mappa, tipo di robot, arma e contatori del pannello.
 
-Quando il pannello riconosce lo stesso giocatore alla guida, sospende gli interventi nuovi e mantiene le regolazioni già attive. Quando torni a piedi riprende i controlli. Al cambio di mappa il filtro Blu+ attivo verifica di nuovo i rilasci della zona e le esclusioni di missione. Se il filtro risulta spento, disattiva la mod e riattivala. Il programma interrompe anche l’aumento della probabilità quando perde il controllo delle tabelle di equipaggiamento.
+Quando il pannello riconosce lo stesso giocatore alla guida, sospende gli interventi nuovi e mantiene le regolazioni già attive. Quando torni a piedi riprende i controlli. Al cambio di mappa la mod verifica di nuovo i rilasci della zona e le esclusioni di missione.
+
+Se **Nemici e bottino** resta **PARZIALE**, il server 0.8.18 può fare un solo tentativo di recupero per episodio. Serve una partita monitorata in modalità **Solo amici online**. Il server attende che la partita sia stabile e verifica che l’host e la sessione siano gli stessi. Riattiva la mod solo se ha confermato il ripristino dei valori precedenti. Se scegli **OFF** da F8, il server rispetta la tua scelta. Se il problema persiste, controlla il resoconto prima di intervenire.
 
 Prima dell’attivazione viene verificata una copia dell’ultimo salvataggio su disco. Controlla che l’oggetto raccolto sia nello zaino. Disattiva la mod, salva ed esci normalmente dal gioco, quindi ricarica il personaggio per verificarne la presenza. Se l’oggetto manca, conserva il backup e annota tipo, nome, livello e origine.
 

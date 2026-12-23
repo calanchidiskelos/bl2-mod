@@ -644,6 +644,27 @@ class ContainerLootTests(unittest.TestCase):
         self.step()
         self.take.assert_called_once_with(last, False)
 
+    def test_slow_native_check_yields_before_next_item_and_resumes(self):
+        first,second,third = self.item(),self.item(),self.item()
+        def delayed(pc):
+            self.now += .010
+            return True
+        first.DenyPickupAttempt.side_effect = delayed
+        self.step()
+        self.take.assert_not_called()
+        second.DenyPickupAttempt.assert_not_called()
+        self.step()
+        self.assertEqual(self.take.call_args_list,[call(second,False),call(third,False)])
+
+    def test_solo_skips_distant_resources_before_inventory_checks(self):
+        self.world.NetMode = 0
+        for _ in range(48):
+            self.item(distance=5000)
+        with patch.object(loot,"_eligible") as eligible:
+            self.step()
+            eligible.assert_not_called()
+        self.take.assert_not_called()
+
     def test_game_can_remove_pickups_during_the_pass(self):
         items = [self.item(AMMO), self.item(ERIDIUM), self.item()]
         self.take.side_effect = lambda pickup, ready: self.pickups.remove(pickup)

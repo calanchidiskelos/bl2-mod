@@ -66,7 +66,8 @@ class EnemyLootTests(unittest.TestCase):
         self.assertEqual(len(s.refs),12)
         self.assertEqual(s.children(self.regular),weapons)
         a = s.arrays[self.regular]
-        self.assertEqual(s.memory[a:a+56],original[a:a+56])
+        self.assertAlmostEqual(s._unpack("f",a+20)[0],2/9)
+        self.assertAlmostEqual(s._unpack("f",a+48)[0],3/9)
         for p in self.extra:
             a = s.arrays[p]
             self.assertEqual(s.memory[a:a+28],original[a:a+28])
@@ -96,8 +97,8 @@ class EnemyLootTests(unittest.TestCase):
         for p in tables:
             self.assertEqual(s._unpack("f",p+0x5C),(1.,))
             a = s.arrays[p]
-            self.assertEqual(s.memory[a:a+56],original[a:a+56])
-            self.assertEqual(s._unpack("f",a+2*28+20),(.5,))
+            for i,share in enumerate((2/9,3/9,2/9)):
+                self.assertAlmostEqual(s._unpack("f",a+i*28+20)[0],share)
         self.mod.stop()
         self.assertEqual(s.memory,original)
 

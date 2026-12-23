@@ -1,0 +1,134 @@
+"""Synthetic PostRender times. No SDK, game windows, monitor files or network."""
+from dataclasses import replace
+from types import SimpleNamespace
+import unittest
+
+from test_ingame_bridge import load_bridge
+from test_ingame_menu import Reply, ui
+from test_ingame_panel import Canvas, load_panel
+
+
+class HostFrameTests(unittest.TestCase):
+    def setUp(self):
+        module = load_bridge()
+        self.ns = 0
+        module.monotonic_ns = lambda: self.ns
+        self.requests = []
+        def request(*args):
+            self.requests.append(args)
+            return True
+        runtime = SimpleNamespace(request=request)
+        self.menu = ui.Menu(runtime)
+        self.bridge = module.Bridge(runtime,self.menu,None,None,None,None,None)
+        self.bridge._tick = lambda *_: None
+        self.reply = Reply("status",True,"",role="host",hosting=True,notes=("Bottino","Raduno"))
+        self.server = SimpleNamespace(started=True,last=self.reply,zone="First_P",candidate=None,problem="")
+        self.bridge.server = self.server
+
+    def render(self,ms=0):
+        self.ns += ms*1_000_000
+        self.bridge._frame(None,None)
+        return self.menu.host_frames
+
+    def measure(self):
+        self.render()
+        for _ in range(500):
+            note = self.render(20)
+        self.assertIn("50,0 FPS medi",note)
+        self.assertIn("0 fotogrammi oltre 100 ms",note)
+        self.assertIn("Durata massima 20 ms",note)
+        return note
+
+    def test_strict_threshold_includes_the_final_interval_and_resets_counters(self):
+        self.render()
+        for _ in range(98):
+            pending = self.render(100)
+        self.assertNotIn("FPS",pending)
+        note = self.render(200)
+        self.assertIn("9,9 FPS medi",note)
+        self.assertIn("1 fotogramma oltre 100 ms",note)
+        self.assertIn("Durata massima 200 ms",note)
+        self.assertEqual(self.render(),note)
+        self.measure()
+        self.assertFalse(self.requests)
+
+    def test_status_tip_and_final_report_page_are_local_and_read_only(self):
+        note = self.measure()
+        self.menu.home()
+        self.menu.refresh(self.reply)
+        self.menu.select(4)
+        status = self.menu.select(1)
+        self.assertEqual(status.buttons[1],"Resoconto delle mod")
+        self.assertEqual(status.tips[1],note)
+        panel = load_panel().Panel()
+        for width,height in ((1280,720),(1600,900)):
+            canvas = Canvas(width,height)
+            panel.draw(canvas,status,1,None)
+            rendered = " ".join(call.text for call in canvas.calls if call.text)
+            self.assertIn(note.replace("·","/"),rendered)
+        first = self.menu.select(1)
+        self.assertIn("1/3",first.message)
+        self.assertIn("Bottino",first.message)
+        for _ in range(2):
+            page = self.menu.select(self.menu.page.buttons.index("Successiva"))
+        self.assertEqual(page.title,"Resoconto delle mod")
+        self.assertIn("3/3",page.message)
+        self.assertIn(note,page.message)
+        self.assertNotIn(self.server.zone,page.message)
+        self.assertNotIn("Successiva",page.buttons)
+        self.assertEqual(self.menu.back().title,"Stato delle mod")
+        self.assertEqual(self.reply.notes,("Bottino","Raduno"))
+        self.assertEqual(self.menu.select(2).message,"Nessun evento.")
+        self.assertEqual(self.requests,[("status",None)])
+
+    def test_open_panel_holds_last_sample_and_discards_partial_interval(self):
+        note = self.measure()
+        for _ in range(9):
+            self.render(1000)
+        for _ in range(24):
+            self.ns += 500_000_000
+            self.assertEqual(self.bridge._frames.sample(self.server,True),note)
+        for _ in range(10):
+            self.assertEqual(self.render(1000),note)
+        self.assertIn("10 fotogrammi oltre 100 ms",self.render(1000))
+
+    def test_level_change_loading_and_long_gap_discard_completed_and_partial_windows(self):
+        self.measure()
+        self.server.zone = "Second_P"
+        self.assertNotIn("FPS",self.render(10))
+        self.measure()
+        self.assertNotIn("FPS",self.render(1500))
+        self.measure()
+        self.server.candidate = "Third_P"
+        self.assertEqual(self.render(20),"")
+        self.server.candidate = None
+        self.assertNotIn("FPS",self.render(20))
+        self.server.last = replace(self.reply,farm_warning="Caricamento della mappa.")
+        self.assertEqual(self.render(20),"")
+
+    def test_only_a_monitored_host_can_sample_or_view_diagnostics(self):
+        for reply in (None,replace(self.reply,role="guest"),replace(self.reply,role="waiting"),
+                      replace(self.reply,hosting=False)):
+            self.server.last = reply
+            self.assertEqual(self.render(20),"")
+        self.server.last = replace(self.reply,role="solo")
+        self.measure()
+        self.server.last = self.reply
+        self.assertNotIn("FPS",self.render(20))
+        self.measure()
+        self.menu.state = replace(self.reply,role="guest")
+        self.assertFalse(self.menu._status().tips)
+        self.assertIn("1/2",self.menu._notes().message)
+        self.bridge.server = None
+        self.assertEqual(self.render(20),"")
+
+    def test_missing_monitor_fields_are_harmless(self):
+        self.measure()
+        self.bridge.server = SimpleNamespace(started=True)
+        self.assertEqual(self.render(20),"")
+        self.bridge.server = self.server
+        self.assertNotIn("FPS",self.render(20))
+
+
+if __name__ == "__main__":
+    unittest.main()

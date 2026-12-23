@@ -129,7 +129,7 @@ class Fixture:
         # Observed pistol and SMG selectors. Epic chest weights are synthetic.
         group = self.make("Weighting", "Package", self.make("GD_Balance", "Package"))
         inits = {}
-        for key, name, value in ((1,"Common_RareMod",None), (2,"Uncommon",None),
+        for key, name, value in ((1,"Common_RareMod",None), (2,"Uncommon",10.),
                                  (4,"Rare",1.), (5,"VeryRare",0.1), (6,"Legendary",0.01)):
             init = self.make(f"Weight_{key}_{name}", "AttributeInitializationDefinition", group)
             if value is not None:
@@ -295,8 +295,9 @@ class GearPoolTests(unittest.TestCase):
         self.mod.start(self.steam,3,True)
         self.assertNotIn("Filtro parziale",self.mod.tick(self.steam))
         a = s.arrays[guns]
-        self.assertEqual(s.memory[a:a+56],old[a:a+56])
-        self.assertAlmostEqual(s._unpack("f",a+2*28+20)[0],.5)
+        self.assertEqual(s.memory[a:a+28],old[a:a+28])
+        self.assertAlmostEqual(s._unpack("f",a+28+20)[0],3/7)
+        self.assertAlmostEqual(s._unpack("f",a+2*28+20)[0],2/7)
         self.assertEqual([s._unpack("f",s.arrays[shield]+i*28+20)[0] for i in (0,1)],[0.,0.])
         self.mod.stop()
         self.assertEqual(bytes(s.memory),old)
@@ -516,7 +517,7 @@ class GearPoolTests(unittest.TestCase):
         self.assertIn("Mix 1",status)
         self.assertEqual(self.mod.tick(self.steam),status)
         expected = bytearray(original)
-        for i, weight in enumerate((*_WEIGHTS[:2],0.50,0.175,0.175,0.075,0.075)):
+        for i, weight in enumerate((2/9,3/9,2/9,7/90,7/90,3/90,3/90)):
             offset = rows+28*i
             init = s._uint(offset+16)
             factor = s._unpack("f",init+0x44)[0] if init else 1.
@@ -532,13 +533,19 @@ class GearPoolTests(unittest.TestCase):
         tables = s.containers()
         original = bytes(s.memory)
         status = self.mod.start(self.steam,3,True)
-        self.assertEqual(status,"×3 · 5 tabelle · Altri oggetti Blu+ 0 · Mix 4 · Armi 3/7 · Extra 0/3 · Casse e armadietti ✓")
+        self.assertEqual(status,"×3 · 5 tabelle equipaggiamento · Risorse extra non disponibili · 0/3 liste · Altri oggetti Blu+ 0 · Mix 4 · Armi 3/7 · Extra 0/3 · Casse e armadietti ✓")
         for name in (_WEAPONS,_PISTOLS,_SMG,_CHEST,_EPIC):
             rows = s.arrays[tables[name]]
             for i in (0,1):
                 offset = rows+28*i
-                self.assertEqual(s.memory[offset:offset+28],original[offset:offset+28])
-                self.assertGreater(s._unpack("f",offset+20)[0],0.)
+                self.assertEqual(s.memory[offset:offset+20],original[offset:offset+20])
+                self.assertEqual(s.memory[offset+24:offset+28],original[offset+24:offset+28])
+                scale = s._unpack("f",offset+20)[0]
+                if name == _EPIC:
+                    self.assertEqual(scale,_WEIGHTS[i])
+                else:
+                    factor = 10 if name == _CHEST or i else 100
+                    self.assertAlmostEqual(scale*factor,(2/9,3/9)[i])
         for name in (_LOCKER,_MIXED):
             ptr = tables[name]
             rows = s.arrays[ptr]
@@ -549,6 +556,19 @@ class GearPoolTests(unittest.TestCase):
             self.assertEqual(self.mod.tick(self.steam),status)
         self.assertEqual(s.writes,writes)
         self.assertEqual(self.mod.stop(),gp._STOP)
+        self.assertEqual(s.memory,original)
+
+    def test_unrecognized_uncommon_factor_preserves_the_whole_weapon_mix(self):
+        s = self.s
+        chest = s.containers()[_CHEST]
+        start = s.arrays[chest]
+        s.put(s._uint(start+16)+0x44, "f", 9.9)
+        original = bytes(s.memory)
+        self.assertEqual([c.row for c in gp.plan(s,3,True) if c.pool.ptr == chest],[-1])
+        self.mod.start(self.steam,3,True)
+        self.assertEqual(s._unpack("f",chest+0x5C),(3.,))
+        self.assertEqual(s.memory[start:start+28*5],original[start:start+28*5])
+        self.mod.stop()
         self.assertEqual(s.memory,original)
 
     def test_mix_or_quantity_without_active_low_rows_cannot_confirm_containers(self):
@@ -584,14 +604,15 @@ class GearPoolTests(unittest.TestCase):
         self.assertEqual(s.writes,writes)
         self.mod.stop()
 
-    def test_new_positive_low_row_revokes_confirmation_even_if_not_owned(self):
+    def test_new_positive_low_row_stops_obsolete_mix_without_overwriting_new_row(self):
         s = self.s
         tables = s.containers()
         scale = s.arrays[tables[_CHEST]]+20
         s.put(scale,"f",0.)
         self.assertIn("armadietti ✓",self.mod.start(self.steam,3,True))
         s.put(scale,"f",0.5)
-        self.assertIn("parziali",self.mod.tick(self.steam))
+        self.assertEqual(self.mod.tick(self.steam),gp._STOP)
+        self.assertFalse(self.mod.active)
         self.mod.stop()
         self.assertEqual(s._unpack("f",scale),(0.5,))
 
@@ -601,13 +622,13 @@ class GearPoolTests(unittest.TestCase):
         self.s.put(pool+0x5C, "fIIf", 1., 0x26000, 0, 1.)
         original = bytes(self.s.memory)
         self.mod.start(self.steam,3,True)
-        self.assertEqual({a for a,_,_ in self.s.writes}, {rows+i*28+20 for i in (2,4)})
-        self.assertAlmostEqual(self.s._unpack("f",rows+2*28+20)[0],50/85)
-        self.assertAlmostEqual(self.s._unpack("f",rows+4*28+20)[0]*0.1,35/85)
+        self.assertEqual({a for a,_,_ in self.s.writes}, {rows+i*28+20 for i in (0,1,2,4)})
+        self.assertAlmostEqual(self.s._unpack("f",rows+2*28+20)[0],4/9*50/85)
+        self.assertAlmostEqual(self.s._unpack("f",rows+4*28+20)[0]*0.1,4/9*35/85)
         self.mod.stop()
         self.assertEqual(self.s.memory,original)
 
-    def test_one_active_tier_or_unrecognized_initializers_keep_native_weapon_weights(self):
+    def test_unrecognized_factors_preserve_entire_mix_and_blue_only_gets_full_upper_share(self):
         s = self.s
         pool = s.weighted()
         row = s.arrays[pool]+2*28
@@ -630,6 +651,11 @@ class GearPoolTests(unittest.TestCase):
                 s.put(addr,"I",old)
         for i in (3,4,5,6):
             s.put(s.arrays[pool]+28*i+20,"f",0.)
+        expected = [(0,gp._f32(2/9)),(1,gp._f32(3/9)),(2,gp._f32(4/9))]
+        verify()
+        for i in (0,1):
+            s.put(s.arrays[pool]+28*i+20,"f",0.)
+        expected = []
         verify()
         self.assertFalse(s.writes)
 
@@ -639,7 +665,7 @@ class GearPoolTests(unittest.TestCase):
         self.s.fail_at = self.s.arrays[pool]+4*28+20
         self.mod.start(self.steam,3,True)
         self.assertFalse(self.mod.active)
-        self.assertEqual(len(self.s.writes),6)
+        self.assertEqual(len(self.s.writes),10)
         self.assertEqual(self.s.memory,original)
 
     def test_drifted_initializer_stops_without_touching_its_row(self):
@@ -652,7 +678,7 @@ class GearPoolTests(unittest.TestCase):
         self.assertEqual(self.mod.tick(self.steam),gp._RESTART)
         self.assertFalse(self.mod.active)
         struct.pack_into("<f",expected,init+0x44,2.)
-        struct.pack_into("<f",expected,row+20,0.5)
+        struct.pack_into("<f",expected,row+20,2/9)
         self.assertEqual(self.s.memory,expected)
 
     def test_reject_bad_inputs_and_unverified_session(self):

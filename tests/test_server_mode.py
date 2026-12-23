@@ -77,6 +77,122 @@ class HostPresetTests(unittest.TestCase):
             self.assertNotIn("Mod del gruppo attive", status)
         self.runtime.request.assert_not_called()
 
+    def partial_host(self):
+        flags = self.coop()
+        self.pc.Pawn._get_address = lambda:999
+        for i,p in enumerate(self.members):
+            p._get_address = lambda i=i: 100+i
+        self.friends = self.enterContext(patch.object(mode.server_frontend,"friends_in_game",return_value=True))
+        flags.update(farm_warning="Funzioni inattive — bottino e filtro Blu+, rilascio standard, nemici.",
+                     farm_missing=("enemies","loot","chance"))
+        self.mode.reply(runtime.Reply("tick",True,"",role="host",**flags))
+        self.tick()
+        return flags
+
+    def test_partial_repair_once_per_incident_and_detailed_labels(self):
+        flags = self.partial_host()
+        self.assertIn("Nemici e bottino (parziale), Gruppi di nemici, Bottino extra, Rilascio standard",
+                      self.client.publish.call_args.args[0])
+        self.tick(3)
+        self.runtime.request.assert_not_called()
+        self.tick()
+        self.runtime.request.assert_called_once_with("repair_farm",mode._FARM,server_session=STAMP)
+        self.tick(1)
+        self.assertEqual(self.mode.pending,"repair_farm")
+        self.mode.reply(runtime.Reply("repair_farm",False,"",role="host",**flags))
+        for dt in (1,5,50):
+            self.tick(dt)
+        self.assertEqual(self.runtime.request.call_count,1)
+        healthy = dict(flags,farm_warning="",farm_missing=())
+        self.mode.reply(runtime.Reply("tick",True,"",role="host",**healthy))
+        self.tick()
+        self.tick(8)
+        self.mode.reply(runtime.Reply("tick",True,"",role="host",**flags))
+        self.tick()
+        self.tick(4)
+        self.assertEqual(self.runtime.request.call_count,2)
+        self.mode.reply(runtime.Reply("repair_farm",True,"",role="host",**healthy))
+        self.tick()
+        self.assertIn("Mod del gruppo attive",self.client.publish.call_args.args[0])
+
+    def test_partial_requires_continuous_stability_in_friends_lobby(self):
+        flags = self.partial_host()
+        for obj,key in ((self.pc.PlayerReplicationInfo,"bGFxMenuOpen"),(self.members[0],"bIsSaving"),
+                        (self.world.Game,"TravelCountdownTime"),(self.world,"PreparingLevelNames")):
+            with patch.object(obj,key,["Next"] if key=="PreparingLevelNames" else True):
+                self.tick(6)
+            self.tick()
+        self.tick(5,idle=False)
+        self.tick()
+        self.members[1]._get_address = lambda:777
+        self.tick(5)
+        self.friends.return_value = False
+        self.tick(5)
+        self.friends.return_value = True
+        self.tick()
+        self.client.expected.return_value = "b"*64
+        self.tick(5)
+        self.runtime.request.assert_not_called()
+        self.mode.reply(runtime.Reply("farm",True,"",role="host",**dict(flags,farm=False,farm_warning="")))
+        self.client.expected.return_value = SAVE
+        self.tick(5)
+        self.tick(5)
+        self.runtime.request.assert_not_called()
+        self.assertNotIn("farm",self.mode.enabled)
+
+    def test_changed_pairing_breaks_partial_repair_stability_window(self):
+        self.partial_host()
+        self.client.expected.return_value = "b"*64
+        self.tick(5)
+        self.client.expected.return_value = SAVE
+        self.tick()
+        self.tick(3)
+        self.runtime.request.assert_not_called()
+        self.tick()
+        self.runtime.request.assert_called_once_with("repair_farm",mode._FARM,server_session=STAMP)
+
+    def test_loading_and_incomplete_restore_cannot_trigger_repair(self):
+        flags = self.partial_host()
+        self.mode.reply(runtime.Reply("tick",True,"",role="host",**dict(flags,farm_warning="Caricamento della mappa.")))
+        self.tick(7)
+        self.tick(7)
+        self.mode.reply(runtime.Reply("tick",True,"",role="host",notes=("Ripristino incompleto.",),**flags))
+        self.tick(7)
+        self.tick(7)
+        self.assertIn("Ripristino",self.mode.problem)
+        self.runtime.request.assert_not_called()
+
+    def test_worker_repair_needs_bound_request_current_host_and_recent_stamp(self):
+        rt = runtime.Runtime()
+        try:
+            self.assertFalse(rt.request("repair_farm",mode._FARM))
+            self.assertFalse(rt.request("repair_farm",None,server_session=STAMP))
+            job = runtime._ServerJob(mode._FARM,STAMP)
+            data = {"role":"host"}
+            rt._role = "host"
+            with patch.object(rt,"_context",return_value=data), patch.object(
+                    runtime.hosting,"_identity",return_value=(STAMP,True)) as identity, patch.object(
+                    rt._core,"repair_farm",return_value=Obj(message="ok")) as repair, patch.object(rt,"_emit") as emit:
+                dispatch = lambda value, age=0: rt._dispatch("repair_farm",value,runtime.monotonic()-age)
+                with self.assertRaises(runtime.PatchError):
+                    dispatch(job)
+                rt._hosting = Obj(waiting_until=0)
+                with self.assertRaises(runtime.PatchError):
+                    dispatch(mode._FARM)
+                with self.assertRaises(runtime.PatchError):
+                    dispatch(job,6)
+                identity.return_value = ((5,6,7,8),True)
+                with self.assertRaises(runtime.PatchError):
+                    dispatch(job)
+                repair.assert_not_called()
+                identity.return_value = (STAMP,True)
+                dispatch(job)
+                repair.assert_called_once_with(data,mode._FARM)
+                self.assertEqual(emit.call_args.args[0],"repair_farm")
+        finally:
+            rt._hosting = None
+            rt.close(2.)
+
     def test_map_reset_while_hosting_restores_only_missing_toggles_in_order(self):
         self.coop()
         self.reset_tick()  # The worker may stop before the SDK sees travel.

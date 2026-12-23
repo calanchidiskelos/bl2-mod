@@ -79,6 +79,7 @@ class Menu:
     def __init__(self,runtime):
         self.runtime = runtime
         self.state = None
+        self.host_frames = ""
         self._log = deque(maxlen=18)
         self.close()
 
@@ -273,7 +274,8 @@ class Menu:
         return self._page("Stato delle mod",text,[
             ("Aggiorna",partial(self._request,"status",then=self._status)),
             ("Resoconto delle mod",self._notes),("Ultime operazioni",self._history),
-            ("Comandi della console",self._help)],self._more)
+            ("Comandi della console",self._help)],self._more,
+            tips=("",self.host_frames) if self._show_frames() else ())
 
     def _help(self):
         return self._page("Comandi della console",_HELP,[("Indietro",self._status)],self._status)
@@ -281,8 +283,14 @@ class Menu:
     def _history(self):
         return self._messages("Ultime operazioni",tuple(self._log))
 
+    def _show_frames(self):
+        return self.host_frames and self.state.hosting and self.state.role in ("host","solo")
+
     def _notes(self):
-        return self._messages("Resoconto delle mod",self.state.notes)
+        notes = self.state.notes
+        if self._show_frames():
+            notes = (*notes,self.host_frames)
+        return self._messages("Resoconto delle mod",notes)
 
     def _messages(self,title,notes,index=0):
         rows = []

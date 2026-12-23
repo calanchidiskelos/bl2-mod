@@ -138,6 +138,16 @@ class AlertTests(unittest.TestCase):
         self.assertFalse(self.poll(_ISSUE.replace("2 giocatori", "5 giocatori"), 90))
         self.assertFalse(self.poll(_ISSUE.replace("parziale", "in attesa"), 60))
 
+    def test_missing_farm_parts_only_forward_fixed_labels(self):
+        alert = _ISSUE + ", Gruppi di nemici, Bottino extra, Rilascio standard, Raccolta automatica"
+        self.assertFalse(self.poll(alert + ", campo non previsto"))
+        self.assertFalse(self.poll(alert + ", campo non previsto", 21))
+        self.poll(alert)
+        message, = self.poll(alert,20)
+        self.assertIn("Gruppi di nemici, Bottino extra, Rilascio standard, Raccolta automatica",message)
+        self.assertFalse(self.poll(_GROUP))
+        self.assertIn("Partita operativa",self.poll(_GROUP,5)[0])
+
     def test_persistent_conditions_recover_only_after_stable_health(self):
         for issue, delay in ((_ISSUE, 20), (_LINK, 45), (_SUSPENDED, 20), (_LOADING, 120)):
             with self.subTest(issue=issue):

@@ -218,6 +218,91 @@ class HostTests(unittest.TestCase):
         self.assertEqual(s.writes, [(s.flags[0], 0x81)])
         self.mod.stop()
 
+    def test_idle_ticks_validate_known_targets_without_scanning_objects_or_classes(self):
+        s = self.s
+        with patch.object(gate, "monotonic", return_value=100.) as clock:
+            status = self.mod.start(self.steam)
+            before = list(s.writes)
+            with patch.object(gate.objects, "instances", side_effect=AssertionError("scan")), \
+                    patch.object(gate.objects, "classes", side_effect=AssertionError("classes")), \
+                    patch.object(gate, "_validate", wraps=gate._validate) as validate:
+                for when in (100.6, 105., 111.99):
+                    clock.return_value = when
+                    self.assertEqual(self.mod.tick(self.steam), status)
+                self.assertEqual([call.args[1] for call in validate.call_args_list], [_FIRST, _SECOND]*3)
+            clock.return_value = 112.
+            with patch.object(gate.objects, "instances", wraps=gate.objects.instances) as scan:
+                self.assertEqual(self.mod.tick(self.steam), status)
+                self.assertEqual(scan.call_count, len(gate._FIELDS))
+            self.assertEqual(s.writes, before)
+
+    def test_periodic_discovery_finds_a_late_spawn_in_an_initially_empty_layer(self):
+        s = self.s
+        s.memory[s.first+0x30] = s.memory[s.second+0x30] = 9999
+        with patch.object(gate, "monotonic", return_value=10.) as clock:
+            self.assertIn("attesa", self.mod.start(self.steam))
+            flag = s.node(_ZONE+"SeqAct_IsInVolume_4")+0xBC
+            s.flags.append(flag)
+            with patch.object(gate.objects, "instances", side_effect=AssertionError("scan")):
+                clock.return_value = 21.
+                self.assertIn("attesa", self.mod.tick(self.steam))
+                self.assertFalse(s.writes)
+            clock.return_value = 22.
+            self.assertIn("attiva", self.mod.tick(self.steam))
+            self.assertEqual(s.writes, [(flag, 0x82)])
+            self.assertEqual(self.mod.stop(), gate._OFF)
+            self.assertEqual(s.memory[flag], 0x83)
+
+    def test_skip_only_recognizable_unrelated_levels_and_scan_immediately_on_stream(self):
+        s = self.s
+        s.memory[s.stream+0x44] = s.add("Level", "Other_Combat.TheWorld.PersistentLevel")
+        for separator in (".", ":"):
+            self.assertFalse(gate._outside_layers("SandwormLair_Terrain.TheWorld"+separator+"PersistentLevel"))
+            self.assertTrue(gate._outside_layers("Other_Combat.TheWorld"+separator+"PersistentLevel"))
+        self.assertFalse(gate._outside_layers("Other_Combat.Unknown"))
+        with patch.object(gate.objects, "instances", side_effect=AssertionError("scan")):
+            self.assertIn("attesa", self.mod.start(self.steam))
+            self.assertIn("attesa", self.mod.tick(self.steam))
+            self.assertFalse(s.writes)
+        s.memory[s.stream+0x44] = s.layer
+        self.assertIn("attiva", self.mod.tick(self.steam))
+        self.assertEqual(len(s.writes), 2)
+
+    def test_load_and_stop_invalidate_discovery_even_if_zone_and_addresses_match(self):
+        s = self.s
+        self.mod.start(self.steam)
+        with patch.object(gate.objects, "instances", wraps=gate.objects.instances) as scan:
+            with patch.dict(s.memory, {s.world+0x418:1}):
+                self.assertEqual(self.mod.tick(self.steam), gate._LOADING)
+            self.assertIn("attiva", self.mod.tick(self.steam))
+            self.assertEqual(scan.call_count, len(gate._FIELDS))
+            self.assertEqual(self.mod.stop(), gate._OFF)
+            self.assertIn("attiva", self.mod.start(self.steam))
+            self.assertEqual(scan.call_count, 2*len(gate._FIELDS))
+
+    def test_cached_gate_rechecks_sequence_layout_and_never_uses_stale_links(self):
+        s = self.s
+        self.mod.start(self.steam)
+        before = list(s.writes)
+        s.memory[s.inner+0x44] = 80
+        self.assertEqual(self.mod.tick(self.steam), gate._INCOMPLETE)
+        self.assertFalse(self.mod.active)
+        self.assertEqual(s.writes, before)
+
+    def test_newly_enabled_native_gate_requires_full_rediscovery_before_writing(self):
+        s = self.s
+        s.memory[s.flags[0]] = 0x81
+        self.mod.start(self.steam)
+        self.assertEqual(s.writes, [(s.flags[1], 0x82)])
+        s.memory[s.flags[0]] = 0x83
+        # A second object acquired the same path. The cached reference alone
+        # must not authorize edits even though its own links are still valid.
+        duplicate = s.node(_ZONE+"SeqAct_AllPlayersInVolume_2")
+        s.memory[duplicate+0x30] = s._uint(s.first+0x30)
+        self.mod.tick(self.steam)
+        self.assertFalse(self.mod.active)
+        self.assertEqual(s.writes, [(s.flags[1], 0x82), (s.flags[1], 0x83)])
+
     def test_mismatch_reflection_or_player_volume(self):
         s = self.s
         cls = s._uint(s.first+0x34)

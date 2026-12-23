@@ -21,7 +21,7 @@ class WorldDrops(Drops):
         super().__init__()
         group = self.make("Weighting","Package",self.make("GD_Balance","Package"))
         self.weights = {}
-        for key,name,value in ((1,"Common_RareMod",1.),(2,"Uncommon",1.),(4,"Rare",1.),
+        for key,name,value in ((1,"Common_RareMod",100.),(2,"Uncommon",10.),(4,"Rare",1.),
                                (5,"VeryRare",.1),(6,"Legendary",.01)):
             ptr = self.make(f"Weight_{key}_{name}","AttributeInitializationDefinition",group)
             self.put(ptr+0x40,"IfIIf",1,value,0,0,1.)
@@ -71,12 +71,17 @@ class FilterTests(unittest.TestCase):
         self.assertIn("Mix 6",status)
         self.assertFalse(s.refs)
         for (epic,kind),p in pools.items():
-            rare = 1 if epic else 2
             self.assertEqual(s.children(p),before[p])
+            # Epic chests lack white. Ordinary chests lack legendary.
+            shares = ((3/7,2/7,7/70,7/70,6/70) if epic
+                      else (2/9,3/9,4/9*50/85,4/9*17.5/85,4/9*17.5/85))
+            copies = len(before[p])//5
             for first in range(0,len(before[p]),5):
                 start = s.arrays[p]+28*first
-                self.assertEqual(s.memory[start:start+28*rare],old[start:start+28*rare])
-                self.assertLess(s._unpack("f",start+28*rare+20)[0],1.)
+                for i,share in enumerate(shares):
+                    init,scale = s._unpack("If",start+28*i+16)
+                    factor = s._unpack("f",init+0x44)[0]
+                    self.assertAlmostEqual(scale*factor,share/copies)
         s.players = 4
         self.assertIn("×6",self.mod.tick(self.steam))
         self.assertEqual(self.mod.stop(),gp._STOP)

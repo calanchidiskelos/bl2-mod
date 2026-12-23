@@ -19,6 +19,8 @@ _TIMEOUT = "Caricamento non confermato. Profilo sospeso. Verifica BL2."
 _NO_REPLY = "Attivazione non confermata. Controlla il registro di F8."
 _LEVELS = ("TheWorld:PersistentLevel", "TheWorld.PersistentLevel")
 _VERIFY = "Verifico la nuova mappa prima di ripristinare il profilo."
+_PARTS = {"enemies":"Gruppi di nemici", "loot":"Bottino extra", "chance":"Rilascio standard",
+          "collect":"Raccolta automatica"}
 
 
 def _level(world, in_game):
@@ -79,6 +81,9 @@ class Session:
         self.detected = set()
         self.recovering = set()
         self.restored_until = 0.
+        self.partial = None
+        self.repair_used = False
+        self.healthy_since = None
         self.pending, self.last = "", None
         self.deadline = 0.
         self.distance, self.next_distance = "", 0.
@@ -115,6 +120,9 @@ class Session:
             # Manual changes always take priority, even before the first guest joins.
             self.todo.remove(action)
         if action in _PLAN:
+            if action == "farm":
+                self.partial = self.healthy_since = None
+                self.repair_used = False
             self.recovering.discard(action)
             self.recheck.discard(action)
             self.detected.discard(action)
@@ -145,6 +153,8 @@ class Session:
             self.detected.clear()
             self.recovering.clear()
             self.restored_until = 0.
+            self.repair_used = False
+            self.healthy_since = None
         if self.recheck and (self.detected or now < self.recheck_until):
             eligible = self.recheck if now < self.recheck_until else self.detected
             missing = {key for key in eligible if not getattr(self.last, key)}
@@ -237,7 +247,41 @@ class Session:
             self.problem = str(exc)
             self.client.publish(self.problem)
 
+    def _partial_farm(self, pc, members, previous, idle, now):
+        """One repair per stable incident, never interpret OFF as a partial toggle."""
+        if ("farm" not in self.enabled or not self.last.farm or self.last.role not in ("host","solo")
+                or self.pending or self.todo and (self.todo != ["exit_key"] or len(members) > 1)):
+            return
+        if not self.last.farm_warning:
+            # A single successful reply between two failed polls is not recovery.
+            if self.healthy_since is None:
+                self.healthy_since = now
+            elif now - self.healthy_since >= 8.:
+                self.repair_used = False
+            return
+        self.healthy_since = None
+        if (self.repair_used or not self.last.farm_warning.startswith("Funzioni inattive")
+                or not idle or pc.PlayerReplicationInfo.bGFxMenuOpen or pc.IsLoadingMoviePlaying()
+                or not server_frontend.friends_in_game(pc)):
+            return
+        key = (self.zone, lobby._addr(pc.Pawn), tuple(sorted(map(lobby._addr,members))))
+        if not previous or key != previous[0]:
+            self.partial = key, now
+            return
+        if now - previous[1] < 4.:
+            self.partial = previous
+            return
+        if self.client.expected() != self.paired:
+            return
+        if self.runtime.request("repair_farm", _FARM, server_session=self.identity):
+            self.pending = "repair_farm"
+            self.deadline = now + 45
+            self.repair_used = True
+            self.partial = None
+
     def _world(self, pc, idle, now):
+        # Any incomplete world check breaks the four-second stability window.
+        previous, self.partial = self.partial, None
         world = pc.WorldInfo
         if pc.bReturningToMenu or world.NetMode not in (0, 2):
             return _LOST
@@ -293,12 +337,15 @@ class Session:
                 if self.runtime.request(action, _PLAN[action][1], server_session=stamp):
                     self.pending = self.todo.pop(0)
                     self.deadline = now+45
+        if self.pending == "repair_farm":
+            return "Verifico le funzioni mancanti di Nemici e bottino."
         if self.pending:
             return "Attivo "+_PLAN[self.pending][0]+"."
         if not self.last or self.todo and self.todo[0] != "exit_key":
             return "Chiudi F8 per completare il profilo." if not idle else "Attendo BL2."
         if not self.last.hosting:
             return _LOST
+        self._partial_farm(pc, members, previous, idle, now)
         off = [name for key, (name, _) in _PLAN.items()
                if (key != "exit_key" or count > 1) and not getattr(self.last, key)]
         if count > 1 and not self.last.gate:
@@ -306,6 +353,8 @@ class Session:
         if self.last.farm and self.last.farm_warning:
             state = "in attesa" if self.last.farm_warning.startswith("Caricamento") else "parziale"
             off.append(f"Nemici e bottino ({state})")
+            if state == "parziale":
+                off.extend(label for key,label in _PARTS.items() if key in self.last.farm_missing)
         status = ("Controlla in F8 • "+", ".join(off) if off else
                   "Mod attive. Raduno e viaggio con E in attesa di ospiti." if count == 1 else
                   "Mod del gruppo attive.")
@@ -346,6 +395,7 @@ class Session:
         if pc is None:
             self.stable = ""
             self.candidate = None
+            self.partial = None
             self.client.publish(_WAIT)
         elif not self.attempted:
             self._menu(pc, idle, now)

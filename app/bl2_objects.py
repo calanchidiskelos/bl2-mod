@@ -29,18 +29,48 @@ _TYPES = {"PopulationOpportunityDen", "ItemPoolDefinition", "MissionDefinition",
           "WeaponBalanceDefinition", "InventoryBalanceDefinition", "ClassModBalanceDefinition"}
 
 
+def _known_types(s, prefix, previous):
+    """Revalidate every class in the same table prefix before reusing its index."""
+    if not previous or previous[0] != prefix:
+        return None
+    found = {}
+    for name,i,obj in previous[1]:
+        if (s._object(i) != obj or s._uint(obj+0x20) != i
+                or s._name(obj) != name or s._class(obj) != "Class"):
+            return None
+        found[name] = obj
+    return found
+
+
 def classes(s):
     if not hasattr(s, "_bl2_types"):
+        hints = getattr(s, "_class_hints", None)
+        limit = min(s.count, 6000)
+        if hints is not None:
+            try:
+                # Compare the entire prefix, not merely the array address or size.
+                prefix = (s.objects, s._read(s.objects, 4*limit))
+                known = _known_types(s, prefix, hints.get("types"))
+                if known:
+                    s._bl2_types = known
+                    return known
+            except PatchError:
+                hints = None
         found = {}
-        for i in range(min(s.count, 6000)):
+        indexes = {}
+        for i in range(limit):
             try:
                 obj = s._object(i)
                 if obj:
                     name = s._name(obj)
                     if name in _TYPES and s._class(obj) == "Class" and s._uint(obj+0x20) == i:
                         found[name] = obj
+                        indexes[name] = i
             except PatchError:
+                hints = None
                 continue
+        if hints is not None and found:
+            hints["types"] = prefix, tuple((name,indexes[name],obj) for name,obj in found.items())
         s._bl2_types = found
     return s._bl2_types
 

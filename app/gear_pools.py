@@ -37,6 +37,8 @@ _CHILD = re.compile(
     r"|ShieldPools\.Pool_Shields_(?:All|Absorption|Booster|Chimera|Impact|Juggernaut|NovaShields_All|Roid|SpikeShields_All|Standard))_"
     r"(01_Common|02_Uncommon|03_Rare|04_Rare|04_VeryRare|05_VeryRare(?:_Alien)?|05_Legendary|06_Legendary|07_LegendaryPlusPearl)", re.I)
 _LOW = {"01_common", "02_uncommon"}
+_WEAPON_LOW = {"01_common":2, "02_uncommon":3}
+_WEAPON_HIGH = 4
 _WEAPONS = "gd_itempools.weaponpools.pool_weapons_"
 _PISTOLS, _SMG = _WEAPONS+"pistols", _WEAPONS+"smg"
 _CHESTS = "gd_itempools.treasure_chestpools.pool_"
@@ -97,29 +99,52 @@ _FACTORS = {"gd_balance.weighting.weight_4_rare":1.,
             "gd_balance.weighting.weight_6_legendary":_f32(0.01)}
 
 
-def _factor(s, init):
+def _factor(s, init, tier, base):
+    if tier in _LOW and not init:
+        _check(base == 1.)
+        return 1.
     _check(init and s._object(s._uint(init+0x20)) == init
            and s._class(init) == "AttributeInitializationDefinition")
-    factor = _FACTORS.get(objects.path(s, init).casefold())
+    name = objects.path(s, init).casefold()
+    if tier in _LOW:
+        if name == "gd_balance.weighting.weight_1_common_raremod" and tier == "01_common":
+            # The stock dynamic formula can apply the player's rarity bonus.
+            # Scale against the nominal common weight, leaving that bonus live.
+            if not s._uint(init+0x40) & 1:
+                return 100.
+            factor = 100.
+        elif name == "gd_balance.weighting.weight_1_common" and tier == "01_common":
+            factor = 100.
+        else:
+            # Weapon chests use the uncommon initializer even for white guns.
+            _check(name == "gd_balance.weighting.weight_2_uncommon")
+            factor = 10.
+    else:
+        factor = _FACTORS.get(name)
     _check(factor and s._uint(init+0x40) & 1
            and s._unpack("fIIf", init+0x44) == (factor,0,0,1.))
     return factor
 
 
-def _targets(s, children, scales):
+def _targets(s, children, scales, weapons):
     # The child determines rarity. Even a purple chest row can use a
     # legendary initializer. Change only the row's scale, never that object.
-    groups = {}
+    low, high = {}, {}
     for i, (_,base,att,init,tier) in enumerate(children):
-        if tier in _LOW or not scales[i]:
+        if not scales[i] or (tier in _LOW and not weapons):
             continue
         _check(base in (0.,1.) and not att)
-        groups.setdefault(_SHARES[tier], []).append((i,_factor(s,init)))
-    if len(groups) < 2:
+        rows = low.setdefault(tier,[]) if tier in _LOW else high.setdefault(_SHARES[tier],[])
+        rows.append((i,_factor(s,init,tier,base)))
+    if not high or len(high) + len(low) < 2:
         return {}
-    total = sum(groups)
+    # Keep the whole blue+ allocation even when a chest has no legendary row.
+    # Split each band across its active families and variants exactly once.
+    total = _WEAPON_HIGH + sum(_WEAPON_LOW[t] for t in low)
+    groups = [(_WEAPON_LOW[t],rows) for t,rows in low.items()]
+    groups.extend((_WEAPON_HIGH * weight / sum(high),rows) for weight,rows in high.items())
     result = {}
-    for share, rows in groups.items():
+    for share, rows in groups:
         for i, factor in rows:
             wanted = _f32(share / total / len(rows) / factor)
             _check(0. < wanted <= 100.)
@@ -192,7 +217,7 @@ class _Pool:
         tier = _tier(s,self.ptr,self.name,child)
         _check((child,base,att,init,tier) == self.children[row])
         if row in self.targets:
-            _check(_factor(s, init) == self.targets[row][0])
+            _check(_factor(s, init, tier, base) == self.targets[row][0])
         return entry+_SCALE, scale
 
 
@@ -225,9 +250,9 @@ def _inspect(s, ptr, cls, rebalance=False, lockers=None):
     targets = {}
     if rebalance:
         try:
-            targets = _targets(s, children, scales)
+            targets = _targets(s, children, scales, _weapons(name))
         except (KeyError, *live._ERRORS):
-            # Unknown or dynamic weights still allow the original low-tier filter.
+            # Keep the entire native weapon mix when any active factor is unknown.
             pass
     pool = _Pool(s._uint(ptr+0x20), ptr, cls, name, address, tuple(children),
                  dict(low), tuple(scales), targets)
@@ -286,8 +311,7 @@ def plan(s, quantity, blue, lockers=None, guard=None):
                     pass
             if blue:
                 # Both the stock roll and the bonus use these same selectors.
-                # Preserve native common/uncommon weapon rows, including zero
-                # weights. Continue mixing higher tiers where the map has them.
+                # Only non-weapons have a blue floor. Never enable a zero row.
                 if not _weapons(pool.name):
                     changes.extend(_Change(pool,i,v,0.) for i,v in pool.low.items())
                 changes.extend(_Change(pool,i,pool.scales[i],wanted)
@@ -375,14 +399,14 @@ def _accessories(s,cls,sources,filtered,guard):
 
 
 def _weapon_pools(s, changes, current):
-    # Count routes whose quantity or higher-tier mix we manage. Unowned
-    # common/uncommon rows must still match the map's original weights.
+    # Compare managed rows with the new scales and other rows with their originals.
     pools = {c.pool.ptr:c.pool for c in changes if _weapons(c.pool.name)}
     by_name = {}
     for pool in pools.values():
         name = pool.name.casefold()
         observed = current[pool.ptr] if current is not None else pool.validate_children(s,applied=True)
-        if name in by_name or not pool.low or observed.low != pool.low:
+        expected = {i:pool.targets[i][1] if i in pool.targets else v for i,v in pool.low.items()}
+        if name in by_name or not expected or observed.low != expected:
             by_name[name] = None
         else:
             by_name[name] = pool
@@ -455,10 +479,12 @@ class GearPools:
 
     def _report(self, s, current=None):
         amounts, filters = coverage(self._changed)
-        parts = [f"×{self._quantity} · {amounts} tabelle"] if self._quantity > 1 else []
+        parts = [f"×{self._quantity} · {amounts} tabelle equipaggiamento"] if self._quantity > 1 else []
         if self._money:
             parts.append(f"Denaro 100% {len(self._money)}/3, mazzetta grande {len(self._big_cash)}/3")
             parts.append(f"Munizioni in base alle scorte {len(self._ammo)//2}/3 liste")
+        elif self._blue and self._quantity > 1:
+            parts.append("Risorse extra non disponibili · 0/3 liste")
         if self._blue:
             balanced = len({c.pool.index for c in self._changed if c.row in c.pool.targets})
             weapons = _weapon_pools(s, self._changed, current)
@@ -582,10 +608,13 @@ class GearPools:
                     lockers = {}
                     guard = mission_loot.Guard.scan(s,player[2])
                     changes = plan(s, quantity, blue, lockers,guard)
-                    money = standard_money.plan(s,guard) if quantity>1 and blue and changes else ()
+                    # The verified enemy lists also feed the per-kill resource
+                    # multiplier, even if no gear selector needs an edit.
+                    money = standard_money.plan(s,guard) if quantity>1 and blue else ()
                     ammo = standard_ammo.plan(s,guard,money)
                     big = standard_money.plan_big(s,guard,money)
-                    filtered = {c.pool.ptr:c.pool for c in changes if c.row in c.pool.low}
+                    filtered = {c.pool.ptr:c.pool for c in changes if c.row in c.pool.low
+                                and c.wanted==0. and not _weapons(c.pool.name)}
                     links = enemy_loot.plan(s,_layout(s),guard) if blue and changes else ()
                     mix = ()
                     if blue and filtered:
@@ -595,7 +624,7 @@ class GearPools:
                     _check(live.authority(s) == player)
                     count = live.party_size(s,player)
                     target = live.group_multiplier(quantity,count)
-                if not changes:
+                if not changes and not money:
                     return "Nessuna tabella compatibile. Bottino invariato."
                 with live._session(steam["folder"], change=True) as s:
                     _check(owner == _process(s) and player == live.authority(s)
@@ -675,8 +704,8 @@ class GearPools:
                     count = live.party_size(s,self._player)
                     target = live.group_multiplier(self._base,count)
                     if target == self._quantity or not any(c.row == -1 for c in self._changed):
-                        # The enemy drop hook also consumes this multiplier on
-                        # maps where every selector has a custom quantity.
+                        # The enemy drop hook also consumes this multiplier in
+                        # resource-only sessions with no owned gear rows.
                         self._quantity = target
                         return self._report(s, current)
                 return self._resize(count,target)

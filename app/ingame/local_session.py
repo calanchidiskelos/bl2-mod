@@ -7,6 +7,11 @@ import os
 from pathlib import Path
 
 
+# A single snapshot for read-only polls inside this BL2 process. No pointers
+# to actors, item pools, players or world-specific instances are retained.
+_class_hints = {}
+
+
 @lru_cache(maxsize=1)
 def _image():
     from . import solo_bl2 as live
@@ -49,4 +54,7 @@ def session(folder,change=False,*,serialize=True):
         data = probe(folder)
         _,_,kernel,handle,base = _image()
         # A current-process pseudo handle must never be closed.
-        yield live._Session(kernel,handle,data["pid"],base,change)
+        current = live._Session(kernel,handle,data["pid"],base,change)
+        if not change and serialize:
+            current._class_hints = _class_hints
+        yield current

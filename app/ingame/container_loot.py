@@ -7,6 +7,7 @@ from .coop import guest_pawn, valid_size
 
 
 _INTERVAL = .20
+_BUDGET = .0025
 _COOLDOWN = 2.
 _SCAN = 48
 _MAX_ATTEMPTS = 3
@@ -105,8 +106,6 @@ def _collectors(host):
 def _sample(host):
     """Copy the coordinates used for ranking only, until the next native pickup."""
     collectors = _collectors(host)
-    if len(collectors)==1:
-        return collectors,None
     positions = []
     for index,(player,guest) in enumerate(collectors):
         try:
@@ -124,8 +123,6 @@ def _sample(host):
 def _nearby(sample,pickup):
     """Shortlist by distance. Eligibility and authority are still checked live."""
     collectors,positions = sample
-    if positions is None:
-        return collectors
     pos = pickup.Location
     x,y,z = pos.X,pos.Y,pos.Z
     ranked = []
@@ -244,6 +241,10 @@ class ContainerLoot:
             attempts = 0
             unreadable = False
             for i,pickup in enumerate(batch):
+                # A full box beside several players can require many collision
+                # checks. Always make progress, then resume on the next pass.
+                if i and monotonic()-now >= _BUDGET:
+                    break
                 self._offset = (start+i+1)%size
                 if pickup is None:
                     continue

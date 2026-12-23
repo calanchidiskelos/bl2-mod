@@ -39,6 +39,19 @@ def read_farm():
     return mod_config.read("farm", FarmSettings)
 
 
+def _farm_requests(choice):
+    requests = {}
+    if choice.enemies > 1:
+        requests["enemies"] = (choice.enemies, choice.variants)
+    if choice.loot > 1 or choice.randomize:
+        requests["loot"] = (choice.loot, choice.randomize)
+    if choice.loot > 1:
+        requests["chance"] = ()
+    if choice.collect:
+        requests["collect"] = ()
+    return requests
+
+
 def _backup():
     try:
         return save_backup.snapshot()
@@ -93,6 +106,12 @@ class Engine:
         return any(m.active for m in self._mods.values())
 
     @property
+    def farm_missing(self):
+        if not self._choice or not self.farm_active or self._load_until is not None:
+            return ()
+        return tuple(key for key,mod in self._mods.items() if key in self._notes and not mod.active)
+
+    @property
     def farm_warning(self):
         if not self._choice or not self.farm_active:
             return ""
@@ -100,8 +119,7 @@ class Engine:
             return "Caricamento della mappa. Controlli in attesa."
         labels = {"loot":"bottino e filtro Blu+ (armi escluse dal filtro)", "chance":"rilascio standard",
                   "enemies":"nemici", "collect":"raccolta"}
-        missing = [title for name,title in labels.items()
-                   if name in self._notes and not self._mods[name].active]
+        missing = [labels[key] for key in self.farm_missing]
         if missing:
             return "Funzioni inattive — "+", ".join(missing)+". Consulta il resoconto prima di riattivare."
         return ""
@@ -223,15 +241,7 @@ class Engine:
                 raise PatchError("Disattiva prima la mod già in uso.")
             if self.gate_active:
                 self._require_host(steam)
-            requests = {}
-            if choice.enemies > 1:
-                requests["enemies"] = (choice.enemies, choice.variants)
-            if choice.loot > 1 or choice.randomize:
-                requests["loot"] = (choice.loot, choice.randomize)
-            if choice.loot > 1:
-                requests["chance"] = ()
-            if choice.collect:
-                requests["collect"] = ()
+            requests = _farm_requests(choice)
             if not requests:
                 raise PatchError("Scegli un aumento o attiva il filtro o la raccolta.")
             with live._session(steam.get("folder")) as session:
@@ -269,6 +279,67 @@ class Engine:
             if any(not self._mods[key].active for key in requests):
                 return self.report("Solo alcune opzioni sono attive. Controlla le singole righe.")
             return self.report(backup)
+
+    def repair_farm(self, steam, choice):
+        """Recover missing parts of an existing server grant, never enable a new one."""
+        with self._lock:
+            if (type(choice) is not FarmSettings or choice != self._choice
+                    or not self._farm_session or not self._signature or not all(self._signature[:4])
+                    or self._load_until is not None or not self._zone or self._zone[2].startswith("MenuMap.")):
+                return self.report()
+            requests = _farm_requests(choice)
+            active = {key for key,mod in self._mods.items() if mod.active}
+            if (not active or not (active < requests.keys()) or requests.keys() != self._notes.keys()
+                    or "Ripristino" in self._gate_note
+                    or any(not isinstance(note,str) or not note or "Ripristino" in note
+                           for note in self._notes.values())):
+                return self.report(self.farm_warning)
+
+            pid,folder,player,stamp = self._farm_session
+            role = steam.get("role")
+
+            def verify():
+                # Do not call _check_zone here. A changed map belongs to poll,
+                # which can retire old grants and rebind a replacement pawn.
+                live._require(pid and folder and stamp and steam.get("pid")==pid
+                              and steam.get("folder")==folder and steam.get("status")=="running"
+                              and steam.get("build")=="9218157" and role in ("host","solo")
+                              and steam.get("role")==role and (role=="host" or not self.gate_active))
+                with live._session(folder) as s:
+                    live._require(s.pid==pid and auto_collect._process(s)==stamp
+                                  and self._session_stamp(s,player)==self._signature
+                                  and self._loaded_zone(s,player)==self._zone)
+                    roster = party_gate._roster(s) if role=="host" else None
+                    live._require(live.authority_driver(s) is None and live.authority(s)==player
+                                  and live.party_size(s,player)==(len(roster[1]) if roster else 1)
+                                  and self._session_stamp(s,player)==self._signature
+                                  and self._loaded_zone(s,player)==self._zone)
+                    return roster
+
+            try:
+                # Compare the actual players too. A replacement can keep the same count.
+                party = verify()
+                for key,args in requests.items():
+                    mod = self._mods[key]
+                    if mod.active or (key=="chance" and not self._mods["loot"].active):
+                        continue
+                    live._require(verify()==party)
+                    try:
+                        note = mod.start(steam,*args)
+                        live._require(isinstance(note,str) and note)
+                    except Exception:
+                        # Only this module could have acquired a partial grant.
+                        if mod.active:
+                            self._stop(mod)
+                        note = "Ripristino non confermato. Riavvia BL2 prima di continuare."
+                    self._notes[key] = note
+                    if "Ripristino" in note:
+                        return self.report(note)
+                    if key=="loot" and mod.active:
+                        self._stats = ""
+            except party_gate._ERRORS:
+                return self.report("Verifica della partita non riuscita. Recupero sospeso.")
+            return self.report(self.farm_warning or "Nemici e bottino di nuovo attivi.")
 
     def gate(self, steam, enable):
         with self._lock:
