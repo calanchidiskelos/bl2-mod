@@ -1,10 +1,10 @@
-# BL2 Mod Server 0.8.30
+# BL2 Mod Server 0.8.31
 
-Menu interno sperimentale per **Borderlands 2 su Steam, Windows, build 9218157**. Sul PC che ospita la partita usa **BL2 Mod Server 0.8.30**. Per l’installazione standard sul PC di gioco resta disponibile la **0.8.11**. Le due versioni hanno strumenti di aggiornamento separati.
+Menu interno sperimentale per **Borderlands 2 su Steam, Windows, build 9218157**. Sul PC che ospita la partita usa **BL2 Mod Server 0.8.31**. Per l’installazione standard sul PC di gioco resta disponibile la **0.8.11**. Le due versioni hanno strumenti di aggiornamento separati.
 
 ## Server su un secondo PC
 
-**BL2-Mod-Server-0.8.30.exe** installa le mod e controlla la partita. Lascia aperti Steam, la sessione Windows, il Monitor e BL2 sul server. Puoi scollegare il desktop remoto e spegnere il PC da cui giochi. Il personaggio dell’host occupa un posto e resta vulnerabile. Lascialo al sicuro.
+**BL2-Mod-Server-0.8.31.exe** installa le mod e controlla la partita. Lascia aperti Steam, la sessione Windows, il Monitor e BL2 sul server. Puoi scollegare il desktop remoto e spegnere il PC da cui giochi. Il personaggio dell’host occupa un posto e resta vulnerabile. Lascialo al sicuro.
 
 ### Avvio in background
 
@@ -85,10 +85,10 @@ Il monitor raggruppa gli avvisi ripetuti e usa testi predefiniti. La chat non co
 
 ### Aggiornare il monitor da GitHub
 
-1. Scarica [Updater-Server.exe](https://github.com/calanchidiskelos/bl2-mod/releases/download/server-v0.8.30/Updater-Server.exe) una volta sul PC host. Tienilo nella stessa cartella di **BL2-Mod-Server-0.8.30.exe** e conserva i nomi originali. Se manca il monitor, puoi scaricarlo anche da una cartella vuota con il solo updater.
+1. Scarica [Updater-Server.exe](https://github.com/calanchidiskelos/bl2-mod/releases/download/server-v0.8.31/Updater-Server.exe) una volta sul PC host. Tienilo nella stessa cartella di **BL2-Mod-Server-0.8.31.exe** e conserva i nomi originali. Se manca il monitor, puoi scaricarlo anche da una cartella vuota con il solo updater.
 2. Apri **Updater-Server.exe**. Il controllo usa il profilo GitHub CLI del PC host con accesso al repository privato. Per accedere, apri un nuovo terminale sul server e usa [gh auth login](https://cli.github.com/manual/gh_auth_login) con `gh auth login --hostname github.com --web`. In alternativa seleziona **Usa token temporaneo** e inserisci sul server un token GitHub fine-grained limitato a `calanchidiskelos/bl2-mod`, con **Contents** in sola lettura. Premi **Verifica**. L’updater tiene il token in memoria per questa operazione. Evita di condividere il token o di salvarlo nella cartella del programma.
 3. Confronta la versione locale con quella disponibile. **Aggiorna** scarica il nuovo monitor accanto al precedente, verifica dimensioni e SHA-256 e conserva gli altri file. Questo passaggio si può fare anche durante una partita. Il controllo parte solo quando apri l’updater o premi **Verifica**.
-4. Quando puoi interrompere la sessione, salva e chiudi BL2 sul server e chiudi il vecchio monitor. Premi **Apri monitor**. Se necessario, conferma **Aggiorna BL2 Mod** per aggiornare anche i file della mod in Steam. Il personaggio rimane abbinato. Quando la finestra **Server 0.8.30** indica **BL2 Mod verificato**, puoi premere **Avvia host**.
+4. Quando puoi interrompere la sessione, salva e chiudi BL2 sul server e chiudi il vecchio monitor. Premi **Apri monitor**. Se necessario, conferma **Aggiorna BL2 Mod** per aggiornare anche i file della mod in Steam. Il personaggio rimane abbinato. Quando la finestra **Server 0.8.31** indica **BL2 Mod verificato**, puoi premere **Avvia host**.
 
 Lo stesso repository privato ospita due tipi di release. Per pubblicare un aggiornamento del monitor compila con `python build_setup.py --server percorso-archivio-willow2 cartella-output` e `python build_setup.py --server-updater cartella-output`. Dopo i test crea una release stabile **senza contrassegnarla come ultima** (`--latest=false`) con tag `server-vX.Y.Z`, file `BL2-Mod-Server-X.Y.Z.exe` e `Updater-Server.exe`. L’updater sceglie la versione server stabile più alta. La release più recente per **Updater.exe** sul PC di gioco mantiene il tag `vX.Y.Z` e i suoi pacchetti separati. I singoli commit e le bozze non attivano aggiornamenti.
 
@@ -126,7 +126,7 @@ Le mod partono **OFF**. Premi il numero accanto a una voce per attivarla, disatt
 
 F8 usa la freccia di Windows quando è visibile. Quando BL2 la nasconde, muovendo il mouse compare una freccia bianca con bordo scuro nel pannello. Il pannello usa il carattere dei sottotitoli da 33 pixel ridotto alla dimensione della voce. Se manca, prova il font dell’HUD e limita l’ingrandimento dei caratteri di riserva. Le dimensioni dei sottotitoli e dell’interfaccia del gioco restano invariate.
 
-- **Nemici e bottino ×3** aumenta i nemici comuni e le varianti, aggiunge estrazioni di equipaggiamento e raccoglie le risorse compatibili. Nella 0.8.11 il filtro dal blu in su comprende le armi. Sul server 0.8.30 le armi possono essere anche bianche o verdi. Il profilo è fisso. Le vecchie preferenze del programma desktop vengono ignorate.
+- **Nemici e bottino ×3** aumenta i nemici comuni e le varianti, aggiunge estrazioni di equipaggiamento e raccoglie le risorse compatibili. Nella 0.8.11 il filtro dal blu in su comprende le armi. Sul server 0.8.31 le armi possono essere anche bianche o verdi. Il profilo è fisso. Le vecchie preferenze del programma desktop vengono ignorate.
 - **Raduno con un giocatore** si attiva con **F8 → 2** dall’host in gruppi da 2 a 4, oppure da 5 con il quinto posto attivo. Con ON basta un giocatore. Con OFF servono tutti. Se l’host o un compagno è già dentro, la mod chiede una volta a BL2 di ricontrollare l’ingresso nei punti compatibili. Se un compagno è fuori e il gioco prevede la disattivazione all’uscita, OFF fa ricontrollare anche il pulsante già abilitato. Le fasi già avviate restano attive. In pausa, riprendi entro 30 secondi. Durante la guida la ricerca dei nuovi punti si sospende. Al cambio di mappa la mod attende fino a un minuto e verifica di nuovo l’host e la zona. Se perde l’host o la sessione, si disattiva e indica il motivo nel pannello.
 - **Deathtrap** porta a ×100 salute e danni dalla prossima evocazione. La velocità rimane normale. Serve Gaige nella squadra e il file originale di Deathtrap.
 
@@ -162,11 +162,21 @@ Il controllo richiede l’evento di rilascio del gioco e una tabella riconosciut
 | Da 2× a meno di 3× | 30% | Blu |
 | Da 3× in su | 45% | Viola |
 
-Il tiro extra richiede una tabella compatibile. Se quella di rarità è assente o protetta, la mod cerca la tabella generale consentita. Le impostazioni globali che regolano i pesi e le quantità valgono ancora per i tiri ordinari. Con una lista vuota la mod può aggiungere solo risorse. Il registro dell’host segnala una volta ciascuna fascia osservata.
+Il tiro extra richiede una tabella compatibile. Se quella di rarità è assente o protetta, la mod cerca la tabella generale consentita. Le impostazioni globali che regolano i pesi e le quantità valgono ancora per i tiri ordinari. Con una lista vuota la mod può aggiungere solo risorse a questi nemici. Il registro dell’host segnala una volta ciascuna fascia osservata.
 
 **Lanciarazzi come armi.** Nelle tabelle miste di armi bianche, verdi, blu e viola verificate e prive di protezioni, il peso dei lanciarazzi passa da 20 a 80. Quando sono disponibili tutte e sei le famiglie, la quota teorica passa da 20/415 (4,8%) a 80/475 (16,8%) delle armi estratte da quelle tabelle. I requisiti di livello e le disponibilità della mappa restano in vigore. Il 20% dei pacchi bonus per i razzi riguarda invece le munizioni.
 
 **Quando mancano i dati di salute.** Fino al terzo campione o se la misura non è valida, la mod usa la categoria riconosciuta. I comuni con equipaggiamento hanno un tiro extra al 15% diviso per il moltiplicatore del gruppo. Élite e Badass hanno il 15%, i Super il 30% e gli Ultimate il 45%. Per il Marauder Elite privo del tiro generale, la mod combina due opportunità del 15% in un unico 27,75%.
+
+**Equipaggiamento casuale dei boss.** Con **Nemici e bottino** attivo, dopo il rilascio normale di BL2 la mod effettua fino a tre estrazioni indipendenti per ogni boss ostile riconosciuto dal gioco, anche durante una missione. Non copia né modifica la lista del boss, gli oggetti di missione o il bottino a terra. Il numero di giocatori non moltiplica queste estrazioni.
+
+| Salute massima del boss rispetto al riferimento | Estrazioni richieste per il gruppo |
+| --- | --- |
+| Sotto 5× | 1 blu |
+| Da 5× a meno di 10× | 1 blu e 1 viola |
+| Da 10× in su | 1 blu e 2 viola |
+
+Il riferimento è la stessa mediana dei nemici comuni. Se manca il campione, la mod usa la salute massima del personaggio host. Senza entrambi i riferimenti richiede solo il tiro blu. Cerca prima le tabelle consentite della rarità indicata, incluse le armi E-tech tra i possibili sostituti viola. Quando manca una tabella viola consentita può ripiegare sul blu. BL2 deve segnalare la morte e accettare gli oggetti. I tiri indicano tentativi, senza garanzia del numero di oggetti a terra. Il registro dell’host riporta salute e aggiunte confermate per ciascun boss riconosciuto.
 
 **Risorse per categoria.** Raggiunta la mediana o quando manca il confronto, i minimi richiesti includono il pacco bonus. Il totale può salire se il gioco rilascia più risorse normali. I Costruttori standard, Marauder Elite, WAR Loader, Bruiser, Goliath e Psycho corazzati rientrano nel gruppo Élite o Badass se la loro tabella è riconosciuta.
 

@@ -347,7 +347,9 @@ class Bridge:
                 result = self.runtime.finish_drops(pawn,self._pc,self.sdk)
             finally:
                 self._frames.drop(started)
-            if result:
+            if isinstance(result,str):
+                self.log.info("BL2 Mod | Bottino nemici | "+result)
+            elif result:
                 base,placed,target,tier = result
                 category = (tier,base==0,placed<target)
                 if category not in self.logged_drops:

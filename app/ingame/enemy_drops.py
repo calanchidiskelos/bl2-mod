@@ -1,7 +1,8 @@
 """Multiply actual ordinary resource drops, keeping gear and quest items separate."""
 from copy import copy
 from math import cos, isfinite, sin
-from random import random
+from random import choice, random
+from typing import NamedTuple
 
 import auto_collect
 import mob_observer
@@ -160,16 +161,21 @@ def _health_sample(pawn,balance,rows,name,blocked,*,strong=False):
         return None
 
 
+def _median_health(history,stage):
+    values = sorted(history.get(stage,()))
+    n = len(values)
+    if n>=3:
+        return (values[(n-1)//2]+values[n//2])/2.
+
+
 def _health_band(history,sample):
     """Compare maximum HP before death against prior common kills only."""
     if not sample:
         return None
     stage,health = sample
-    values = sorted(history.get(stage,()))
-    n = len(values)
-    if n<3:
+    baseline = _median_health(history,stage)
+    if baseline is None:
         return None
-    baseline = (values[(n-1)//2]+values[n//2])/2.
     for factor,band in ((3.,3),(2.,2),(1.5,1),(1.,0)):
         if health>=factor*baseline:
             return band
@@ -471,11 +477,151 @@ def _multiply(pawn,pc,sdk,previous,resources,count,blocked,tier):
     return len(grades),placed,target,tier
 
 
+class _BossDraw(NamedTuple):
+    stage: int
+    health: float
+    baseline: float
+    label: str
+    rules: tuple
+    roster: frozenset
+
+
+def _is_boss(pawn):
+    # Both signals come from BL2. A mission directive, Champion or a name
+    # containing "boss" is insufficient, including for scripted friendlies.
+    try:
+        if pawn.IsBoss() is True:
+            return True
+    except _ERRORS:
+        pass
+    return getattr(getattr(pawn.WorldInfo,"GRI",None),"BossPawn",None)==pawn
+
+
+def _positive_hp(value):
+    return type(value) in (float,int) and isfinite(value) and value>0
+
+
+def _boss_draw(pawn,pc,history,rules,roster):
+    balance = pawn.BalanceDefinitionState.BalanceDefinition
+    if (balance is None or balance.Class.Name!="AIPawnBalanceDefinition"
+            or _address(balance) in rules[3] or pawn.IsEnemy(pc.Pawn) is not True):
+        return
+    stage = pawn.GetGameStageForSpawnedInventory()
+    health = pawn.GetMaxHealth()
+    if type(stage) is not int or not 1<=stage<=100 or not _positive_hp(health):
+        return
+    baseline = _median_health(history,stage)
+    if baseline is None:
+        # A separate arena often has no same-stage ordinary enemies.
+        try:
+            baseline = pc.Pawn.GetMaxHealth()
+        except _ERRORS:
+            baseline = None
+    label = balance._path_name().rsplit(".",1)[-1][:96]
+    return _BossDraw(stage,health,baseline if _positive_hp(baseline) else 0.,label,rules,roster)
+
+
+def _boss_children(name):
+    suffix,artifact = ("04_Rare","03_Rare") if name==_RARE else ("05_VeryRare","04_VeryRare")
+    return tuple(stock._BASE+kind+"_"+suffix for kind in (
+        "WeaponPools.Pool_Weapons_All","ShieldPools.Pool_Shields_All",
+        "GrenadeModPools.Pool_GrenadeMods","ClassModPools.Pool_ClassMod"
+    ))+(stock._BASE+"ArtifactPools.Pool_Artifacts_"+artifact,)
+
+
+def _boss_pool(sdk,name,blocked):
+    # A generic pool can also contain links used by mission rewards. In
+    # that case select only a verified free branch, never edit the tree.
+    pool = _pool(sdk,name,blocked)
+    if (pool is None or pool.bAutoReadyItems or pool.bShopsHaveInfiniteQuantity
+            or len(pool.BalancedItems)!=5):
+        return
+    free = []
+    for row,expected in zip(pool.BalancedItems,_boss_children(name)):
+        child = row.ItmPoolDefinition
+        if (row.InvBalanceDefinition is not None or child is None
+                or child.Class.Name!="ItemPoolDefinition" or child._path_name()!=expected):
+            return
+        if (_address(child) not in blocked and not child.bAutoReadyItems
+                and not child.bShopsHaveInfiniteQuantity):
+            free.append(child)
+    if len(free)==5:
+        return pool
+    if free and name==_VERY_RARE and pool.BalancedItems[0].ItmPoolDefinition not in free:
+        # On story maps the ordinary purple weapon branch can be reserved.
+        alien = _pool(sdk,stock._BASE+"WeaponPools.Pool_Weapons_All_05_VeryRare_Alien",blocked)
+        if alien is not None and not alien.bAutoReadyItems and not alien.bShopsHaveInfiniteQuantity:
+            free.append(alien)
+    return choice(free) if free else None
+
+
+def _boss_gear(item,world,blocked):
+    if (item is None or item.bDeleteMe or item.Owner is not None or item.WorldInfo!=world
+            or item.Class.Name not in ("WillowWeapon","WillowShield","WillowArtifact",
+                                       "WillowGrenadeMod","WillowClassMod")):
+        return False
+    balance = item.DefinitionData.BalanceDefinition
+    if (balance is None or _address(balance) in blocked or balance.Class.Name not in
+            ("WeaponBalanceDefinition","ItemBalanceDefinition","ClassModBalanceDefinition",
+             "InventoryBalanceDefinition")):
+        return False
+    path = balance._path_name().casefold()
+    if not path or any(word in path for word in ("mission","quest","reward","objective","_plot")):
+        return False
+    if item.Class.Name=="WillowWeapon":
+        if balance.Class.Name!="WeaponBalanceDefinition" or item.IsMissionWeapon() is not False:
+            return False
+    deny = getattr(item,"MissionDenyPickup",None)
+    return deny() is False if callable(deny) else item.Class.Name=="WillowWeapon"
+
+
+def _boss_bonus(pawn,pc,sdk,draw):
+    blocked = draw.rules[3]
+    ratio = draw.health/draw.baseline if draw.baseline else 0.
+    target = 1+int(ratio>=5)+int(ratio>=10)
+    placed = 0
+    # Never use any native drop as a template. Guard against accidental
+    # reuse of a live inventory object, including the just-dropped quest item.
+    known = {_address(p.Inventory) for p in _pickups(pc) if p is not None and not p.bDeleteMe}
+    api = sdk.find_class("WillowGame.ItemPool").ClassDefaultObject
+    for slot in range(target):
+        try:
+            pool = _boss_pool(sdk,_VERY_RARE if slot else _RARE,blocked)
+            if pool is None and slot:
+                pool = _boss_pool(sdk,_RARE,blocked)
+            if pool is None:
+                continue
+            ok,items = api.SpawnBalancedInventoryFromPool(pool,draw.stage,0,pc,[],None,1.,False)
+            if not ok or len(items)!=1:
+                continue
+            item = items[0]
+            key = _address(item)
+            if not key or key in known or not _boss_gear(item,pawn.WorldInfo,blocked):
+                continue
+            known.add(key)
+            position = copy(pawn.Location)
+            position.Z += 32.
+            velocity = copy(position)
+            angle = slot*2.39996323
+            velocity.X,velocity.Y,velocity.Z = 170.*cos(angle),170.*sin(angle),230.
+            pickup = item.DropFrom(position,velocity)
+            if (pickup is not None and pickup.Class.Name=="WillowPickup" and not pickup.bDeleteMe
+                    and pickup.WorldInfo==pawn.WorldInfo and pickup.Inventory==item
+                    and not pickup.bIsMissionItem and not pickup.bIsMissionDirector):
+                placed += 1
+        except _ERRORS:
+            # An uncertain roll must never trigger a retry of the same slot.
+            continue
+    return (f"Boss {draw.label} · salute massima {draw.health:.0f} · riferimento "
+            f"{draw.baseline:.0f} · equipaggiamenti extra confermati {placed}/{target}")
+
+
 class EnemyDrops:
     def __init__(self):
         self._active = {}
         self._session = None
         self._health = {}
+        self._bosses = {}
 
     def before(self,pawn,pc,sdk,rules):
         if not rules or pc is None or pawn is None:
@@ -491,9 +637,22 @@ class EnemyDrops:
         key = _address(pawn)
         if key in self._active:
             return
+        if not names:
+            return
+        if _is_boss(pawn):
+            # This branch never inspects, extends or multiplies ItemPoolList.
+            if key in self._bosses and self._bosses[key]()==pawn:
+                return
+            draw = _boss_draw(pawn,pc,self._health,rules,roster)
+            if draw:
+                self._bosses = {addr:ref for addr,ref in self._bosses.items() if ref() is not None}
+                self._bosses[key] = sdk.unreal.WeakPointer(pawn)
+                self._active[key] = draw
+                return
+            return "Boss · ostilità, livello o salute non verificati. Nessuna aggiunta."
         rows = pawn.ItemPoolList
         size = len(rows)
-        if not names or not (size==0 or 5<=size<=64):
+        if not (size==0 or 5<=size<=64):
             return
         balance = _hostile_balance(pawn,pc,blocked)
         if balance is _EXCLUDED:
@@ -558,6 +717,12 @@ class EnemyDrops:
     def after(self,pawn,pc=None,sdk=None,rules=None):
         record = self._active.pop(_address(pawn),None)
         if not record:
+            return
+        if isinstance(record,_BossDraw):
+            if (pc is not None and sdk is not None and rules==record.rules
+                    and self._bosses[_address(pawn)]()==pawn
+                    and _roster(pawn,pc,*rules[:2])==record.roster):
+                return _boss_bonus(pawn,pc,sdk,record)
             return
         size,signature,previous,resources,original,tier,roster,sample = record
         if signature is not None:

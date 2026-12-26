@@ -7,6 +7,7 @@ import sys
 from types import SimpleNamespace as Record
 import unittest
 from unittest.mock import Mock, patch
+import weakref
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
 from ingame import enemy_drops as d
@@ -182,6 +183,201 @@ class EnemyDropTests(unittest.TestCase):
         pawn.IsEnemy = lambda player: player is self.player
         pawn.MissionObjectiveToUpdateOnDeath = pawn.MissionDirectives = None
         return pawn, balance, table
+
+    def boss_weapon(self):
+        balance = Object("WeaponBalanceDefinition","GD_Weap_Shotgun.A_Weapons.WT_Bandit")
+        item = Object("WillowWeapon",WorldInfo=self.world,Owner=None,
+                      DefinitionData=Record(BalanceDefinition=balance),
+                      IsMissionWeapon=lambda:False,MissionDenyPickup=lambda:False)
+        item.DropFrom = Mock(side_effect=lambda pos,velocity:self.pickup(item,pos))
+        return item
+
+    def boss(self,health=400.,*,reported=True):
+        pawn,_,table = self.hostile("Synthetic","Boss",_ARMED,champion=False)
+        pawn.ItemPoolList = [self.row(_MISSION)]
+        table.path = "GD_Quest.ListDefs.MissionReward"
+        table.ItemPools = [copy(pawn.ItemPoolList[0])]
+        pawn.MissionDirectives = Object("MissionDirectivesDefinition")
+        pawn.MissionObjectiveToUpdateOnDeath = Object("MissionObjectiveDefinition")
+        pawn.IsBoss = lambda:reported
+        self.world.GRI.BossPawn = None
+        pawn.GetMaxHealth = lambda:health
+        self.sdk.unreal.WeakPointer = weakref.ref
+        for name in (d._RARE,d._VERY_RARE):
+            pool = self.pool(name)
+            pool.bAutoReadyItems = pool.bShopsHaveInfiniteQuantity = False
+            pool.BalancedItems = []
+            for path in d._boss_children(name):
+                child = self.pool(path)
+                child.bAutoReadyItems = child.bShopsHaveInfiniteQuantity = False
+                pool.BalancedItems.append(Record(InvBalanceDefinition=None,ItmPoolDefinition=child))
+            self.assertEqual(len(pool.BalancedItems),5)
+        self.roll.side_effect = lambda pool,*args:(True,[self.boss_weapon()])
+        return pawn
+
+    def boss_drop(self,pawn,rules=None):
+        rules = rules or self.rules
+        original = snapshot(pawn)
+        self.roll.reset_mock()
+        self.drops.before(pawn,self.pc,self.sdk,rules)
+        self.assertEqual(snapshot(pawn),original)
+        self.roll.assert_not_called()
+        note = self.drops.after(pawn,self.pc,self.sdk,rules)
+        self.assertEqual(snapshot(pawn),original)
+        self.spawn.assert_not_called()
+        return note
+
+    def test_boss_uses_previous_common_hp_median_at_exact_boundaries_without_training(self):
+        self.drops._session = self.identity,frozenset()
+        history = (80.,100.,450.)
+        self.drops._health[14] = history
+        self.player.GetMaxHealth = lambda:2000.
+        for health,purple in ((499.99,0),(500.,1),(999.99,1),(1000.,2),(100000.,2)):
+            with self.subTest(health=health):
+                self.pickups.clear()
+                note = self.boss_drop(self.boss(health))
+                self.assertIn("Boss",note)
+                self.assertIn(f"{1+purple}/{1+purple}",note)
+                self.assertCountEqual([c.args[:2] for c in self.roll.call_args_list],
+                                      [(self.pool(d._RARE),14)]+[(self.pool(d._VERY_RARE),14)]*purple)
+                self.assertEqual(len(self.pickups),1+purple)
+                self.assertEqual(self.drops._health[14],history)
+
+    def test_gri_boss_with_empty_native_list_uses_player_hp_then_minimum_if_unknown(self):
+        self.drops._session = self.identity,frozenset()
+        self.drops._health.update({14:(100.,100.),15:(100.,)*3})
+        for fallback,expected in ((200.,2),(None,1)):
+            with self.subTest(fallback=fallback):
+                pawn = self.boss(1000.,reported=False)
+                self.world.GRI.BossPawn = pawn
+                pawn.ItemPoolList.clear()
+                self.player.GetMaxHealth = lambda:fallback
+                self.pickups.clear()
+                self.boss_drop(pawn)
+                self.assertEqual(len(self.pickups),expected)
+                self.assertEqual(self.roll.call_count,expected)
+
+    def test_mission_boss_adds_only_after_native_drop_once_per_pawn(self):
+        pawn = self.boss()
+        table = pawn.BalanceDefinitionState.BalanceDefinition.DefaultItemPoolIncludedLists[0]
+        original = snapshot(pawn)
+        rules = (*self.party(2)[:3],frozenset({self.pool(_MISSION).addr,table.addr}))
+        for _ in range(2):
+            self.drops.before(pawn,self.pc,self.sdk,rules)
+            self.assertEqual(snapshot(pawn),original)
+        self.roll.assert_not_called()
+        native = self.pickup(self.boss_weapon())
+        native.bIsMissionItem = True
+        self.drops.after(pawn,self.pc,self.sdk,rules)
+        self.roll.assert_called_once()
+        self.assertIs(self.roll.call_args.args[0],self.pool(d._RARE))
+        self.drops.after(pawn,self.pc,self.sdk,rules)
+        self.drops.before(pawn,self.pc,self.sdk,rules)
+        self.drops.after(pawn,self.pc,self.sdk,rules)
+        self.roll.assert_called_once()
+        self.spawn.assert_not_called()
+        self.assertEqual(len(self.pickups),2)
+        self.assertIs(self.pickups[0],native)
+        self.assertTrue(native.bIsMissionItem)
+        native.Inventory.DropFrom.assert_not_called()
+        self.assertEqual(snapshot(pawn),original)
+        self.assertEqual(snapshot_rows(table.ItemPools),original)
+
+    def test_boss_requires_explicit_identity_hostility_balance_stage_and_finite_hp(self):
+        for key,value in (("IsBoss",lambda:False),("IsBoss",lambda:1),
+                          ("IsEnemy",lambda player:False),("IsEnemy",lambda player:1),
+                          ("BalanceDefinitionState",Record(BalanceDefinition=Object("MissionDefinition"))),
+                          ("GetMaxHealth",lambda:0.),("GetMaxHealth",lambda:float("nan")),
+                          ("GetGameStageForSpawnedInventory",lambda:0),
+                          ("GetGameStageForSpawnedInventory",lambda:101)):
+            with self.subTest(key=key):
+                pawn = self.boss()
+                self.world.GRI.BossPawn = self.enemy()
+                setattr(pawn,key,value)
+                self.boss_drop(pawn)
+                self.roll.assert_not_called()
+                self.assertFalse(self.pickups)
+
+    def test_boss_never_draws_from_blocked_pools_or_untrusted_child_rows(self):
+        for mode in ("pool","children","shop","equipped","balance","replacement"):
+            with self.subTest(mode=mode):
+                pawn = self.boss()
+                pool = self.pool(d._RARE)
+                row = pool.BalancedItems[-1]
+                blocked = ()
+                if mode=="pool":
+                    blocked = (pool.addr,)
+                if mode=="children":
+                    blocked = tuple(r.ItmPoolDefinition.addr for r in pool.BalancedItems)
+                if mode=="shop":
+                    pool.bShopsHaveInfiniteQuantity = True
+                if mode=="equipped":
+                    pool.bAutoReadyItems = True
+                if mode=="balance":
+                    row.InvBalanceDefinition = Object("InventoryBalanceDefinition")
+                if mode=="replacement":
+                    row.ItmPoolDefinition = self.pool(_MISSION)
+                self.boss_drop(pawn,(*self.rules[:3],frozenset(blocked)))
+                self.roll.assert_not_called()
+                self.assertFalse(self.pickups)
+
+    def test_boss_draws_only_the_verified_free_child_when_other_branches_are_protected(self):
+        pawn = self.boss()
+        pool = self.pool(d._RARE)
+        first,*protected = [row.ItmPoolDefinition for row in pool.BalancedItems]
+        rules = (*self.rules[:3],frozenset(child.addr for child in protected))
+        self.assertIn("1/1",self.boss_drop(pawn,rules))
+        self.roll.assert_called_once()
+        self.assertIs(self.roll.call_args.args[0],first)
+        self.assertEqual(len(self.pickups),1)
+
+    def test_boss_rejects_protected_or_owned_weapons_and_reports_partial_success(self):
+        self.player.GetMaxHealth = lambda:100.
+        for field,value in (("IsMissionWeapon",lambda:True),("MissionDenyPickup",lambda:True),
+                            ("Owner",self.player),("WorldInfo",Object("WorldInfo")),("bDeleteMe",True)):
+            with self.subTest(field=field):
+                pawn = self.boss(1000.)
+                self.pickups.clear()
+                first,bad,last = (self.boss_weapon() for _ in range(3))
+                setattr(bad,field,value)
+                self.roll.side_effect = [(True,[item]) for item in (first,bad,last)]
+                self.assertIn("2/3",self.boss_drop(pawn))
+                bad.DropFrom.assert_not_called()
+                self.assertEqual([pickup.Inventory for pickup in self.pickups],[first,last])
+
+    def test_boss_rejects_existing_quest_pickup_repeated_object_and_mission_balance(self):
+        self.player.GetMaxHealth = lambda:100.
+        pawn = self.boss(1000.)
+        existing,new = self.boss_weapon(),self.boss_weapon()
+        self.pickup(existing).bIsMissionItem = True
+        self.roll.side_effect = [(True,[item]) for item in (existing,new,new)]
+        self.assertIn("1/3",self.boss_drop(pawn))
+        existing.DropFrom.assert_not_called()
+        new.DropFrom.assert_called_once()
+        pawn = self.boss(200.)
+        mission = self.boss_weapon()
+        mission.DefinitionData.BalanceDefinition.Class.Name = "MissionWeaponBalanceDefinition"
+        self.roll.side_effect = [(True,[mission])]
+        self.assertIn("0/1",self.boss_drop(pawn))
+        mission.DropFrom.assert_not_called()
+
+    def test_boss_bonus_cancelled_by_rule_party_or_map_change_after_native_drop(self):
+        for mode in ("rules","party","map"):
+            with self.subTest(mode=mode):
+                pawn = self.boss()
+                original = snapshot(pawn)
+                rules = self.party(2)
+                self.drops.before(pawn,self.pc,self.sdk,rules)
+                if mode=="rules":
+                    rules = (*rules[:3],frozenset({self.pool(_MISSION).addr}))
+                elif mode=="party":
+                    self.party(2)
+                else:
+                    self.world.CommittedPersistentLevel = Object("Level")
+                self.drops.after(pawn,self.pc,self.sdk,rules)
+                self.roll.assert_not_called()
+                self.assertFalse(self.pickups)
+                self.assertEqual(snapshot(pawn),original)
 
     def test_badass_rewards_by_stock_list_and_party_size(self):
         self.enterContext(patch.object(party_size,"_host",(self.pc.addr,self.world.addr,self.world.GRI.addr)))
