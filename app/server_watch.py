@@ -185,6 +185,66 @@ def _check_window(window):
                  "Risoluzione della finestra di gioco non supportata.")
 
 
+class _SteamWindows:
+    """Only the main Steam library, never a modal prompt or a secondary window."""
+    def __init__(self):
+        self.u = u = ct.WinDLL("user32", use_last_error=True)
+        h, b, i = w.HWND, w.BOOL, ct.c_int
+        for func,result,args in (
+                (u.FindWindowExW,h,(h,h,w.LPCWSTR,w.LPCWSTR)),
+                (u.GetWindowThreadProcessId,w.DWORD,(h,ct.POINTER(w.DWORD))),
+                (u.GetWindow,h,(h,w.UINT)), (u.GetLastActivePopup,h,(h,)),
+                (u.IsWindowVisible,b,(h,)), (u.IsWindowEnabled,b,(h,)), (u.IsIconic,b,(h,)),
+                (u.GetClassNameW,i,(h,w.LPWSTR,i)), (u.GetWindowTextW,i,(h,w.LPWSTR,i)),
+                (u.GetClientRect,b,(h,ct.POINTER(w.RECT))), (u.ShowWindowAsync,b,(h,i))):
+            func.restype,func.argtypes = result,args
+
+    def _owner(self, hwnd):
+        pid = w.DWORD()
+        self.u.GetWindowThreadProcessId(hwnd,ct.byref(pid))
+        return pid.value
+
+    def matches(self, hwnd, pid):
+        u = self.u
+        title, kind, size = ct.create_unicode_buffer(128),ct.create_unicode_buffer(128),w.RECT()
+        return bool(pid and self._owner(hwnd)==pid and u.IsWindowVisible(hwnd)
+                    and not u.IsIconic(hwnd) and u.IsWindowEnabled(hwnd)
+                    and not u.GetWindow(hwnd,4) and u.GetLastActivePopup(hwnd)==hwnd
+                    and u.GetWindowTextW(hwnd,title,len(title)) and title.value=="Steam"
+                    and u.GetClassNameW(hwnd,kind,len(kind)) and kind.value=="SDL_app"
+                    and u.GetClientRect(hwnd,ct.byref(size)) and size.right>=700 and size.bottom>=400)
+
+    def candidates(self):
+        found, hwnd = [], None
+        for _ in range(16):
+            hwnd = self.u.FindWindowExW(None,hwnd,"SDL_app","Steam")
+            if not hwnd:
+                return found
+            pid = self._owner(hwnd)
+            if self.matches(hwnd,pid):
+                found.append((hwnd,pid))
+        return []
+
+    def minimize(self, hwnd):
+        return bool(self.u.ShowWindowAsync(hwnd,7))  # SW_SHOWMINNOACTIVE
+
+
+def _minimize_steam(win, steam, steam_pid):
+    # Modern clients draw the library in Steam's own CEF helper. Hold the
+    # verified process handle during the final window ownership check.
+    try:
+        api = _SteamWindows()
+        windows = api.candidates()
+        if len(windows)!=1:
+            return False
+        hwnd,pid = windows[0]
+        path = steam if pid==steam_pid else steam.parent/"bin/cef/cef.win64/steamwebhelper.exe"
+        with win.process(pid,path):
+            return api.matches(hwnd,pid) and api.minimize(hwnd)
+    except (OSError, _Refused, AttributeError, ValueError):
+        return False
+
+
 def _launch(steam, *, window=None):
     # Steam owns the game process. This short-lived client just dispatches the request.
     # Skip only the pre-menu reels on monitored launches. -NoMovies would affect story scenes.
@@ -261,6 +321,8 @@ def _run(win, exe, stop, log, on_started, on_ended, *, window=None):
             with win.process(pid, exe) as game:
                 if stop.is_set():
                     break
+                if window is not None and not retries and _minimize_steam(win,steam,clients[0]):
+                    log("Steam ridotto a icona. Puoi riaprirlo dalla barra delle applicazioni.")
                 code = _observe(win, game, pid, stop, log, on_started, on_ended)
             if stop.is_set():
                 break
