@@ -31,9 +31,17 @@ def make_player(world,x):
                 bOnlySpectator=False,bIsInactive=False,bFromPreviousLevel=False,bBot=False,
                 bSaveGameLoaded=True,bGFxMenuOpen=0,bIsSaving=False,InjuredState=0,InjuredDeadState=0)
     pawn = Actor("WillowPlayerPawn",WorldInfo=world,PlayerReplicationInfo=pri,InjuredState=0,
+                 bHidden=False,bUnderMatineeControl=False,bUnderMatineeAnimControl=False,
+                 bViewingThirdPersonMenu=False,DrivenVehicle=None,bAwaitingInjuredRespawn=False,bAwaitingRespawn=False,
                  Location=Record(X=x,Y=1.,Z=1.),Velocity=Record(X=0,Y=0,Z=0),GetHealth=lambda:100.)
     owner = Actor("WillowPlayerController",WorldInfo=world,PlayerReplicationInfo=pri,Pawn=pawn,
                   Rotation=object(),TradeManager=None,bReturningToMenu=False,IsPaused=lambda:False,
+                  bCinematicMode=False,bCinematicModeHidePlayer=False,bKismetEnabledCinematicMode=False,
+                  bIgnoreMoveInput=0,bIgnoreLookInput=0,bIgnoreButtonInput=0,SetCinematicMode=Mock(),
+                  bIsInHolding=False,bAwaitingRespawnDontSetCinematicMode=False,
+                  bClientSimulatingViewTarget=False,bViewingThirdPersonMenu=False,CurrentThirdPersonMovie=None,
+                  IsMissionMoviePlaying=lambda:False,IsLoadingMoviePlaying=lambda:False,
+                  IsAnyBinkMoviePlaying=lambda:False,GetViewTarget=lambda:pawn,
                   TeamMessage=Mock(return_value=None),ClientMessage=Mock(return_value=None),ClientSetLocation=Mock())
     def move(dest,rotation,flag1,flag2):
         pawn.Location = dest
@@ -80,7 +88,7 @@ class GuestTravelTests(unittest.TestCase):
         self.world = Actor("WorldInfo",NetMode=2,PreparingLevelNames=[],CommittedPersistentLevel=Actor("Level"),
             GRI=Actor("GRI",PRIArray=[],ActiveDuels=[],PotentialDuels=[]),
             Game=Actor("WillowCoopGameInfo",TravelCountdownInProcess=lambda:False,
-                       TravelPostCountdownInProcess=lambda:False))
+                       TravelPostCountdownInProcess=lambda:False,TravelCountdownTime=0,TravelPostCountdownTime=0))
         self.host,self.guest,self.other = [make_player(self.world,x) for x in (10,30,80)]
         self.get_pc = lambda:self.host
         self.session = (tp.lobby._identity(self.host)[:4],object())
@@ -214,12 +222,52 @@ class GuestTravelTests(unittest.TestCase):
         self.finish(point(501,"ride"),point(100))
         self.assertEqual(tp._xyz(self.guest.Pawn.Location),(100,10,20))
         self.guest.ClientSetLocation.assert_called_once()
-        self.guest.TeleportPlayer.assert_called_once_with(self.guest.Pawn.Location,self.guest.Rotation,False,False)
+        self.guest.TeleportPlayer.assert_called_once_with(self.guest.Pawn.Location,self.guest.Rotation,True,True)
         for flag in self.guest.TeleportPlayer.call_args.args[2:]:
-            self.assertIs(flag,False)
+            self.assertIs(flag,True)
+        self.guest.SetCinematicMode.assert_not_called()
         self.host.TeleportPlayer.assert_not_called()
         self.other.TeleportPlayer.assert_not_called()
         self.other.ClientMessage.assert_not_called()
+
+    def test_unverified_scan_cannot_authorize_an_ally_jump(self):
+        self.walking_party()
+        self.send("!tp alleati")
+        self.finish()
+        self.send("!tp 91")
+        self.tp.finish(self.get_pc,self.queue.pop(0),None)
+        self.guest.TeleportPlayer.assert_not_called()
+        self.assertIn(tp._REPLIES["scan"],self.last_text())
+
+    def test_delayed_check_observes_once_and_never_unlocks_a_later_scene(self):
+        for locked in (False,True):
+            with self.subTest(locked=locked):
+                self.send("!tp")
+                self.finish(point(800))
+                self.tp.log = Mock()
+                inspect = Mock(return_value=self.host)
+                self.tp.service_arrivals(inspect,self.session)
+                inspect.assert_not_called()
+                self.lock_player(locked)
+                self.now += .5
+                self.tp.service_arrivals(inspect,self.session)
+                self.tp.service_arrivals(inspect,self.session)
+                inspect.assert_called_once()
+                self.tp.log.info.assert_called_once()
+                key = "controls_locked" if locked else "controls_ok"
+                self.assertIn(tp._NOTES[key],self.tp.log.info.call_args.args[0])
+                self.guest.SetCinematicMode.assert_not_called()
+                self.lock_player(False)
+
+    def test_delayed_check_discards_revoked_and_old_sessions(self):
+        for session in (None,(self.session[0],object()),self.session):
+            self.send("!tp")
+            self.finish(point(800))
+            inspect = Mock()
+            self.now += 4 if session is self.session else .5
+            self.tp.service_arrivals(inspect,session)
+            inspect.assert_not_called()
+            self.assertFalse(self.tp._arrivals)
 
     def test_normal_chat_and_free_coordinates_are_ignored(self):
         for text in ("ciao","!tp 1 2 3","!tp -1","!tp 1;foo","!tp @altro","!tp 1\n","!tp 99.9",
@@ -229,6 +277,133 @@ class GuestTravelTests(unittest.TestCase):
         self.assertFalse(self.queue)
         self.guest.TeamMessage.assert_not_called()
         self.guest.ClientMessage.assert_not_called()
+
+    def test_preexisting_cinematic_hidden_player_and_input_blocks_suppress_map_jump(self):
+        guest = self.guest
+        for obj,key,value in ((self.host,"bCinematicMode",True),(self.host,"bKismetEnabledCinematicMode",True),
+                              (guest,"bCinematicMode",True),(guest,"bKismetEnabledCinematicMode",True),
+                              (guest.Pawn,"bHidden",True),(guest,"bIgnoreMoveInput",1),
+                              (guest,"bIgnoreLookInput",2),(guest,"bIgnoreButtonInput",1)):
+            with self.subTest(key=key):
+                self.send("!tp")
+                with patch.object(obj,key,value):
+                    self.finish(point(800))
+                guest.TeleportPlayer.assert_not_called()
+                guest.SetCinematicMode.assert_not_called()
+                guest.ClientSetLocation.assert_not_called()
+
+    def test_new_lock_during_ally_or_alternate_probe_prevents_move_and_release(self):
+        for route in ("ally","alternate"):
+            with self.subTest(route=route):
+                self.guest.TeleportPlayer.reset_mock()
+                if route=="ally":
+                    pawn = self.walking_party()
+                    self.send("!tp alleati")
+                    self.finish()
+                    self.send("!tp 91")
+                else:
+                    pawn = self.rejected()
+                    self.send("!tp")
+                def find(size,probe):
+                    self.guest.bIgnoreMoveInput = 1
+                    return True,probe
+                pawn.FindSpot.side_effect = find
+                with patch.object(self.guest,"bIgnoreMoveInput",0):
+                    self.finish(point(800))
+                    self.assertEqual(self.guest.bIgnoreMoveInput,1)
+                self.assertEqual(self.guest.TeleportPlayer.call_count,int(route=="alternate"))
+                self.guest.SetCinematicMode.assert_not_called()
+                self.guest.ClientSetLocation.assert_not_called()
+
+    def lock_player(self,active):
+        guest = self.guest
+        guest.bCinematicMode = guest.bCinematicModeHidePlayer = guest.Pawn.bHidden = active
+        guest.bIgnoreMoveInput = guest.bIgnoreLookInput = guest.bIgnoreButtonInput = int(active)
+
+    def test_exact_new_teleport_lock_released_once_for_sender_on_each_route(self):
+        guest = self.guest
+        for route in ("map","ally","alternate"):
+            with self.subTest(route=route):
+                guest.TeleportPlayer.reset_mock()
+                guest.SetCinematicMode.reset_mock()
+                self.walking_party()
+                if route=="alternate":
+                    self.rejected()
+                if route=="ally":
+                    self.send("!tp alleati")
+                    self.finish()
+                    self.send("!tp 91")
+                else:
+                    self.send("!tp")
+                def jump(dest,rotation,flag1,flag2):
+                    if route=="alternate" and guest.TeleportPlayer.call_count==1:
+                        return False
+                    guest.Pawn.Location = dest
+                    self.lock_player(True)
+                    return True
+                guest.TeleportPlayer.side_effect = jump
+                guest.SetCinematicMode.side_effect = lambda *args:self.lock_player(False)
+                self.finish(point(800))
+                self.assertEqual(guest.TeleportPlayer.call_count,2 if route=="alternate" else 1)
+                guest.SetCinematicMode.assert_called_once_with(
+                    False,True,True,True,True,True,False,False,False,False,False)
+                self.assertTrue(all(type(flag) is bool for flag in guest.SetCinematicMode.call_args.args))
+                self.assertFalse(guest.Pawn.bHidden)
+                self.assertFalse(guest.bCinematicMode)
+                self.assertEqual((guest.bIgnoreMoveInput,guest.bIgnoreLookInput,guest.bIgnoreButtonInput),(0,0,0))
+                self.host.SetCinematicMode.assert_not_called()
+                self.other.SetCinematicMode.assert_not_called()
+
+    def test_never_release_a_partial_lock_real_scene_or_changed_guest_after_jump(self):
+        guest = self.guest
+        pawn,pri = guest.Pawn,guest.PlayerReplicationInfo
+        self.walking_party()
+        for obj,key,value in ((guest,"bCinematicMode",False),(guest,"bCinematicModeHidePlayer",False),
+                              (guest,"bKismetEnabledCinematicMode",True),(pawn,"bHidden",False),
+                              (guest,"bIgnoreMoveInput",2),(guest,"bIgnoreLookInput",0),
+                              (guest,"bIgnoreButtonInput",2),(pri,"bGFxMenuOpen",1),
+                              (pawn,"bUnderMatineeControl",True),(pawn,"bUnderMatineeAnimControl",True),
+                              (pawn,"bAwaitingRespawn",True),(pawn,"bAwaitingInjuredRespawn",True),
+                              (guest,"bIsInHolding",True),(guest,"bAwaitingRespawnDontSetCinematicMode",True),
+                              (self.host,"bCinematicMode",True),(self.host,"bKismetEnabledCinematicMode",True),
+                              (self.host,"IsLoadingMoviePlaying",lambda:True),
+                              (self.world,"PreparingLevelNames",["next"]),
+                              (pawn,"InjuredState",1),(pri,"InjuredState",1),
+                              (guest,"id",guest.id+500),(pawn,"id",pawn.id+500),
+                              (pri,"Owner",self.other)):
+            with self.subTest(key=key,value=value):
+                self.lock_player(False)
+                pawn.Location = Record(X=40,Y=1.,Z=80.)
+                guest.SetCinematicMode.reset_mock()
+                self.send("!tp")
+                guest.TeleportPlayer.reset_mock()
+                def jump(dest,rotation,flag1,flag2):
+                    pawn.Location = dest
+                    self.lock_player(True)
+                    setattr(obj,key,value)
+                    return True
+                guest.TeleportPlayer.side_effect = jump
+                with patch.object(obj,key,getattr(obj,key)):
+                    self.finish(point(800))
+                guest.TeleportPlayer.assert_called_once()
+                guest.SetCinematicMode.assert_not_called()
+                self.host.SetCinematicMode.assert_not_called()
+                self.other.SetCinematicMode.assert_not_called()
+
+    def test_unconfirmed_release_does_not_trigger_a_second_unlock_or_jump(self):
+        guest = self.guest
+        self.walking_party()
+        def jump(dest,rotation,flag1,flag2):
+            guest.Pawn.Location = dest
+            self.lock_player(True)
+            return True
+        guest.TeleportPlayer.side_effect = jump
+        self.send("!tp")
+        self.finish(point(800))
+        guest.TeleportPlayer.assert_called_once()
+        guest.SetCinematicMode.assert_called_once()
+        self.assertTrue(guest.Pawn.bHidden)
+        self.assertNotIn("Teletrasporto eseguito",self.last_text())
 
     def test_list_is_private_one_use_and_bound_to_guest_and_landing(self):
         self.send("!tp")
@@ -313,7 +488,9 @@ class GuestTravelTests(unittest.TestCase):
         self.assertEqual([(tp._xyz(ray["StartTrace"]),tp._xyz(ray["EndTrace"])) for ray in rays],
                          [((800,10,44),(800,10,20)),((800,10,44),(800,10,-166))])
         for call in self.guest.TeleportPlayer.call_args_list:
-            self.assertEqual(call.args[1:],(self.guest.Rotation,False,False))
+            self.assertEqual(call.args[1:],(self.guest.Rotation,True,True))
+            for flag in call.args[2:]:
+                self.assertIs(flag,True)
         self.assertIn("punto libero",self.last_text())
         self.guest.ClientSetLocation.assert_called_once_with(pawn.Location,self.guest.Rotation)
         self.host.TeleportPlayer.assert_not_called()
@@ -567,7 +744,9 @@ class GuestTravelTests(unittest.TestCase):
                 self.assertIn(str(n),self.last_text())
                 self.send(f"!tp {n}")
                 self.finish()
-                self.guest.TeleportPlayer.assert_called_once_with(pawn.Location,self.guest.Rotation,False,False)
+                self.guest.TeleportPlayer.assert_called_once_with(pawn.Location,self.guest.Rotation,True,True)
+                for flag in self.guest.TeleportPlayer.call_args.args[2:]:
+                    self.assertIs(flag,True)
                 self.assertEqual(tp._xyz(pawn.Location),(target.Pawn.Location.X+124,1.,90.))
                 self.assertEqual(tp._xyz(pawn.FindSpot.call_args.args[0]),(40,40,80))
                 self.assertEqual(pawn.Weapon.ground.call_count,6)

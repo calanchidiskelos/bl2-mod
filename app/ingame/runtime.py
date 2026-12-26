@@ -226,7 +226,7 @@ class Runtime:
         return self.guest_tp.receive(get_pc,owner,text,self._party_session,submit)
 
     def _scan_guest(self,job):
-        points = ()
+        points = None
         try:
             if self._party_session is job.session and monotonic()-job.when<5.:
                 steam = dict(self._probe())
@@ -239,6 +239,7 @@ class Runtime:
         self._guest_result = job,points
 
     def service_guests(self,get_pc):
+        self.guest_tp.service_arrivals(get_pc,self._party_session if not (self._closing or self._stopping) else None)
         if self._guest_result is None:
             if (self._party_session and not self._busy and not self._closing
                     and not self._stopping and not self._interrupt.is_set()):

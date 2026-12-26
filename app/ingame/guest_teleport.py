@@ -52,6 +52,10 @@ _NOTES = {
     "probe_api":"Verifica host. Comandi di movimento o verifica non disponibili.",
     "ally_spot":"Nessun punto libero con terreno verificato vicino al compagno.",
     "confirmed":"Posizione confermata dal server.",
+    "restored":"Terminata la modalità cinematografica attivata dal salto.",
+    "controls_ok":"Dopo il salto il personaggio è visibile e i comandi sono attivi sul server.",
+    "controls_locked":"Dopo il salto BL2 segnala ancora un blocco dei comandi o della visuale.",
+    "controls_unknown":"Controllo dei comandi dopo il salto non disponibile.",
 }
 
 
@@ -112,6 +116,27 @@ def _check(pc,owner,session):
 
 def _token(point):
     return point.key,tuple(point.position),tuple(point.landing)
+
+
+def _scene(pc,owner,pawn):
+    """Exclude a real cutscene, holding cell or respawn before touching controls."""
+    return (pc.bCinematicMode or pc.bKismetEnabledCinematicMode or owner.bKismetEnabledCinematicMode
+            or pc.IsLoadingMoviePlaying() or pc.IsMissionMoviePlaying() or pc.IsAnyBinkMoviePlaying()
+            or owner.CurrentThirdPersonMovie is not None or owner.bViewingThirdPersonMenu
+            or pawn.bViewingThirdPersonMenu
+            or getattr(owner,"bIsInHolding",False)
+            or getattr(owner,"bAwaitingRespawnDontSetCinematicMode",False)
+            or getattr(pawn,"bUnderMatineeControl",False) or getattr(pawn,"bUnderMatineeAnimControl",False)
+            or getattr(pawn,"bAwaitingInjuredRespawn",False) or getattr(pawn,"bAwaitingRespawn",False))
+
+
+def _inputs(owner):
+    # BL2 counts nested input blocks. Never clear the counters directly.
+    return owner.bIgnoreMoveInput,owner.bIgnoreLookInput,owner.bIgnoreButtonInput
+
+
+def _free(owner,pawn):
+    return not owner.bCinematicMode and not pawn.bHidden and _inputs(owner)==(0,0,0)
 
 
 def _walking(pawn):
@@ -313,6 +338,59 @@ class Guests:
         self._next = 0.
         self._off_reported = False
         self._probed = None
+        self._arrivals = {}
+
+    def _move(self,pc,owner,pawn,job,spot):
+        if _scene(pc,owner,pawn) or not _free(owner,pawn):
+            return None
+        # An on-foot jump within the same map is not a respawn. Suppress
+        # NotifyTeleported and the tunnel effect, both of which use travel state.
+        try:
+            return owner.TeleportPlayer(spot,owner.Rotation,True,True)
+        finally:
+            # Attribute a lock to this call only inside its synchronous scope.
+            # Never change an existing lock or act on a later, unrelated scene.
+            if (self._session is job.session and guest_pawn(pc,job.guest)==pawn
+                    and owner.bCinematicMode and owner.bCinematicModeHidePlayer and pawn.bHidden
+                    and _inputs(owner)==(1,1,1) and not _scene(pc,owner,pawn)):
+                current = _check(pc,owner,job.session)
+                if current and current[:2]==(job.host,job.guest):
+                    # BL2's script restores the pawn and synchronizes controls
+                    # and HUD with the owning client. Leave other systems alone.
+                    owner.SetCinematicMode(False,True,True,True,True,True,False,False,False,False,False)
+                    self.note("restored" if _free(owner,pawn) else "controls_locked")
+
+    def _confirm(self,pc,owner,pawn,job,reply):
+        if self._session is not job.session or guest_pawn(pc,job.guest)!=pawn:
+            return self.note("session")
+        if not _free(owner,pawn) or _scene(pc,owner,pawn):
+            self.note("controls_locked")
+            return self._reply(pc,owner,"error")
+        owner.ClientSetLocation(pawn.Location,owner.Rotation)
+        self._arrivals[job.guest] = job.session,monotonic()+.4
+        self.note("confirmed")
+        self._reply(pc,owner,reply)
+
+    def service_arrivals(self,get_pc,session):
+        """Read once after replication. Keep scalar identities only, never SDK objects."""
+        if not self._arrivals:
+            return
+        now = monotonic()
+        for identity,(stamp,due) in tuple(self._arrivals.items()):
+            if stamp is session and now<due:
+                continue
+            del self._arrivals[identity]
+            if stamp is not session or now-due>2:
+                continue
+            try:
+                pc = get_pc()
+                if lobby._identity(pc)[:4]!=stamp[0]:
+                    continue
+                pawn = guest_pawn(pc,identity)
+                if pawn is not None:
+                    self.note("controls_ok" if _free(pawn.Controller,pawn) else "controls_locked")
+            except Exception:
+                self.note("controls_unknown")
 
     def probe(self,get_pc,session):
         """Once per host session on the game thread. Never move the host."""
@@ -452,6 +530,8 @@ class Guests:
                 return self._reply(pc,owner,"moving")
             if points is None:
                 return self._reply(pc,owner,"scan")
+            if _scene(pc,owner,pawn) or not _free(owner,pawn):
+                return self._reply(pc,owner,"blocked")
             if isinstance(job.selected,_Ally):
                 return self._join(pc,owner,pawn,job,snapshot)
             ready = [p for p in points if type(p) is teleport.Point and p.allowed and not p.notice
@@ -473,7 +553,7 @@ class Guests:
             # BL2's scripted controller command runs movement inside UnrealScript.
             # Calling the indexed Actor.SetLocation opcode directly can return
             # False through ProcessEvent without ever attempting the move.
-            moved = owner.TeleportPlayer(dest,owner.Rotation,False,False)
+            moved = self._move(pc,owner,pawn,job,dest)
             alternate = None
             if moved is False:
                 self.note("refused")
@@ -493,7 +573,7 @@ class Guests:
                         or _check(pc,owner,job.session)!=snapshot):
                     return self._reply(pc,owner,"blocked")
                 alternate = _xyz(spot)
-                moved = owner.TeleportPlayer(spot,owner.Rotation,False,False)
+                moved = self._move(pc,owner,pawn,job,spot)
             if moved is not True:
                 if moved is False and _xyz(pawn.Location)==snapshot[2]:
                     self.note("alt_refused")
@@ -505,9 +585,7 @@ class Guests:
                 return
             if (dist(_xyz(pawn.Location),ready[0].landing)<150
                     and (alternate is None or dist(_xyz(pawn.Location),alternate)<5)):
-                owner.ClientSetLocation(pawn.Location,owner.Rotation)
-                self.note("confirmed")
-                return self._reply(pc,owner,"adjusted" if alternate else "done")
+                return self._confirm(pc,owner,pawn,job,"adjusted" if alternate else "done")
             self._reply(pc,owner,"error")
         except _Moving:
             self._reply(pc,owner,"moving")
@@ -542,7 +620,7 @@ class Guests:
         if _resolve(pc,owner,job.selected)!=target:
             return self._reply(pc,owner,"stale")
         expected = _xyz(spot)
-        moved = owner.TeleportPlayer(spot,owner.Rotation,False,False)
+        moved = self._move(pc,owner,pawn,job,spot)
         if guest_pawn(pc,job.guest)!=pawn:
             self.note("session")
             return
@@ -550,9 +628,7 @@ class Guests:
             return self._reply(pc,owner,"collision")
         if moved is not True or not dist(_xyz(pawn.Location),expected)<5:
             return self._reply(pc,owner,"error")
-        owner.ClientSetLocation(pawn.Location,owner.Rotation)
-        self.note("confirmed")
-        self._reply(pc,owner,"joined")
+        self._confirm(pc,owner,pawn,job,"joined")
 
     def _offer(self,pc,owner,job,points):
         page = int(job.action[-1]) if job.action.startswith("lista ") else 1

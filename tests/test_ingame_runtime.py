@@ -469,7 +469,9 @@ class RuntimeTest(unittest.TestCase):
     def test_guest_scan_rechecks_host_and_drops_pending_reply_on_role_loss(self):
         self.guest_chat()
         self.guest_role.return_value = "guest"
-        self.assertEqual(self.guest_scan()[1],())
+        # An unverified scan must not look like a successful one with no
+        # map destinations. A valid empty result still permits joining allies.
+        self.assertIsNone(self.guest_scan()[1])
         self.scan.assert_not_called()
         self.info.return_value = ("guest","Maya")
         self.assertFalse(self.send("status").party_tp)
