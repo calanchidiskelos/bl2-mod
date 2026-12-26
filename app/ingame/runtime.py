@@ -240,6 +240,9 @@ class Runtime:
 
     def service_guests(self,get_pc):
         if self._guest_result is None:
+            if (self._party_session and not self._busy and not self._closing
+                    and not self._stopping and not self._interrupt.is_set()):
+                self.guest_tp.probe(get_pc,self._party_session)
             return
         with self._lock:
             # The server can start a background operation between the scan

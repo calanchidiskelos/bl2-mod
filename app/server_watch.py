@@ -228,7 +228,7 @@ def _notify(callback, *args):
 def _observe(win, game, pid, stop, log, on_started, on_ended):
     try:
         _notify(on_started, pid)
-        log("BL2 in esecuzione. Verifica nel gioco che la partita sia pronta.")
+        log("BL2 in esecuzione. Attendi la conferma della partita nel Monitor.")
         while not stop.is_set():
             code = win.exit_code(game)
             if code is not None:

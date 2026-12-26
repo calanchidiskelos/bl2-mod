@@ -13,7 +13,7 @@ from tkinter.scrolledtext import ScrolledText
 
 from controls import VERSION
 import game_install
-import game_panel
+import server_background
 import server_link
 import server_watch
 import performance_panel
@@ -44,7 +44,7 @@ def _reason(info):
     return ""
 
 
-def _run(job, previous, stop, link, events, window=None):
+def _run(job, previous, stop, link, events):
     """Run file checks and supervision without touching Tk on a worker thread."""
     def log(text):
         events.put(("log", text))
@@ -75,7 +75,7 @@ def _run(job, previous, stop, link, events, window=None):
             info = game_install.inspect()
         elif job == "watch" and info["state"] == "current" and not stop.is_set():
             exe = Path(info["path"]) / "Binaries/Win32/Borderlands2.exe"
-            server_watch.watch(exe, stop, log, on_started=started, on_ended=ended, window=window)
+            server_watch.watch(exe, stop, log, on_started=started, on_ended=ended, window=(1024, 576))
             info = game_install.inspect()
     except Exception as exc:
         text = str(exc) if isinstance(exc, ValueError) else _INVALID
@@ -103,11 +103,8 @@ class Server:
         root.title(f"BL2 Mod Server  ·  {VERSION}")
         root.configure(bg=BG)
         root.protocol("WM_DELETE_WINDOW", self.close)
-        self.window = game_panel.resolution(root.winfo_screenwidth(), root.winfo_screenheight())
-        self.in_game = False
-        self.starting_preview = False
         self.layout()
-        self.dock = game_panel.Dock(self.view, self.write, self.display_game) if self.window else None
+        self.background = server_background.Background(self.write)
         self.start("check")
         root.after(100, self.receive)
 
@@ -171,6 +168,7 @@ class Server:
         controls = tk.Frame(left, bg=CARD)
         controls.pack(side="bottom", fill="x", pady=(px(13), 0))
         self.pair = button(controls, "Abbina personaggio", self.character_action, "left")
+        self.show_button = button(controls, "Mostra BL2", self.toggle_window)
         label(right, "Mod automatiche", 19, TEXT, True)
         label(right, "Host permanente, Nemici e bottino da ×3 a ×7, "
                      "secondarie in dialogo e 5° posto sperimentale.",
@@ -188,107 +186,20 @@ class Server:
         self.alerts_button = button(activity, "Telegram", self.telegram_panel.show)
         tk.Frame(activity, bg=BG, width=px(10)).pack(side="right")
         button(activity, "Prestazioni", self.performance_panel.show)
-        if self.window:
-            tk.Frame(activity, bg=BG, width=px(10)).pack(side="right")
-            self.game_button = button(activity, "Gioco", lambda: self.page(True))
-            self.game_layout()
         self.telegram_badge = None
         self.log = ScrolledText(main, height=5, width=1, bg=CARD, fg=TEXT, wrap="word",
                                 state="disabled", bd=0, padx=px(13), pady=px(9),
                                 font=("Segoe UI", -px(15)), selectbackground="#30517a")
         self.log.pack(fill="both", expand=True, pady=(px(7), 0))
-        label(main, "Tieni l’host al sicuro. Se fermi il monitor, BL2 resta aperto. "
-              "Per disattivare le mod usa F8 sul server.", 15, gap=12, width=900)
+        label(main, "BL2 resta in background. Per usare F8 premi «Mostra BL2». "
+              "Fermando il monitor, BL2 torna visibile.", 15, gap=12, width=900)
         root.resizable(False, False)
 
-    def game_layout(self):
-        # Keep the game surface at native resolution, independent of Tk font scaling.
-        w, h = self.window
-        self.game = tk.Frame(self.root, bg=BG)
-        tk.Frame(self.game, height=3, bg=GOLD).pack(fill="x")
-        head = tk.Frame(self.game, bg=BG, height=48)
-        head.pack(fill="x", padx=12)
-        head.pack_propagate(False)
-
-        def caption(parent, text, color, size=14, weight="normal"):
-            return tk.Label(parent, text=text, bg=BG, fg=color, anchor="w",
-                            font=("Segoe UI", -size, weight), padx=0, pady=0)
-
-        caption(head, "BL2 MOD", GOLD, 20, "bold").pack(side="left")
-        caption(head, "    /    GIOCO", TEXT, 15, "bold").pack(side="left")
-        caption(head, f"      {w} × {h}", DIM).pack(side="left")
-        tk.Button(head, text="←  Torna al Monitor", command=lambda: self.page(False),
-                  bg=SOFT, fg=TEXT, activebackground=GOLD, activeforeground=BG,
-                  font=("Segoe UI", -14, "bold"), relief="flat", borderwidth=0,
-                  padx=14, pady=6, cursor="hand2").pack(side="right")
-        self.controlling = False
-        self.control_button = tk.Button(head, text="Controlla host", command=self.control_game,
-                  bg=SOFT, fg=GOLD, activebackground=GOLD, activeforeground=BG,
-                  font=("Segoe UI", -14, "bold"), relief="flat", borderwidth=0,
-                  padx=14, pady=6, cursor="hand2")
-        self.control_button.pack(side="right", padx=10)
-
-        self.view = tk.Frame(self.game, width=w, height=h, bg=CARD, bd=0, highlightthickness=0)
-        self.view.pack(padx=12)
-        # The same frame and native handle survive all page switches.
-        self.preview = tk.Label(self.view, text="Avvio di Borderlands 2…", padx=0, pady=0, bd=0,
-                                highlightthickness=0, bg=CARD, fg=DIM, font=("Segoe UI", -17))
-        self.preview.place(x=0, y=0, width=w, height=h)
-        self.image = None
-
-        foot = tk.Frame(self.game, bg=BG, height=48)
-        foot.pack(fill="x", padx=12)
-        foot.pack_propagate(False)
-        self.game_status = caption(foot, "", GREEN, 14, "bold")
-        self.game_status.pack(fill="x", pady=(4, 0))
-        caption(foot, "Anteprima senza comandi     ·     «Controlla host» e clic nel gioco per interagire"
-                      "     ·     F8 o Ins per le mod     ·     Alt+Tab libera il mouse", DIM, 13).pack(fill="x")
-
-    def control_game(self):
-        self.starting_preview = False
-        if self.dock and self.dock.control(not self.controlling):
-            self.controlling = not self.controlling
-            self.control_button.configure(text="Solo anteprima" if self.controlling else "Controlla host")
-
-    def display_game(self, data, message):
-        if data:
-            self.starting_preview = False
-        elif message == game_panel.NO_IMAGE and self.starting_preview:
-            self.page(False)
-            self.write("Nessuna immagine da BL2. Apri Gioco per riprovare. Il monitoraggio prosegue.")
-        if self.controlling and not self.dock.worker:
-            self.controlling = False
-            self.control_button.configure(text="Controlla host")
-        if data is None and self.image is None and self.preview["text"] == message:
-            return
-        try:
-            image = tk.PhotoImage(master=self.view, data=data, format="PPM") if data else None
-        except tk.TclError:
-            return
-        self.preview.configure(image=image or "", text=message)
-        self.image = image
-
-    def page(self, game):
-        if game == self.in_game or not self.window:
-            return
-        if game and (self.job != "watch" or self.stop.is_set()):
-            return
-        if not game and self.controlling:
-            self.control_game()
-        if not game:
-            self.starting_preview = False
-        self.in_game = game
-        hidden, shown = (self.dashboard, self.game) if game else (self.game, self.dashboard)
-        hidden.pack_forget()
-        shown.pack(fill="both", expand=True)
-        self.root.update_idletasks()
-        x = max(0, (self.root.winfo_screenwidth() - shown.winfo_reqwidth() - 16) // 2)
-        y = max(0, (self.root.winfo_screenheight() - shown.winfo_reqheight() - 80) // 2)
-        self.root.geometry(f"+{x}+{y}")
+    def toggle_window(self):
+        self.background.toggle()
+        self.render()
 
     def write(self, text):
-        if self.in_game:
-            self.game_status.configure(text=" ".join(text.split()))
         self.log.configure(state="normal")
         self.log.insert("end", strftime("%H:%M:%S") + "    " + text + "\n")
         if int(self.log.index("end-1c").split(".")[0]) > 200:
@@ -306,6 +217,8 @@ class Server:
         active = idle and not reason and self.bound is not None
         if watching:
             title = "Sessione di gioco" if self.pid else "In attesa di BL2"
+            if self.pid and self.background.worker and not self.background.visible:
+                title = "Host in background"
             detail = self.message if self.pid else "Controlla l’attività e la finestra di Steam."
             action, active = "Ferma monitor", not self.stop.is_set()
             if not active:
@@ -332,11 +245,9 @@ class Server:
         self.primary.configure(text=action, state="normal" if active else "disabled",
                                bg=GOLD if active else SOFT, fg=BG if active else TEXT)
         self.verify.configure(state="normal" if idle else "disabled")
-        if self.window:
-            available = watching and active
-            self.game_button.configure(state="normal" if available else "disabled",
-                                       fg=GOLD if available else DIM)
-            self.game_status.configure(text=detail or title)
+        available = watching and active and self.background.worker is not None
+        self.show_button.configure(text="Nascondi BL2" if self.background.visible else "Mostra BL2",
+                                   state="normal" if available else "disabled")
         if self.bound:
             self.character.configure(text="Personaggio abbinato")
             self.guide.configure(text="Scegli Solo amici online o Pubblica online.\n"
@@ -347,7 +258,7 @@ class Server:
             caption = "Rimuovi abbinamento"
         else:
             self.character.configure(text="Prima configurazione")
-            self.guide.configure(text="1. Avvia l’host e resta al menu principale.\n"
+            self.guide.configure(text="1. Avvia l’host e premi «Mostra BL2».\n"
                                  "2. Scegli un personaggio salvato in BL2.\n"
                                  "3. Scegli Solo amici online o Pubblica online.\n"
                                  "4. Torna qui e conferma il personaggio.")
@@ -360,13 +271,7 @@ class Server:
             return
         self.job, self.stop = job, Event()
         self.render()
-        if job == "watch":
-            if self.window:
-                self.starting_preview = True
-                self.page(True)
-            else:
-                self.write("Spazio insufficiente per la scheda Gioco. BL2 si apre in una finestra separata.")
-        Thread(target=_run, args=(job, self.info, self.stop, self.link, self.events, self.window),
+        Thread(target=_run, args=(job, self.info, self.stop, self.link, self.events),
                daemon=False).start()
 
     def poll(self, *, refresh=True):
@@ -412,18 +317,15 @@ class Server:
                 self.write(value)
             elif kind == "session":
                 self.pid = value
-                if self.dock:
-                    if value and not self.stop.is_set() and not self.closing:
-                        self.dock.start(value)
-                    else:
-                        self.dock.stop()
+                if value and not self.stop.is_set() and not self.closing:
+                    self.background.start(value)
+                else:
+                    self.background.stop()
                 self.poll()
             elif kind == "done":
                 if self.job == "watch":
                     self.telegram.observe("stop")
-                    if self.dock:
-                        self.dock.stop()
-                    self.page(False)
+                    self.background.stop()
                 self.info, self.job, self.pid = value, "", None
                 if self.closing:
                     self.root.destroy()
@@ -431,8 +333,8 @@ class Server:
                 self.poll()
         if self.job == "watch" and monotonic() >= self.next_poll:
             self.poll(refresh=False)
-        if self.dock:
-            self.dock.poll()
+        if self.background.poll():
+            self.render()
         self.root.after(100, self.receive)
 
     def confirm(self, title, text):
@@ -442,8 +344,7 @@ class Server:
         if self.job == "watch":
             self.telegram.observe("stop")
             self.stop.set()
-            if self.dock:
-                self.dock.stop()
+            self.background.stop()
             self.render()
         elif not self.job and self.need_vc:
             self.request_vc = True
@@ -485,8 +386,7 @@ class Server:
         self.poll()
 
     def close(self):
-        if self.dock:
-            self.dock.stop()
+        self.background.stop()
         if self.job:
             self.closing = True
             self.stop.set()

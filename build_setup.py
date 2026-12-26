@@ -111,7 +111,7 @@ def payload(source=None,*,updater=False,server=False):
             content["app/__main__.py"] = (app/"server_main.py").read_bytes()
             for name in ("server_link.py","server_watch.py","server_alerts.py","telegram_bot.py",
                          "telegram_panel.py","telegram_service.py","server_load.py",
-                         "server_performance.py","performance_panel.py","game_panel.py","game_preview.py"):
+                         "server_performance.py","performance_panel.py","server_background.py"):
                 content["app/"+name] = (app/name).read_bytes()
     content.update(desktop_python(home,tls=server))
     content["app/licenses.txt"] = notices(home,updater=updater,server=server)

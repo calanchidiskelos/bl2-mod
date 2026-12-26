@@ -28,6 +28,7 @@ _REPLIES = {
     "joined":"Teletrasporto eseguito vicino al compagno.",
     "scan":"Verifica delle destinazioni non riuscita. Riprova.",
     "collision":"Arrivo occupato o non raggiungibile.",
+    "weapon":"Arrivo occupato o non verificato. Equipaggia un’arma e riprova.",
     "done":"Teletrasporto eseguito.",
     "adjusted":"Teletrasporto eseguito in un punto libero vicino all’arrivo.",
     "error":"Operazione non confermata. Controlla la partita prima di riprovare.",
@@ -43,7 +44,14 @@ _NOTES = {
     "refused":"BL2 ha rifiutato il punto di arrivo.",
     "no_spot":"Nessun punto alternativo verificato.",
     "alt_refused":"BL2 ha rifiutato anche il punto alternativo.",
-    "unknown":"Esito di SetLocation non riconosciuto. Nessun altro tentativo.",
+    "unknown":"Esito di TeleportPlayer non riconosciuto. Nessun altro tentativo.",
+    "probe_ok":"Verifica host riuscita. TeleportPlayer disponibile, spazio e terreno confermati.",
+    "probe_ground":"Verifica host. Terreno non confermato sotto il personaggio.",
+    "probe_size":"Verifica host. Personaggio non fermo a piedi o dimensioni non disponibili.",
+    "probe_space":"Verifica host. Spazio non confermato da FindSpot.",
+    "probe_api":"Verifica host. Comandi di movimento o verifica non disponibili.",
+    "ally_spot":"Nessun punto libero con terreno verificato vicino al compagno.",
+    "confirmed":"Posizione confermata dal server.",
 }
 
 
@@ -168,14 +176,37 @@ def _resolve(pc,owner,selected):
                 return live
 
 
+def _impact(pawn,start,end):
+    """Use the scripted test ray. Indexed UE3 Trace/FastTrace can return defaults via the SDK."""
+    weapon = getattr(pawn,"Weapon",None)
+    if weapon is None:
+        return
+    result = weapon.CalcWeaponFire(StartTrace=start,EndTrace=end,bTestTrace=True)
+    if isinstance(result,tuple) and result:
+        return result[0]
+
+
+def _clear(pawn,start,end,target=None):
+    hit = _impact(pawn,start,end)
+    return hit is not None and (hit.HitActor is None or
+                                (target is not None and lobby._addr(hit.HitActor)==target.identity[2]))
+
+
 def _ground(pawn,start,depth):
-    """World-only trace. A passing actor is not a landing surface."""
+    """A passing actor is not a landing surface, even when a test ray hits it."""
     end = copy(start)
     end.Z -= depth
-    hit = pawn.Trace(copy(start),copy(start),end,start,False)
-    if (isinstance(hit,tuple) and len(hit)>=3 and hit[0] is not None and .9<=hit[2].Z<=1.01
-            and dist(_xyz(hit[1])[:2],_xyz(start)[:2])<2 and end.Z<=hit[1].Z<=start.Z):
-        return hit[1].Z
+    hit = _impact(pawn,start,end)
+    if hit is None or hit.HitActor is None:
+        return
+    body = hit.HitActor
+    if (body!=pawn.WorldInfo and not (getattr(body,"bWorldGeometry",False)
+                                      and body.WorldInfo==pawn.WorldInfo and not body.bDeleteMe)):
+        return
+    pos = hit.HitLocation
+    if (.9<=hit.HitNormal.Z<=1.01 and dist(_xyz(pos)[:2],_xyz(start)[:2])<2
+            and end.Z<=pos.Z<=start.Z):
+        return pos.Z
 
 
 def _beside(pc,pawn,target,size):
@@ -204,7 +235,7 @@ def _beside(pc,pawn,target,size):
         spot = result[1]
         pos = _xyz(spot)
         if (not teleport._vector(pos) or dist(pos,expected)>12
-                or pawn.FastTrace(spot,center) is not True):
+                or not _clear(pawn,spot,center,target)):
             continue
         # Avoid other party members even if FindSpot only checks world geometry.
         bodies = (getattr(pri.Owner,"Pawn",None) for pri in lobby._members(pc)
@@ -261,7 +292,7 @@ def _nearby(pawn,point):
             continue
         if (dist(pos,native)>min(120,2*radius+20) or abs(pos[2]-native[2])>48
                 or (point.radius and dist(pos,point.position)>point.radius)
-                or pawn.FastTrace(spot,anchor) is not True):
+                or not _clear(pawn,spot,anchor)):
             continue
         # FindSpot checks free space. Also require walkable world geometry
         # below the proposal, not a pawn or an unsupported drop.
@@ -281,6 +312,36 @@ class Guests:
         self._session = None
         self._next = 0.
         self._off_reported = False
+        self._probed = None
+
+    def probe(self,get_pc,session):
+        """Once per host session on the game thread. Never move the host."""
+        if session is self._probed or not session:
+            return
+        self._probed = session
+        try:
+            pc = get_pc()
+            if lobby._identity(pc)[:4]!=session[0] or not callable(getattr(pc,"TeleportPlayer",None)):
+                return self.note("probe_api")
+            pawn = pc.Pawn
+            size = _walking(pawn)
+            if not size:
+                return self.note("probe_size")
+            height,radius = size
+            extent = copy(pawn.Location)
+            extent.X,extent.Y,extent.Z = radius,radius,height
+            start = copy(pawn.Location)
+            start.Z += 8
+            fits,spot = pawn.FindSpot(extent,copy(start))
+            if fits is not True or dist(_xyz(start),_xyz(spot))>12:
+                return self.note("probe_space")
+            if getattr(pawn,"Weapon",None) is None:
+                return self.note("weapon")
+            floor = _ground(pawn,start,height+40)
+            self.note("probe_ok" if floor is not None and height-2<=start.Z-floor<=height+36
+                      else "probe_ground")
+        except Exception:
+            self.note("probe_api")
 
     def inactive(self,text):
         if (not self._off_reported and type(text) is str and len(text)<=32
@@ -409,7 +470,10 @@ class Guests:
             # Normal UE3 collision handling can reject the move. No raw writes.
             dest = copy(pawn.Location)
             dest.X,dest.Y,dest.Z = ready[0].landing
-            moved = pawn.SetLocation(dest)
+            # BL2's scripted controller command runs movement inside UnrealScript.
+            # Calling the indexed Actor.SetLocation opcode directly can return
+            # False through ProcessEvent without ever attempting the move.
+            moved = owner.TeleportPlayer(dest,owner.Rotation,False,False)
             alternate = None
             if moved is False:
                 self.note("refused")
@@ -419,6 +483,8 @@ class Guests:
                     return
                 if _check(pc,owner,job.session)!=snapshot:
                     return self._reply(pc,owner,"error")
+                if getattr(pawn,"Weapon",None) is None:
+                    return self._reply(pc,owner,"weapon")
                 spot = _nearby(pawn,ready[0])
                 if spot is None:
                     self.note("no_spot")
@@ -427,7 +493,7 @@ class Guests:
                         or _check(pc,owner,job.session)!=snapshot):
                     return self._reply(pc,owner,"blocked")
                 alternate = _xyz(spot)
-                moved = pawn.SetLocation(spot)
+                moved = owner.TeleportPlayer(spot,owner.Rotation,False,False)
             if moved is not True:
                 if moved is False and _xyz(pawn.Location)==snapshot[2]:
                     self.note("alt_refused")
@@ -440,6 +506,7 @@ class Guests:
             if (dist(_xyz(pawn.Location),ready[0].landing)<150
                     and (alternate is None or dist(_xyz(pawn.Location),alternate)<5)):
                 owner.ClientSetLocation(pawn.Location,owner.Rotation)
+                self.note("confirmed")
                 return self._reply(pc,owner,"adjusted" if alternate else "done")
             self._reply(pc,owner,"error")
         except _Moving:
@@ -460,11 +527,14 @@ class Guests:
         size = _walking(pawn)
         if not size:
             return self._reply(pc,owner,"blocked")
+        if getattr(pawn,"Weapon",None) is None:
+            return self._reply(pc,owner,"weapon")
         spot = _beside(pc,pawn,target,size)
         if self._session is not job.session or guest_pawn(pc,job.guest)!=pawn:
             self.note("session")
             return
         if spot is None:
+            self.note("ally_spot")
             return self._reply(pc,owner,"collision")
         if (_check(pc,owner,job.session)!=snapshot or _walking(pawn)!=size
                 or not 0<=monotonic()-job.when<6.):
@@ -472,7 +542,7 @@ class Guests:
         if _resolve(pc,owner,job.selected)!=target:
             return self._reply(pc,owner,"stale")
         expected = _xyz(spot)
-        moved = pawn.SetLocation(spot)
+        moved = owner.TeleportPlayer(spot,owner.Rotation,False,False)
         if guest_pawn(pc,job.guest)!=pawn:
             self.note("session")
             return
@@ -481,6 +551,7 @@ class Guests:
         if moved is not True or not dist(_xyz(pawn.Location),expected)<5:
             return self._reply(pc,owner,"error")
         owner.ClientSetLocation(pawn.Location,owner.Rotation)
+        self.note("confirmed")
         self._reply(pc,owner,"joined")
 
     def _offer(self,pc,owner,job,points):
