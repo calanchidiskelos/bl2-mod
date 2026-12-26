@@ -518,6 +518,155 @@ class ContainerLootTests(unittest.TestCase):
         guest.PickupPickupable.assert_called_once_with(pack,False)
         self.take.assert_not_called()
 
+    def test_reserved_pack_waits_out_menu_save_and_injury_of_same_guest(self):
+        guest, = self.team()
+        self.pc.HasRoomInInventoryFor.return_value = False
+        pack = self._hold_ammo(guest)
+        guest.HasRoomInInventoryFor.return_value = True
+        for obj,field,value in ((guest.PlayerReplicationInfo,"bGFxMenuOpen",True),
+                                (guest.PlayerReplicationInfo,"bIsSaving",True),
+                                (guest.Pawn,"InjuredState",1)):
+            with self.subTest(field=field),patch.object(obj,field,value):
+                self.step()
+                self.assertIn("1/64",self.collector.summary(self.identity))
+                guest.PickupPickupable.assert_not_called()
+        self.step()
+        guest.PickupPickupable.assert_called_once_with(pack,False)
+        self.take.assert_not_called()
+
+    def test_silent_rejection_can_be_retried_after_leaving_the_pack(self):
+        self.collector = loot.ContainerLoot(weakref.ref)
+        guest, = self.team()
+        self.pc.HasRoomInInventoryFor.return_value = False
+        pack = self.ground(AMMO,1500)
+        self.assertEqual(self.step(),loot._ATTEMPT)
+        guest.PickupPickupable.assert_called_once_with(pack,False)
+        self._move_away(guest)
+        self.step(.5)
+        guest.PickupPickupable.assert_called_once()
+        self.assertEqual(self.step(1.6),loot._REDEEM)
+        self.assertEqual(guest.PickupPickupable.call_args_list,[call(pack,False)]*2)
+        self.assertIn("Richieste a BL2 1",self.collector.summary(self.identity))
+        self.take.assert_not_called()
+
+    def test_reserved_pack_rotates_among_nearby_guests_after_silent_rejection(self):
+        first,second,third = self.team(4)
+        self.pc.HasRoomInInventoryFor.return_value = False
+        second.HasRoomInInventoryFor.return_value = False
+        third.HasRoomInInventoryFor.return_value = False
+        pack = self._hold_ammo(first)
+        for guest in (first,second,third):
+            guest.Pawn.Location = pos(1600,100)
+            guest.Pawn.GetPawnViewLocation.return_value = pos(1600,100,75)
+            guest.HasRoomInInventoryFor.return_value = True
+        for guest in (first,second,third):
+            self.step(2.1)
+            guest.PickupPickupable.assert_called_once_with(pack,False)
+        self.take.assert_not_called()
+
+    def test_reserved_pack_rotates_among_distant_beneficiaries_after_silent_rejection(self):
+        first,second = self.team(3)
+        self.pc.HasRoomInInventoryFor.return_value = False
+        second.HasRoomInInventoryFor.return_value = False
+        pack = self._hold_ammo(first)
+        self.pc.HasRoomInInventoryFor.return_value = True
+        second.HasRoomInInventoryFor.return_value = True
+        self.step()
+        self.take.assert_called_once_with(pack,False)
+        self.step(2.1)
+        second.PickupPickupable.assert_called_once_with(pack,False)
+        self.take.assert_called_once()
+        first.PickupPickupable.assert_not_called()
+
+    def test_repeated_nearby_rejection_gives_distant_teammate_a_turn(self):
+        guest, = self.team()
+        self.collector = loot.ContainerLoot(weakref.ref)
+        pack = self.ground(AMMO,1500)
+        self.step()
+        guest.PickupPickupable.assert_called_once_with(pack,False)
+        self.step(2.1)
+        self.take.assert_called_once_with(pack,False)
+        guest.PickupPickupable.assert_called_once()
+
+    def test_first_native_removal_does_not_lose_the_next_reserved_pack(self):
+        self.collector = loot.ContainerLoot(weakref.ref)
+        self.pc.HasRoomInInventoryFor.return_value = False
+        packs = [self.ground(AMMO) for _ in range(3)]
+        self.step()
+        self._move_away(self.pc)
+        self.pc.HasRoomInInventoryFor.return_value = True
+        self.take.side_effect = lambda pack,_: self.pickups.remove(pack)
+        for _ in range(4):
+            self.step()
+        self.assertCountEqual(self.take.call_args_list,[call(pack,False) for pack in packs])
+        self.assertFalse(self.collector._reserve)
+
+    def test_reserved_pack_removed_from_live_list_is_not_reused_even_if_still_readable(self):
+        for timing in ("before","during"):
+            with self.subTest(timing=timing):
+                self.pickups.clear()
+                self.pawn.Location = pos(100,100)
+                self.pc.CalcViewActorLocation = pos(100,100,60)
+                self.pc.HasRoomInInventoryFor.side_effect = None
+                pack = self._hold_ammo(self.pc)
+                self.ground(MONEY,9000)
+                self.pc.HasRoomInInventoryFor.return_value = True
+                if timing=="before":
+                    self.pickups.remove(pack)
+                else:
+                    def remove(pickup):
+                        self.pickups.remove(pickup)
+                        return True
+                    self.pc.HasRoomInInventoryFor.side_effect = remove
+                self.step()
+                self.take.assert_not_called()
+                self.assertFalse(self.collector._reserve)
+
+    def test_full_queue_rechecks_every_live_pack_within_two_bounded_scans(self):
+        self.collector = loot.ContainerLoot(weakref.ref)
+        self.pc.HasRoomInInventoryFor.return_value = False
+        packs = [self.ground(AMMO) for _ in range(64)]
+        self.step()
+        self.step()
+        self.assertEqual(len(self.collector._reserve),64)
+        self._move_away(self.pc)
+        self.pc.HasRoomInInventoryFor.side_effect = lambda pickup: pickup is packs[31]
+        self.step()
+        self.step()
+        self.take.assert_called_once_with(packs[31],False)
+
+    def test_slow_reserve_checks_yield_and_resume_at_next_pack(self):
+        self.collector = loot.ContainerLoot(weakref.ref)
+        self.pc.HasRoomInInventoryFor.return_value = False
+        first,second = self.ground(AMMO),self.ground(AMMO)
+        self.step()
+        self._move_away(self.pc)
+        def slow_check(_):
+            self.now += .003
+            return True
+        first.DenyPickupAttempt.side_effect = slow_check
+        self.pc.HasRoomInInventoryFor.return_value = True
+        self.step()
+        self.take.assert_not_called()
+        self.step()
+        self.take.assert_called_once_with(second,False)
+
+    def test_missing_or_unsupported_weak_pointer_is_reported_once_and_keeps_nearby_pickup(self):
+        for weak in (None,Mock(side_effect=TypeError("unsupported"))):
+            with self.subTest(weak=weak):
+                self.pickups.clear()
+                self.take.reset_mock()
+                self.collector = loot.ContainerLoot(weak)
+                self.pc.HasRoomInInventoryFor.return_value = False
+                pack = self.ground(AMMO)
+                self.assertIn("WeakPointer",self.step())
+                self.assertIn("inattiva",self.collector.summary(self.identity))
+                self.assertIsNone(self.step())
+                self.assertFalse(self.collector._reserve)
+                self.pc.HasRoomInInventoryFor.return_value = True
+                self.step()
+                self.take.assert_called_once_with(pack,False)
+
     def test_guest_reserve_is_not_transferred_to_replacement_guest(self):
         guest, = self.team()
         self.pc.HasRoomInInventoryFor.return_value = False

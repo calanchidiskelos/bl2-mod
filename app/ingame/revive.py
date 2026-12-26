@@ -4,9 +4,10 @@ from time import monotonic
 
 _CLASS = "WillowGame.InjuredDefinition"
 _PATH = "GD_PlayerShared.injured.PlayerInjuredDefinition"
-_FIELDS = (("ReviveDuration",5.,2.5),("bForceCrouch",True,False),("bAllowSprinting",False,True))
+_FIELDS = (("ReviveDuration",5.,2.5),("bForceCrouch",True,False),("bAllowSprinting",False,True),
+           ("InjuredMovementSpeed",150.,440.))
 _INTERVAL = 2.
-_ON = "Lotta per la vita · rianimazione in 2,5 s, sprint consentito e postura libera."
+_ON = "Lotta per la vita · velocità di movimento 440, sprint consentito e rianimazione in 2,5 s."
 _WAIT = "Lotta per la vita · definizione non disponibile. Riprovo in partita."
 _OTHER = "Lotta per la vita · valori diversi da quelli originali. Modifica sospesa."
 _FAIL = "Lotta per la vita · modifica non confermata. Ripristinati i valori di proprietà della mod."
@@ -26,12 +27,28 @@ def _matches(obj,name,expected):
     return type(value) is type(expected) and value==expected
 
 
+def _crouched_player(pawn):
+    if (pawn is None or pawn.Class.Name!="WillowPlayerPawn" or pawn.bDeleteMe
+            or not pawn.InjuredState or pawn.bIsCrouched is not True
+            or getattr(pawn,"DrivenVehicle",None) is not None):
+        return False
+    world,pc,pri = pawn.WorldInfo,pawn.Controller,pawn.PlayerReplicationInfo
+    return (world.NetMode in (0,2) and not getattr(world,"PreparingLevelNames",())
+            and pc.Class.Name=="WillowPlayerController" and not pc.bDeleteMe
+            and pc.WorldInfo==world and pc.Pawn==pawn and pc.PlayerReplicationInfo==pri
+            and pri.Owner==pc and pri.WorldInfo==world and not pri.bDeleteMe
+            and not pri.bIsSpectator and not pri.bOnlySpectator and not pri.bBot
+            and not pri.InjuredDeadState and pc.bDuck==0 and pc.bCrouchToggle is False)
+
+
 class Revive:
     """No strong SDK references across ticks. A disable bypasses the polling delay."""
     def __init__(self):
         self._enabled = self._suspended = False
         self._next = 0.
         self._address = self._weak = None
+        self._pointer = None
+        self._attempted = {}
         self._owned = []
         self._reported = set()
 
@@ -42,6 +59,47 @@ class Revive:
 
     def _same(self,obj):
         return (_identity(obj)==self._address and (self._weak is None or self._weak()==obj))
+
+    def _ready(self,pawn):
+        if (not self._enabled or self._suspended or len(self._owned)!=len(_FIELDS)
+                or not self._pointer or not _crouched_player(pawn)):
+            return False
+        obj = pawn.GetInjuredDefinition()
+        return self._same(obj) and all(_matches(obj,k,v) for k,_,v in _FIELDS)
+
+    def on_injured(self,pawn):
+        """Post-SetupPlayerInjuredState only. Never simulate input from the tick."""
+        try:
+            if not self._ready(pawn):
+                return
+            key = pawn._get_address()
+            if type(key) is not int or key<=0 or key in self._attempted:
+                return
+            forced = pawn.bForceInjuredCrouch
+            if type(forced) is not bool:
+                return
+            # Mark before either native callback, including re-entry or rejection.
+            self._attempted[key] = self._pointer(pawn)
+            if forced:
+                pawn.ShouldCrouch(False)
+                if not self._ready(pawn):
+                    return
+            # Leave headroom checks and any other forced posture to BL2.
+            # UndoForceCrouch might also cancel an unrelated restriction.
+            pawn.UnCrouch()
+        except Exception:
+            # An uncertain native result is never a reason to repeat an input.
+            return
+
+    def _forget_recovered(self):
+        for key,ref in tuple(self._attempted.items()):
+            try:
+                pawn = ref()
+                if pawn is not None and not pawn.bDeleteMe and pawn.InjuredState:
+                    continue
+            except Exception:
+                pass
+            del self._attempted[key]
 
     def _restore(self,obj):
         # Leave externally changed fields alone. Keep failed restores for a later retry.
@@ -59,6 +117,8 @@ class Revive:
                 continue
         if not self._owned:
             self._address = self._weak = None
+            self._pointer = None
+            self._attempted.clear()
             return True
         return False
 
@@ -77,6 +137,7 @@ class Revive:
         if now<self._next:
             return
         self._next = now+_INTERVAL
+        self._forget_recovered()
         try:
             obj = sdk.find_object(_CLASS,_PATH)
             address = _identity(obj)
@@ -96,6 +157,7 @@ class Revive:
                 return self._once(_OTHER)
             weak = getattr(getattr(sdk,"unreal",None),"WeakPointer",None)
             self._weak = weak(obj) if weak is not None else None
+            self._pointer = weak
             self._address = address
         except Exception:
             return self._once(_RESTORE if self._owned else _WAIT)

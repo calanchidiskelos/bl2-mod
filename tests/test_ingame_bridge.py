@@ -102,6 +102,16 @@ class BridgeTests(unittest.TestCase):
             self.assertIs(self.fire(name,sender,msg="!tp"),self.hooks.Block)
             self.runtime.guest_command.assert_called_with(self.ui._pc,sender,"!tp")
 
+    def test_injured_post_checks_the_specific_player_pawn_without_blocking_setup(self):
+        self.ui.revive = Mock()
+        self.ui.revive.on_injured.return_value = None
+        pawn = object()
+        path = "WillowGame.WillowPlayerPawn:SetupPlayerInjuredState"
+        self.assertIsNone(self.fire(path,pawn))
+        self.ui.revive.on_injured.assert_called_once_with(pawn)
+        self.assertEqual([phase for (name,phase,_,_),_ in self.hooks.add_hook.call_args_list
+                          if name==path],[self.hooks.Type.POST])
+
     def test_pickup_uses_unconditional_cleanup_and_does_not_block_bl2(self):
         calls = [(phase,handler) for (name,phase,_,handler),_ in self.hooks.add_hook.call_args_list
                  if name=="WillowGame.WillowPlayerController:PickupPickupable"]
@@ -112,6 +122,31 @@ class BridgeTests(unittest.TestCase):
         self.runtime.begin_pickup.assert_called_with(self.ui._pc,self.pc,args)
         self.assertIsNone(calls[0][1](self.pc,args,None,None))
         self.runtime.end_pickup.assert_called_once()
+
+    def test_chat_fallbacks_only_use_an_engine_supplied_controller(self):
+        guest = Record(Class=Record(Name="WillowPlayerController"))
+        pri = Record(Class=Record(Name="WillowPlayerReplicationInfo"),Owner=guest)
+        guest.PlayerReplicationInfo = pri
+        game = object()
+        self.pc.WorldInfo = Record(Game=game)
+        self.runtime.guest_command.return_value = True
+        for event,target,fields in (("Broadcast",game,dict(Sender=guest,msg="!tp lista")),
+                                    ("BroadcastTeam",game,dict(Sender=guest,msg="!tp lista")),
+                                    ("TeamMessage",self.pc,dict(PRI=pri,S="!tp lista")),
+                                    ("AddChatMessage",object(),dict(PRI=pri,msg="!tp lista"))):
+            with self.subTest(event=event):
+                self.runtime.guest_command.reset_mock()
+                self.assertIs(self.fire(event,target,**fields),self.hooks.Block)
+                self.runtime.guest_command.assert_called_once_with(self.ui._pc,guest,"!tp lista")
+        self.assertNotIn("!tp lista",str(self.log.info.call_args_list))
+        self.runtime.guest_command.reset_mock()
+        self.assertIsNone(self.fire("TeamMessage",guest,PRI=pri,S="!tp lista"))
+        self.assertIsNone(self.fire("TeamMessage",self.pc,PRI=pri,S="BL2 Mod | !tp lista"))
+        self.assertIsNone(self.fire("AddChatMessage",object(),PRI=None,PlayerName="name",msg="!tp"))
+        self.assertIsNone(self.fire("Broadcast",object(),Sender=guest,msg="!tp"))
+        guest.PlayerReplicationInfo = None
+        self.assertIsNone(self.fire("AddChatMessage",object(),PRI=pri,msg="!tp"))
+        self.runtime.guest_command.assert_not_called()
 
     def test_host_menu_assist_registers_restore_hook_first_and_never_blocks_native_travel(self):
         for event in ("CheckMapChangeConditions", "InitiateTravel", "TravelCountdown"):

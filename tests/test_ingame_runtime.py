@@ -220,7 +220,12 @@ class RuntimeTest(unittest.TestCase):
         stamp = (1,2,3,4)
         pc = Mock()
         self.assertFalse(self.send("status").party_tp)
-        self.assertFalse(self.app.guest_command(pc,object(),"!tp"))
+        with patch.object(self.app.guest_tp,"note") as note:
+            self.assertFalse(self.app.guest_command(pc,object(),"!tpfoo"))
+            note.assert_not_called()
+            self.assertFalse(self.app.guest_command(pc,object(),"!tp"))
+            self.assertFalse(self.app.guest_command(pc,object(),"!tp lista"))
+            note.assert_called_once_with("off")
         pc.assert_not_called()
         self.assertFalse(self.app.request("party_tp",True,server_session=stamp))
         self.assertFalse(self.app.request("guest_tp"))
@@ -246,7 +251,8 @@ class RuntimeTest(unittest.TestCase):
         self.get_pc = Mock(return_value=SimpleNamespace(WorldInfo=world))
         self.sender = SimpleNamespace(WorldInfo=world,_get_address=lambda:70,ClientMessage=Mock())
         self.snapshot = ((10,20,30,40,50),(60,70,80),(1.,2.,3.))
-        self.enterContext(patch.object(rt.hosting,"_identity",return_value=((10,30,50,90),True)))
+        self.identity = self.enterContext(patch.object(rt.hosting,"_identity",
+                                                     return_value=((10,30,50,90,110,120),True)))
         self.enterContext(patch.object(rt.guest_teleport,"_check",return_value=self.snapshot))
         self.guest_role = self.enterContext(patch.object(rt.bl2_sdk,"role",return_value="host"))
         self.scan = self.enterContext(patch.object(rt.teleport,"guest_points",return_value=(object(),)))
@@ -263,6 +269,99 @@ class RuntimeTest(unittest.TestCase):
                     return self.app._guest_result
             sleep(.002)
         self.fail("Scansione dell’ospite non completata.")
+
+    def permanent_guest_chat(self):
+        # Drive Hosting.verify with explicit status requests at each map phase.
+        self.app._next_tick = monotonic()+120.
+        self.guest_chat()
+        self.assertTrue(self.send("hosting",True).hosting)
+
+    def test_party_tp_keeps_only_opt_in_across_verified_host_travel(self):
+        self.permanent_guest_chat()
+        job,_ = self.guest_scan()
+        self.app.guest_tp._lists[job.guest] = (monotonic()+35.,job.host,{1:("old",)})
+        self.info.return_value = ("waiting","")
+        waiting = self.send("status")
+        self.assertTrue(waiting.party_tp and waiting.hosting)
+        self.assertFalse(self.app.guest_command(self.get_pc,self.sender,"!tp"))
+        deadline = self.app._hosting.waiting_until
+        self.host()
+        stamp = self.identity.return_value[0]
+        self.identity.return_value = stamp,False
+        self.assertTrue(self.send("status").party_tp)
+        self.assertEqual(self.app._hosting.waiting_until,deadline)
+        self.assertFalse(self.app.guest_command(self.get_pc,self.sender,"!tp"))
+        self.identity.return_value = stamp,True
+        self.assertTrue(self.send("status").party_tp)
+        self.app.service_guests(self.get_pc)
+        self.finish.assert_not_called()
+        self.assertTrue(self.app.guest_command(self.get_pc,self.sender,"!tp 1"))
+        self.assertIn("non valida",self.sender.ClientMessage.call_args.args[0])
+        self.assertFalse(self.app.guest_tp._lists)
+        self.scan.assert_called_once()
+
+    def test_party_tp_fresh_requests_after_travel_use_a_new_session(self):
+        self.permanent_guest_chat()
+        old,_ = self.guest_scan()
+        self.info.return_value = ("waiting","")
+        self.assertTrue(self.send("status").party_tp)
+        self.app.service_guests(self.get_pc)
+        self.finish.assert_not_called()
+        self.host()
+        self.assertTrue(self.send("status").party_tp)
+        fresh,points = self.guest_scan()
+        self.assertIsNot(old.session,fresh.session)
+        self.app.service_guests(self.get_pc)
+        self.finish.assert_called_once_with(self.get_pc,fresh,points)
+
+    def test_party_tp_cannot_resume_after_ownership_change_even_if_addresses_match(self):
+        self.permanent_guest_chat()
+        self.info.return_value = ("waiting","")
+        self.assertTrue(self.send("status").party_tp)
+        self.host()
+        stamp = self.identity.return_value[0]
+        self.identity.return_value = (*stamp[:-1],999),True
+        result = self.send("status")
+        self.assertFalse(result.ok or result.hosting or result.party_tp)
+        self.identity.return_value = stamp,True
+        self.assertFalse(self.send("status").party_tp)
+
+    def test_party_tp_cannot_return_after_wait_deadline_even_if_next_poll_is_ready(self):
+        self.permanent_guest_chat()
+        self.info.return_value = ("waiting","")
+        self.assertTrue(self.send("status").party_tp)
+        self.host()
+        with patch.object(rt,"monotonic",return_value=self.app._hosting.waiting_until+1):
+            self.assertFalse(self.send("status").party_tp)
+        self.assertFalse(self.send("status").party_tp)
+
+    def test_party_tp_wait_cannot_outlive_disable_stop_or_session_loss(self):
+        self.permanent_guest_chat()
+        for reason in ("party_tp","hosting","stop","guest","probe"):
+            with self.subTest(reason=reason):
+                if self.app._hosting is None:
+                    self.assertTrue(self.send("hosting",True).hosting)
+                self.assertTrue(self.send("party_tp",True).party_tp)
+                self.info.return_value = ("waiting","")
+                self.assertTrue(self.send("status").party_tp)
+                if reason=="probe":
+                    with patch.object(self.probe,"return_value",dict(self.game,pid=0)):
+                        self.assertFalse(self.send("status").party_tp)
+                elif reason=="guest":
+                    self.info.return_value = ("guest","Maya")
+                    self.assertFalse(self.send("status").party_tp)
+                else:
+                    self.assertFalse(self.send(reason,None if reason=="stop" else False).party_tp)
+                self.host()
+                self.assertFalse(self.send("status").party_tp)
+                self.assertFalse(self.app.guest_command(self.get_pc,self.sender,"!tp"))
+
+    def test_party_tp_without_permanent_host_loses_opt_in_on_waiting(self):
+        self.guest_chat()
+        self.info.return_value = ("waiting","")
+        self.assertFalse(self.send("status").party_tp)
+        self.host()
+        self.assertFalse(self.send("status").party_tp)
 
     def test_guest_chat_scans_on_worker_and_delivers_once_on_game_thread(self):
         self.guest_chat()
@@ -283,6 +382,16 @@ class RuntimeTest(unittest.TestCase):
         self.finish.assert_called_once_with(self.get_pc,job,points)
         self.assertEqual(threads,[self.app._worker.ident,get_ident()])
         self.assertEqual(self.core.changes,[])
+
+    def test_finished_guest_scan_survives_a_briefly_busy_host(self):
+        self.guest_chat()
+        job,points = self.guest_scan()
+        with patch.object(self.app,"_busy","status"):
+            self.app.service_guests(self.get_pc)
+            self.finish.assert_not_called()
+        self.app.service_guests(self.get_pc)
+        self.app.service_guests(self.get_pc)
+        self.finish.assert_called_once_with(self.get_pc,job,points)
 
     def test_guest_scan_rechecks_host_and_drops_pending_reply_on_role_loss(self):
         self.guest_chat()

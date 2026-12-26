@@ -32,7 +32,7 @@ def make_player(world,x):
                  Location=Record(X=x,Y=1.,Z=1.),Velocity=Record(X=0,Y=0,Z=0),GetHealth=lambda:100.)
     owner = Actor("WillowPlayerController",WorldInfo=world,PlayerReplicationInfo=pri,Pawn=pawn,
                   Rotation=object(),TradeManager=None,bReturningToMenu=False,IsPaused=lambda:False,
-                  ClientMessage=Mock(),ClientSetLocation=Mock())
+                  TeamMessage=Mock(return_value=None),ClientMessage=Mock(return_value=None),ClientSetLocation=Mock())
     def move(dest):
         pawn.Location = dest
         return True
@@ -69,6 +69,120 @@ class GuestTravelTests(unittest.TestCase):
     def finish(self,*points):
         self.tp.finish(self.get_pc,self.queue.pop(0),points)
 
+    def last_text(self):
+        return self.guest.TeamMessage.call_args.args[1]
+
+    def test_private_list_ack_and_results_use_only_sender_and_host_pri(self):
+        self.tp.log = Mock()
+        self.assertTrue(self.send(" \t !TP    LiStA   "))
+        self.assertEqual(self.queue[0].action,"lista")
+        self.assertIn("Cerco",self.last_text())
+        self.finish(point(1),point(2))
+        self.assertEqual(self.guest.TeamMessage.call_count,4)
+        for args,_ in self.guest.TeamMessage.call_args_list:
+            self.assertIs(args[0],self.host.PlayerReplicationInfo)
+            self.assertTrue(args[1].startswith("BL2 Mod | "))
+            self.assertEqual(args[2:],("Say",8.))
+        self.assertIn("2 - Mappa 2",self.last_text())
+        self.guest.ClientMessage.assert_not_called()
+        self.host.TeamMessage.assert_not_called()
+        self.other.TeamMessage.assert_not_called()
+        self.assertTrue(self.tp.log.info.called)
+        self.assertNotIn("Mappa 2",str(self.tp.log.info.call_args_list))
+        self.assertNotIn("LiStA",str(self.tp.log.info.call_args_list))
+
+    def test_missing_or_throwing_team_message_uses_private_client_message(self):
+        self.guest.TeamMessage.side_effect = TypeError("sdk")
+        self.send("!tp lista")
+        del self.guest.TeamMessage
+        self.finish(point(1))
+        self.assertEqual(self.guest.ClientMessage.call_count,3)
+        text,kind,duration = self.guest.ClientMessage.call_args.args
+        self.assertIn("1 - Mappa 1",text)
+        self.assertEqual((kind,duration),("Event",4.))
+        self.send("!tp 1")
+        self.finish(point(1))
+        self.guest.Pawn.SetLocation.assert_called_once()
+        self.host.ClientMessage.assert_not_called()
+        self.other.ClientMessage.assert_not_called()
+
+    def test_failed_private_message_cannot_authorize_a_partial_list(self):
+        self.tp.log = Mock()
+        self.guest.TeamMessage.side_effect = [None,None,None,RuntimeError("secret")]
+        self.guest.ClientMessage.side_effect = RuntimeError("secret")
+        self.send("!tp lista")
+        self.finish(point(1),point(2))
+        self.assertFalse(self.tp._lists)
+        self.assertNotIn("secret",str(self.tp.log.info.call_args_list))
+        self.assertIn("non inviata",str(self.tp.log.info.call_args_list))
+        self.guest.TeamMessage.side_effect = None
+        self.send("!tp 1")
+        self.assertIn("non valida",self.last_text())
+        self.assertFalse(self.queue)
+        self.guest.Pawn.SetLocation.assert_not_called()
+
+    def test_movement_before_or_after_request_is_reported_without_moving(self):
+        self.guest.Pawn.Velocity.X = 8.
+        self.assertTrue(self.send("!tp"))
+        self.assertIn("Fermati",self.last_text())
+        self.assertFalse(self.queue)
+        self.guest.Pawn.Velocity.X = 0.
+        for obj,key,value in ((self.guest.Pawn.Velocity,"Z",12.),(self.guest.Pawn.Location,"X",150.)):
+            with self.subTest(key=key):
+                self.send("!tp")
+                with patch.object(obj,key,value):
+                    self.finish(point(1))
+                self.assertIn("mosso",self.last_text())
+        self.guest.Pawn.SetLocation.assert_not_called()
+
+    def test_busy_expiry_missing_data_and_empty_result_have_distinct_replies(self):
+        self.assertTrue(self.tp.receive(self.get_pc,self.guest,"!tp lista",self.session,lambda _:False))
+        self.assertIn("occupato",self.last_text())
+        self.send("!tp lista")
+        self.now += 7.
+        self.finish(point(1))
+        self.assertIn("scaduta",self.last_text())
+        self.send("!tp lista")
+        self.tp.finish(self.get_pc,self.queue.pop(0),None)
+        self.assertIn("non riuscita",self.last_text())
+        self.send("!tp lista")
+        self.finish()
+        self.assertIn("Nessun arrivo",self.last_text())
+        self.assertFalse(self.tp._lists)
+
+    def test_missing_property_and_stale_roster_fail_closed_without_logging_user_data(self):
+        self.tp.log = Mock()
+        self.assertFalse(self.send("private chat"))
+        self.tp.note("private chat")
+        self.tp.log.info.assert_not_called()
+        self.other.PlayerReplicationInfo.bIsInactive = True
+        self.assertTrue(self.send("!tp lista"))
+        self.assertIn("non confermata",self.last_text())
+        self.other.PlayerReplicationInfo.bIsInactive = False
+        del self.guest.PlayerReplicationInfo.InjuredDeadState
+        self.assertTrue(self.send("!tp"))
+        self.assertIn("non confermata",self.last_text())
+        self.assertFalse(self.queue)
+        self.assertNotIn("InjuredDeadState",str(self.tp.log.info.call_args_list))
+        self.guest.Pawn.SetLocation.assert_not_called()
+
+    def test_no_return_message_sent_to_a_replacement_player(self):
+        self.send("!tp lista")
+        self.world.GRI.PRIArray.remove(self.guest.PlayerReplicationInfo)
+        replacement = make_player(self.world,30)
+        self.finish(point(1))
+        self.guest.TeamMessage.assert_called_once()
+        replacement.TeamMessage.assert_not_called()
+        self.assertFalse(self.tp._lists)
+
+    def test_native_move_error_has_one_result_and_is_never_retried(self):
+        self.guest.Pawn.SetLocation.side_effect = RuntimeError("private sdk failure")
+        self.send("!tp")
+        self.finish(point(1))
+        self.assertIn("non confermata",self.last_text())
+        self.guest.Pawn.SetLocation.assert_called_once()
+        self.guest.ClientSetLocation.assert_not_called()
+
     def test_single_objective_moves_only_actual_sender_and_not_host_or_other_guest(self):
         self.assertTrue(self.send("!tp"))
         self.finish(point(501,"ride"),point(100))
@@ -85,6 +199,7 @@ class GuestTravelTests(unittest.TestCase):
             self.assertFalse(self.send(text))
         self.assertFalse(self.send("!tp",self.host))
         self.assertFalse(self.queue)
+        self.guest.TeamMessage.assert_not_called()
         self.guest.ClientMessage.assert_not_called()
 
     def test_list_is_private_one_use_and_bound_to_guest_and_landing(self):
@@ -139,6 +254,7 @@ class GuestTravelTests(unittest.TestCase):
         self.guest.Pawn.SetLocation.return_value = False
         self.send("!tp")
         self.finish(point(1))
+        self.assertIn("occupato",self.last_text())
         self.guest.ClientSetLocation.assert_not_called()
 
     def test_throttle_and_session_binding(self):

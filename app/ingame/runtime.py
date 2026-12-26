@@ -151,7 +151,7 @@ class Runtime:
         self._fast_travel = FastTravel()
         self._host_menu = HostMenu()
         self.guest_tp = guest_teleport.Guests()
-        self._party_session = None
+        self._party_session = self._party_resume = None
         self._guest_result = None
         self._containers = ContainerLoot(weak)
         self._enemy_drops = EnemyDrops()
@@ -208,7 +208,9 @@ class Runtime:
             return True
 
     def guest_command(self,get_pc,owner,text):
-        if self._party_session is None or self._closing or self._stopping:
+        if self._party_session is None or self._role=="waiting" or self._closing or self._stopping:
+            if self._party_session is None and self._party_resume is None and not (self._closing or self._stopping):
+                self.guest_tp.inactive(text)
             return False
         def submit(job):
             with self._lock:
@@ -230,14 +232,16 @@ class Runtime:
                     steam["role"] = "host"
                     points = teleport.guest_points(steam,job.host,job.guest,job.origin)
         except Exception:
-            pass
+            points = None
         self._guest_result = job,points
 
     def service_guests(self,get_pc):
         if self._guest_result is None:
             return
         with self._lock:
-            if self._busy=="guest_tp":
+            # The server can start a background operation between the scan
+            # and the next frame. Defer the reply, then revalidate as usual.
+            if self._busy and not (self._closing or self._stopping):
                 return
             result,self._guest_result = self._guest_result,None
             if (self._closing or self._stopping or self._busy or self._interrupt.is_set()
@@ -393,6 +397,7 @@ class Runtime:
             self._hosting = host
             return host.note
         host,self._hosting = self._hosting,None
+        self._party_resume = None
         if host and not host.inherited_gate and self._core.gate_active:
             self._host_gate(data,False)
         return "Host permanente OFF."
@@ -570,7 +575,7 @@ class Runtime:
                       c.missions_active,c.single_active,self._escape,travel,quests,self._robot,
                       ticket,notes,self._exit_key,report.gate,getattr(c,"farm_warning",""),
                       bool(self._hosting),hosting_note,self.lobby.active,self.lobby.status,self._dialog_skip,
-                      getattr(c,"farm_missing",()),self._party_session is not None)
+                      getattr(c,"farm_missing",()),self._party_session is not None or self._party_resume is not None)
         if action=="tick":
             if reply==self._last:
                 return
@@ -586,8 +591,29 @@ class Runtime:
             # menu may submit a follow-up immediately after receiving it.
             self._result = reply
 
+    def _party_checkpoint(self,ready):
+        # Keep only the manual choice during Hosting.verify's bounded wait.
+        # A fresh tuple on resume revokes all pre-travel scans and list numbers.
+        host = self._hosting
+        if self._party_resume is not None:
+            previous,stamp,deadline = self._party_resume
+            if previous is not host or host.identity!=stamp or monotonic()>=deadline:
+                self._party_resume = None
+            elif ready and self._role in ("solo","host"):
+                self._party_session = (stamp[:4],stamp)
+                self._party_resume = None
+        elif self._party_session is not None:
+            stamp = self._party_session[1]
+            if host.identity!=stamp:
+                self._party_session = None
+            elif not ready:
+                self._party_session = None
+                if host.waiting_until>monotonic():
+                    self._party_resume = (host,stamp,host.waiting_until)
+
     def _context(self):
         role,character = "waiting",""
+        observed = False
         try:
             data = dict(self._probe())
             _check(data.get("status")=="running" and data.get("build")=="9218157"
@@ -595,6 +621,7 @@ class Runtime:
                    "La sessione locale di Borderlands 2 non è disponibile.")
             role,character = bl2_sdk.session_info(data)
             data.update(role=role,character=character,recheck_team=True)
+            observed = True
         finally:
             # A permanent host verifies the same session below, including when
             # companions join or leave. Never carry the opt-in over to a guest.
@@ -610,14 +637,16 @@ class Runtime:
                     self._exit_key = False
                 self._ticket = None
             if self._role not in ("solo","host"):
-                self._party_session = None
+                if not (observed and self._role=="waiting" and self._hosting):
+                    self._party_session = self._party_resume = None
                 self._travel = self._quests = self._robot = None
         if self._hosting:
             try:
-                self._hosting.verify(data)
+                ready = self._hosting.verify(data)
+                self._party_checkpoint(ready)
             except Exception:
                 self._hosting = None
-                self._party_session = None
+                self._party_session = self._party_resume = None
                 self._entry = None
                 self._exit_key = False
                 self._set_dialog_skip(False)
@@ -627,7 +656,7 @@ class Runtime:
         return data
 
     def _monitoring(self):
-        return (self._core.active or self._exit_key or self._dialog_skip
+        return (self._core.active or self._exit_key or self._dialog_skip or self._party_session is not None
                 or self._hosting is not None or self.lobby.active)
 
     def worker_peak(self,since):
@@ -731,7 +760,7 @@ class Runtime:
             self._stop("close")
 
     def _stop(self,action,problem=""):
-        self._party_session = None
+        self._party_session = self._party_resume = None
         self._entry = None
         self._exit_key = False
         self._set_dialog_skip(False)
@@ -816,12 +845,13 @@ class Runtime:
             _check(self._role in ("solo","host"),"Entra in partita in singolo o da host.")
 
         if action=="party_tp":
-            self._party_session = None
+            self._party_session = self._party_resume = None
             if value:
                 _check(self.guest_tp.available,"Chat di BL2 non disponibile.")
                 stamp,ready = hosting._identity(data)
-                _check(ready,"Attendi il caricamento della mappa.")
-                self._party_session = (stamp[:4],object())
+                _check(ready and not (self._hosting and self._hosting.waiting_until),
+                       "Attendi il caricamento della mappa.")
+                self._party_session = (stamp[:4],stamp)
             self._emit(action,"Teleport per tutti ON · !tp in chat." if value else "Teleport per tutti OFF.")
         elif action=="hosting":
             self._emit(action,self._set_hosting(data,value))
@@ -839,6 +869,7 @@ class Runtime:
                 self._entry = None
                 if not value:
                     self._hosting = None
+                    self._party_resume = None
             func = {"gate":c.gate,"farm":c.farm,"missions":c.set_missions}[action]
             report = func(data,value)
             active = {"gate":c.gate_active,"farm":c.farm_active,"missions":c.missions_active}[action]

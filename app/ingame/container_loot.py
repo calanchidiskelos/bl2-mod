@@ -16,7 +16,8 @@ _RADIUS = 512.
 _AMMO = frozenset(path for path in auto_collect._ALLOWED if path.startswith("gd_ammodrops."))
 _RESERVE_LIMIT = 64
 _LIFETIME = 120.
-_RESERVED = "Munizioni · pacco in attesa di spazio nella riserva temporanea."
+_RESERVED = "Riserva munizioni · primo pacco in attesa di un nuovo controllo."
+_NO_RESERVE = "Riserva munizioni inattiva · WeakPointer non disponibile. Resta attiva la raccolta vicina."
 _REDEEM = "Riserva temporanea · richiesta di raccolta inviata a BL2."
 _HEALING = frozenset(path for path in auto_collect._ALLOWED
                      if path.startswith("gd_buffdrinks."))
@@ -209,25 +210,34 @@ def _eligible(pc,pickup,radius,*,host=None,waiting=None):
         return False
     denied = pickup.DenyPickupAttempt(pc)
     room = pc.HasRoomInInventoryFor(pickup)
-    if waiting is not None and path in _AMMO and (room is False or denied is True):
+    # Even a permitted request can leave the real pack untouched.
+    if waiting is not None and path in _AMMO and type(room) is bool and type(denied) is bool:
         waiting.append((path,item))
     return denied is False and room is True
 
 
-def _beneficiary(sample,nearby,pickup,path):
+def _rotate(players,previous):
+    if previous:
+        for index,(_,who) in enumerate(players):
+            if who==previous[1]:
+                return players[index+1:]+players[:index+1]
+    return players
+
+
+def _beneficiary(sample,nearby,pickup,path,previous=None,owner=None):
     """A full player reached the pack. Try a teammate who can use it."""
     host = sample[0][0][0]
     gri = getattr(host.WorldInfo,"GRI",None)
-    if (not _roster(host) or any(getattr(gri,"PotentialDuels",()))
-            or any(getattr(gri,"ActiveDuels",()))):
-        return
-    for player,guest in sample[0]:
-        if (player,guest) in nearby:
-            continue
+    candidates = [owner] if owner and owner not in nearby else []
+    if (_roster(host) and not any(getattr(gri,"PotentialDuels",()))
+            and not any(getattr(gri,"ActiveDuels",()))):
+        candidates.extend(pair for pair in sample[0] if pair not in nearby and pair!=owner)
+    for player,guest in _rotate(candidates,previous):
         try:
             pawn = player.Pawn
-            pri = player.PlayerReplicationInfo
-            if (pri.bGFxMenuOpen or pri.bIsSaving or not pri.bSaveGameLoaded
+            pri = getattr(player,"PlayerReplicationInfo",None)
+            if ((pri is None and (player,guest)!=owner)
+                    or pri is not None and (pri.bGFxMenuOpen or pri.bIsSaving or not pri.bSaveGameLoaded)
                     or getattr(player,"bReturningToMenu",False)):
                 continue
             if path in _HEALING and pawn.GetHealth()>=pawn.GetMaxHealth():
@@ -302,7 +312,7 @@ class PartyPickup:
         if failed:
             raise ValueError("Ripristino della condivisione non confermato.")
 
-    def take(self,get_pc,identity,player,pickup,expected=None):
+    def take(self,get_pc,identity,player,pickup,expected=None,slot=None):
         # SDK-initiated calls may not fire hooks. Nested guards are idempotent.
         if expected is None:
             expected = pickup.Inventory
@@ -313,6 +323,10 @@ class PartyPickup:
             source = _resource(player,pickup)
             if not source or source[1]!=expected:
                 return False
+            if slot is not None:
+                live = get_pc().GetWillowGlobals().PickupList
+                if slot>=len(live) or live[slot]!=pickup:
+                    return False
             player.PickupPickupable(pickup,False)
             return True
         finally:
@@ -333,70 +347,70 @@ class ContainerLoot:
         self._retry = {}
         self._last = OrderedDict()
         self._reserve = OrderedDict()
-        self._due = 0.
+        self._unseen = set()
+        self._size = self._left = 0
+        self._weak_ok = callable(self._weak)
+        self._checks = self._requests = 0
         self._reported = set()
 
     def summary(self,identity):
-        if not identity or self._identity!=identity or not self._weak:
+        if not identity or self._identity!=identity:
             return ""
+        if not self._weak_ok:
+            return _NO_RESERVE
         now = monotonic()
         count = sum(entry[0]>now for entry in self._reserve.values())
         return (f"Riserva munizioni · {count}/{_RESERVE_LIMIT} pacchi in attesa di verifica. "
-                "Riprovo per 2 minuti nella stessa mappa se il pacco esiste e BL2 consente la raccolta.")
+                f"Verifiche {self._checks} · Richieste a BL2 {self._requests}. "
+                "Riprovo per 2 minuti se il pacco resta in mappa.")
 
     def _hold(self,key,pickup,player,guest,path,item,now):
-        if not self._weak:
+        if not self._weak_ok or key in self._reserve:
             return
-        prev = self._reserve.get(key)
-        if prev and prev[0]>now and prev[1]()==pickup and prev[2]()==item:
+        try:
+            refs = self._weak(pickup),self._weak(item),self._weak(player.Pawn)
+            if any(not callable(ref) for ref in refs):
+                raise TypeError
+        except ReferenceError:
             return
-        self._reserve[key] = (now+_LIFETIME,self._weak(pickup),self._weak(item),
-                              self._weak(player.Pawn),guest,path)
-        self._reserve.move_to_end(key)
+        except Exception:
+            self._weak_ok = False
+            self._reserve.clear()
+            return
+        self._reserve[key] = (now+_LIFETIME,*refs,guest,path)
         if len(self._reserve)>_RESERVE_LIMIT:
             self._reserve.popitem(last=False)
         return True
 
-    def _redeem(self,pc,get_pc,identity,now):
-        # One real pack per pass. Another player can still take it normally.
-        # Only the character who reached it while full may redeem it from afar.
-        key,entry = self._reserve.popitem(last=False)
+    def _pending(self,pc,sample,key,pickup,now):
+        # Only ever retry a pack present in the current bounded PickupList scan.
+        # A weak reference alone may still resolve after manual collection.
+        entry = self._reserve.pop(key)
         expires,ref,inventory,body,guest,path = entry
-        if expires<=now:
+        if expires<=now or ref()!=pickup:
             return
-        pickup = ref()
         source = _resource(pc,pickup)
         if (not source or path not in _AMMO or source[0]!=path or source[1]!=inventory()
-                or pickup._get_address()!=key or source[1].MissionDenyPickup() is not False
-                or pickup.Pickupable_IsEnabled() is not True):
+                or source[1].MissionDenyPickup() is not False
+                or pickup.Pickupable_IsEnabled() is not True or pickup.Inventory!=source[1]):
             return
-        player = pc
-        if guest:
-            player = _guest(pc,guest) if _roster(pc) else None
-        if player is None or player.Pawn!=body():
+        pawn = body()
+        if pawn is None or pawn.bDeleteMe or pawn.WorldInfo!=pc.WorldInfo:
             return
-        if key in self._retry:
-            self._reserve[key] = entry
-            return
-        if (player.HasRoomInInventoryFor(pickup) is not True
-                or pickup.DenyPickupAttempt(player) is not False):
-            other = _beneficiary((_collectors(pc),()),[(player,guest)],pickup,path)
-            if not other:
-                self._reserve[key] = entry
+        owner = next((pair for pair in sample[0] if pair[1]==guest and pair[0].Pawn==pawn),None)
+        if owner is None:
+            # Saving, a menu or Fight For Your Life temporarily removes a guest
+            # from the active sample. Never transfer a slot to a new character.
+            members = _roster(pc)
+            if not guest or members and not any(
+                    pri._get_address()==guest[0] and pri.Owner is not None
+                    and pri.Owner._get_address()==guest[1] and pri.Owner.Pawn==pawn
+                    for pri in members):
                 return
-            player,guest = other
-        if (not _current(get_pc(),identity)
-                or guest and (not _roster(pc) or _guest(pc,guest)!=player)
-                or ref()!=pickup or pickup.bDeleteMe or pickup.PickedUpByActor is not None
-                or pickup.Inventory!=inventory()):
-            return
-        self._retry[key] = now+_COOLDOWN
-        if not self.party.take(get_pc,identity,player,pickup,source[1]):
-            self._retry.pop(key,None)
-            return
-        # A native request can fail silently. Check the same weak reference later.
         self._reserve[key] = entry
-        return True
+        self._checks += 1
+        if owner:
+            return owner,path
 
     def _once(self,message):
         if message not in self._reported:
@@ -423,42 +437,54 @@ class ContainerLoot:
             live = globals_.PickupList
             size = len(live)
             if not size:
-                self._offset = 0
+                self._offset = self._left = 0
                 self._reserve.clear()
+                self._retry.clear()
                 self._last.clear()
                 return
             self._retry = {key:end for key,end in self._retry.items() if now<end}
-            if self._reserve and now>=self._due:
-                self._due = now+.35
-                try:
-                    if self._redeem(pc,get_pc,identity,now):
-                        return self._once(_REDEEM)
-                except Exception:
-                    # A vanished weak reference must not suspend nearby pickups.
-                    if not _current(get_pc(),identity):
-                        return
-            # BL2 removes collected entries immediately. Never index its
-            # mutable array again after the first request in this pass.
+            if self._left<=0 or self._size!=size:
+                self._size = self._left = size
+                self._unseen = set(self._reserve)
+            # Snapshot a bounded slice. A reserve retry also rechecks its live
+            # slot immediately before calling BL2, in case the array changed.
             start = self._offset%size
             batch = tuple(live[(start+i)%size] for i in range(min(size,_SCAN)))
             sample = _sample(pc)
             attempts = 0
-            unreadable = checked = held = False
+            unreadable = checked = held = redeemed = ammo = False
             for i,pickup in enumerate(batch):
                 # Even when the roster alone consumes the budget, skip up to
                 # eight distant entries. Never insist on a second costly trace.
                 if i and (checked or i>=8) and monotonic()-now >= _BUDGET:
                     self._next = now+.08
                     break
-                self._offset = (start+i+1)%size
+                slot = (start+i)%size
+                self._offset = (slot+1)%size
+                self._left -= 1
                 if pickup is None:
                     continue
                 try:
                     key = pickup._get_address()
+                    pending = None
+                    if key in self._reserve:
+                        self._unseen.discard(key)
+                        # A previous request can compact or reorder the list.
+                        # Defer shifted packs until their correct slot is seen.
+                        if attempts:
+                            current = pc.GetWillowGlobals().PickupList
+                            if slot>=len(current) or current[slot]!=pickup:
+                                continue
+                        checked = True
+                        pending = self._pending(pc,sample,key,pickup,now)
                     if key in self._retry:
                         continue
                     nearby = list(_nearby(sample,pickup))
-                    if not nearby:
+                    if pending and nearby==[pending[0]]:
+                        # The original contact was already verified. Keep this
+                        # player's turn in the same rotation as distant allies.
+                        nearby = []
+                    if not nearby and not pending:
                         continue
                     checked = True
                     expected = getattr(pickup,"Inventory",None)
@@ -467,31 +493,31 @@ class ContainerLoot:
                     # Rotate a persistent pickup after a silent rejection.
                     # A new pickup still goes to the nearest eligible player.
                     previous = self._last.get(key)
-                    if previous and previous[0]>now:
-                        for index,(_,who) in enumerate(nearby):
-                            if who==previous[1]:
-                                nearby = nearby[index+1:]+nearby[:index+1]
-                                break
+                    if previous and previous[0]<=now:
+                        previous = None
                     deferred = None
-                    for player,guest in nearby:
+                    for player,guest in _rotate(nearby,previous):
                         waiting = []
                         try:
-                            if _eligible(player,pickup,min(limit,_RADIUS),host=pc,waiting=waiting):
-                                break
+                            allowed = _eligible(player,pickup,min(limit,_RADIUS),host=pc,waiting=waiting)
                             if waiting and deferred is None:
                                 deferred = player,guest,*waiting[0]
+                            if allowed:
+                                break
                         except Exception:
                             unreadable = True
                             if not _current(get_pc(),identity):
                                 return self._once(_ERROR)
                     else:
-                        if not deferred:
+                        if not deferred and not pending:
                             continue
-                        path = deferred[2]
-                        if path in _AMMO and self._hold(key,pickup,*deferred,now):
-                            held = True
-                        alternate = _beneficiary(sample,nearby,pickup,path)
+                        owner,path = pending or (None,deferred[2])
+                        alternate = _beneficiary(sample,nearby,pickup,path,previous,owner)
                         if alternate is None:
+                            if deferred and path in _AMMO:
+                                ammo = True
+                                if self._hold(key,pickup,*deferred,now):
+                                    held = True
                             continue
                         player,guest = alternate
                 except Exception:
@@ -512,10 +538,20 @@ class ContainerLoot:
                     if not valid:
                         sample = _sample(pc)
                         continue
+                # Save weak identities before BL2 can invalidate them. A normal
+                # SDK return is not proof that a pack really was consumed.
+                if deferred and deferred[2] in _AMMO:
+                    self._hold(key,pickup,*deferred,now)
                 self._retry[key] = now+_COOLDOWN
-                if not self.party.take(get_pc,identity,player,pickup,expected):
+                if not self.party.take(get_pc,identity,player,pickup,expected,slot if pending else None):
                     self._retry.pop(key,None)
+                    self._reserve.pop(key,None)
                     continue
+                if pending:
+                    self._requests += 1
+                    redeemed = True
+                if deferred and deferred[2] in _AMMO:
+                    ammo = True
                 self._last[key] = (now+30.,guest)
                 self._last.move_to_end(key)
                 if len(self._last)>256:
@@ -527,6 +563,15 @@ class ContainerLoot:
                     self._next = now+.08
                     break
                 sample = _sample(pc)
+            if self._left<=0:
+                for key in self._unseen:
+                    self._reserve.pop(key,None)
+            if ammo and not self._weak_ok:
+                note = self._once(_NO_RESERVE)
+                if note:
+                    return note
+            if redeemed:
+                return self._once(_REDEEM)
             if attempts:
                 return self._once(_ATTEMPT)
             if held:

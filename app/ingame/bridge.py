@@ -109,6 +109,7 @@ class Bridge:
         self.last_poll = 0.
         self.seq = 0
         self.errors = set()
+        self._chat_seen = set()
         self.drop_depth = 0
         self.logged_drops = set()
         self.server = None
@@ -154,9 +155,17 @@ class Bridge:
         self._bind("WillowGame.StatusMenuExGFxMovie:HandleMapInputKey",self._map_key,required=False)
         self._bind("WillowGame.FastTravelStationGFxMovie:extActivate",self._station,required=False)
         self._bind("Engine.PlayerController:PlayerTick",self._tick,post=True)
-        say = self._bind("Engine.PlayerController:ServerSay",self._guest_chat,required=False)
-        team = self._bind("Engine.PlayerController:ServerTeamSay",self._guest_chat,required=False)
-        self.runtime.guest_tp.available = say or team
+        self._bind("WillowGame.WillowPlayerPawn:SetupPlayerInjuredState",
+                   self._injured,post=True,required=False)
+        self.runtime.guest_tp.log = self.log
+        chat = (("Engine.PlayerController:ServerSay",self._guest_chat),
+                ("Engine.PlayerController:ServerTeamSay",self._guest_chat),
+                ("Engine.GameInfo:Broadcast",self._broadcast),
+                ("Engine.GameInfo:BroadcastTeam",self._broadcast),
+                ("WillowGame.WillowPlayerController:TeamMessage",self._team_chat),
+                ("WillowGame.TextChatGFxMovie:AddChatMessage",self._chat_movie))
+        bound = [self._bind(name,handler,required=False) for name,handler in chat]
+        self.runtime.guest_tp.available = any(bound)
         for event in ("CheckMapChangeConditions","InitiateTravel","TravelCountdown"):
             self._travel_hooks(event)
         early = self._bind("WillowGame.WillowPlayerController:ServerInitClientFlags",
@@ -225,16 +234,60 @@ class Bridge:
             except Exception as exc:
                 self.log.warning("BL2 Mod | Quinto posto non confermato | "+type(exc).__name__)
 
-    def _guest_chat(self,owner,args):
-        # The RPC's controller identifies the sender. Ignore all ordinary chat.
+    def _route_chat(self,route,obj,args):
+        # Only BL2's own controller/PRI, never a display name or a string
+        # supplied in chat, can authorize a guest request. Resolve it anew
+        # on the game thread. Guests throttles duplicate deliveries.
         try:
-            message = getattr(args,"msg",None)
-            if message is None:
+            message = getattr(args,"S" if route=="squadra" else "msg",None)
+            if message is None and route!="squadra":
                 message = getattr(args,"Msg",None)
+            if (type(message) is not str or len(message)>32
+                    or not message.strip(" \t").lower().startswith("!tp")):
+                return
+            if route=="rpc":
+                owner = obj
+            elif route=="server":
+                pc = self._pc()
+                if obj!=pc.WorldInfo.Game:
+                    return
+                owner = args.Sender
+                if owner is None or owner.Class.Name!="WillowPlayerController":
+                    return
+            else:
+                if route=="squadra" and obj!=self._pc():
+                    return
+                pri = args.PRI
+                if pri is None or pri.Class.Name!="WillowPlayerReplicationInfo":
+                    return
+                owner = pri.Owner
+                if owner is None or owner.PlayerReplicationInfo!=pri:
+                    return
             if self.runtime.guest_command(self._pc,owner,message) is True:
+                if route not in self._chat_seen:
+                    self._chat_seen.add(route)
+                    self.log.info("BL2 Mod | Teleport ospiti | canale "+route)
                 return self.hooks.Block
         except Exception:
+            self.runtime.guest_tp.note("hook")
             return
+
+    def _guest_chat(self,owner,args):
+        return self._route_chat("rpc",owner,args)
+
+    def _broadcast(self,game,args):
+        return self._route_chat("server",game,args)
+
+    def _team_chat(self,recipient,args):
+        return self._route_chat("squadra",recipient,args)
+
+    def _chat_movie(self,movie,args):
+        return self._route_chat("chat",movie,args)
+
+    def _injured(self,pawn,args):
+        note = self.revive.on_injured(pawn)
+        if isinstance(note,str) and note:
+            self.log.info("BL2 Mod | "+note)
 
     def _before_pickup(self,player,args):
         self.runtime.begin_pickup(self._pc,player,args)
