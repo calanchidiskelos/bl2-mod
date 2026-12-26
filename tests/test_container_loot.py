@@ -717,6 +717,111 @@ class ContainerLootTests(unittest.TestCase):
         self.take.assert_called_once_with(pack,False)
         guest.PickupPickupable.assert_called_once()
 
+    def test_reserved_only_nearby_guest_needs_clear_path_again_after_silent_rejection(self):
+        guest,other = self.team(3)
+        self.collector = loot.ContainerLoot(weakref.ref)
+        self.pc.HasRoomInInventoryFor.return_value = False
+        other.HasRoomInInventoryFor.return_value = False
+        pack = self.ground(AMMO,1500)
+        self.step()
+        guest.PickupPickupable.assert_called_once_with(pack,False)
+        guest.Pawn.FastTrace.reset_mock()
+        guest.Pawn.FastTrace.return_value = False
+        self.step(2.1)
+        self.assertTrue(guest.Pawn.FastTrace.called)
+        guest.PickupPickupable.assert_called_once()
+        self.take.assert_not_called()
+        other.PickupPickupable.assert_not_called()
+        guest.Pawn.FastTrace.return_value = True
+        self.step()
+        self.assertEqual(guest.PickupPickupable.call_args_list,[call(pack,False)]*2)
+
+    def test_first_redemption_for_only_nearby_guest_waits_out_duels(self):
+        guest, = self.team()
+        self.collector = loot.ContainerLoot(weakref.ref)
+        self.pc.HasRoomInInventoryFor.return_value = guest.HasRoomInInventoryFor.return_value = False
+        pack = self.ground(AMMO,1500)
+        self.step()
+        guest.HasRoomInInventoryFor.return_value = True
+        self.world.GRI.PotentialDuels = [True]
+        self.step()
+        self.world.GRI.PotentialDuels = []
+        self.world.GRI.ActiveDuels = [True]
+        self.step()
+        guest.PickupPickupable.assert_not_called()
+        self.world.GRI.ActiveDuels = []
+        self.step()
+        guest.PickupPickupable.assert_called_once_with(pack,False)
+
+    def test_solo_reserved_pack_in_reach_cannot_be_redeemed_through_a_wall(self):
+        self.world.NetMode = 0
+        self.collector = loot.ContainerLoot(weakref.ref)
+        self.pc.HasRoomInInventoryFor.return_value = False
+        pack = self.ground(AMMO)
+        self.step()
+        self.pc.HasRoomInInventoryFor.return_value = True
+        self.pawn.FastTrace.return_value = False
+        self.step()
+        self.take.assert_not_called()
+        self.pawn.FastTrace.return_value = True
+        self.step()
+        self.take.assert_called_once_with(pack,False)
+
+    def test_reserved_ammo_rotates_past_a_full_nearby_guest_to_distant_host(self):
+        first,full = self.team(3)
+        self.collector = loot.ContainerLoot(weakref.ref)
+        full.Pawn.Location = pos(1600,100)
+        full.Pawn.GetPawnViewLocation.return_value = pos(1600,100,75)
+        full.HasRoomInInventoryFor.return_value = False
+        pack = self.ground(AMMO,1500)
+        self.step()
+        first.PickupPickupable.assert_called_once_with(pack,False)
+        self.step(1.9)
+        self.take.assert_not_called()
+        self.step(.2)
+        self.take.assert_called_once_with(pack,False)
+        first.PickupPickupable.assert_called_once()
+        self.step(2.1)
+        self.assertEqual(first.PickupPickupable.call_args_list,[call(pack,False)]*2)
+        self.take.assert_called_once()
+        full.PickupPickupable.assert_not_called()
+
+    def test_reserved_ammo_rotates_across_both_nearby_guests_and_distant_players(self):
+        first,second,distant = self.team(4)
+        self.collector = loot.ContainerLoot(weakref.ref)
+        second.Pawn.Location = pos(1610,100)
+        second.Pawn.GetPawnViewLocation.return_value = pos(1610,100,75)
+        pack = self.ground(AMMO,1500)
+        players = (first,second,self.pc,distant)
+        for attempt in range(1,5):
+            self.step(2.1)
+            self.assertEqual(sum(p.PickupPickupable.call_count for p in players),attempt)
+        for player in players:
+            player.PickupPickupable.assert_called_once_with(pack,False)
+
+    def test_reserved_rotation_still_rejects_duels_blocked_nearby_and_denied_distant(self):
+        first,blocked,distant = self.team(4)
+        self.collector = loot.ContainerLoot(weakref.ref)
+        blocked.Pawn.Location = pos(1610,100)
+        blocked.Pawn.GetPawnViewLocation.return_value = pos(1610,100,75)
+        blocked.Pawn.FastTrace.return_value = False
+        pack = self.ground(AMMO,1500)
+        self.step()
+        first.HasRoomInInventoryFor.return_value = False
+        pack.DenyPickupAttempt.side_effect = lambda pc:pc is distant
+        self.world.GRI.ActiveDuels = [True]
+        self.step(2.1)
+        self.take.assert_not_called()
+        self.world.GRI.ActiveDuels = []
+        self.step()
+        self.take.assert_called_once_with(pack,False)
+        self.step(2.1)
+        self.assertIn(call(distant),pack.DenyPickupAttempt.call_args_list)
+        self.assertTrue(blocked.Pawn.FastTrace.called)
+        blocked.PickupPickupable.assert_not_called()
+        distant.PickupPickupable.assert_not_called()
+        first.PickupPickupable.assert_called_once_with(pack,False)
+
     def test_first_native_removal_does_not_lose_the_next_reserved_pack(self):
         self.collector = loot.ContainerLoot(weakref.ref)
         self.pc.HasRoomInInventoryFor.return_value = False

@@ -185,6 +185,70 @@ class RuntimeTest(unittest.TestCase):
             pc.PickupPickupable.assert_not_called()
             pc.CloneAndGiveToCoopPawns.assert_not_called()
 
+    def test_immediate_credit_samples_are_bounded_and_ignore_unavailable_peers(self):
+        self.app._role = "host"
+        self.app._collect_for = (1,2,3,4)
+        host,source,other = Mock(),Mock(),Mock()
+        for i,owner in enumerate((host,source,other),1):
+            pri = owner.PlayerReplicationInfo
+            pri.Owner,pri.bIsSpectator,pri.bIsInactive,pri.bSaveGameLoaded = owner,False,False,True
+            pri._get_address.return_value = i
+            owner._get_address.return_value = i+10
+            pawn = owner.Pawn
+            pawn._get_address.return_value = i+20
+            pawn.Class.Name,pawn.WorldInfo,pawn.PlayerReplicationInfo = "WillowPlayerPawn",host.WorldInfo,pri
+            pawn.bDeleteMe = False
+            pri.Currency = [SimpleNamespace(FormOfCurrency=j,CurrentAmount=500) for j in range(2)]
+        pack = Mock(bIsMissionItem=False,bIsMissionDirector=False,bCostsToPickUp=False,
+                    WorldInfo=host.WorldInfo)
+        pack.Class.Name = "WillowPickup"
+        pack.Inventory.Class.Name = "WillowUsableItem"
+        path = pack.Inventory.DefinitionData.ItemDefinition._path_name
+        path.return_value = "GD_Currency.A_Item.Currency"
+        self.enterContext(patch.object(rt.container_loot,"_current",return_value=True))
+        self.enterContext(patch.object(rt.container_loot,"_roster",
+            return_value=[p.PlayerReplicationInfo for p in (host,source,other)]))
+        before = lambda: self.app.before_sharing(lambda:host,source,pack)
+        after = lambda sample: self.app.after_sharing(lambda:host,source,sample)
+        sample = before()
+        self.assertIsNone(before())
+        host.PlayerReplicationInfo.Currency[0].CurrentAmount += 10
+        source.PlayerReplicationInfo.Currency[0].CurrentAmount += 10
+        self.assertEqual(after(sample),"Condivisione denaro · aumento immediato osservato su 1/2 compagni misurabili.")
+        self.assertIsNone(after(sample))
+        path.return_value = "GD_Currency.A_Item.EridiumBar"
+        other.PlayerReplicationInfo.Currency[1].FormOfCurrency = 0
+        sample = before()
+        self.assertIn("0/1",after(sample))
+        path.return_value = "GD_BuffDrinks.A_Item.BuffDrink_HealingInstant"
+        host.Pawn.GetHealth.return_value = 125.
+        sample = before()
+        self.assertIsNotNone(sample)
+        host.Pawn.GetHealth.return_value = 145.
+        host.Pawn._get_address.return_value += 1
+        self.assertIsNone(after(sample))
+        pack.bIsMissionItem = True
+        self.assertIsNone(before())
+        for owner in (host,source,other):
+            owner.PickupPickupable.assert_not_called()
+            owner.CloneAndGiveToCoopPawns.assert_not_called()
+
+    def test_counter_only_reads_the_matching_ammo_pool_and_known_currencies(self):
+        owner,pool = Mock(),Mock()
+        owner.ResourcePoolManager.ResourcePools = [None,pool]
+        pool.Class.Name = "AmmoResourcePool"
+        pool.Definition._path_name.return_value = "D_Resourcepools.AmmoPools.Ammo_Rocket_Launcher_Pool"
+        pool.CurrentValue = 4.
+        category,resource = rt._resource_counter("gd_ammodrops.pickups.ammodrop_rocket_launcher")
+        self.assertEqual(category,"munizioni")
+        self.assertEqual(rt._counter_value(owner,resource),4.)
+        pool.CurrentValue = float("nan")
+        self.assertIsNone(rt._counter_value(owner,resource))
+        pool.CurrentValue = 1.
+        pool.Definition._path_name.return_value = "unrelated"
+        self.assertIsNone(rt._counter_value(owner,resource))
+        self.assertIsNone(rt._resource_counter("gd_currency.a_item.currency_crystal"))
+
     def test_dialog_skip_only_on_game_thread_and_cancelled_by_off_stop_and_close(self):
         pc = Mock()
         dialog = self.app._dialog = Mock()

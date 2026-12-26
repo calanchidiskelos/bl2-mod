@@ -87,6 +87,25 @@ class HostFrameTests(unittest.TestCase):
         self.render(20)
         self.assertIsNone(frames.report)
 
+    def test_worst_frame_does_not_inherit_work_from_an_unrelated_peak(self):
+        self.render()
+        frames = self.bridge._frames
+        frames.serviced(self.ns-18_000_000)
+        frames.drop(self.ns-9_000_000)
+        frames.section(self.ns-14_000_000,"monitor")
+        self.render(50)
+        frames.serviced(self.ns-5_000_000)
+        frames.drop(self.ns-1_000_000)
+        frames.section(self.ns-4_000_000,"raccolta")
+        frames.section(self.ns-1_000_000,"dialoghi")
+        self.render(150)
+        for _ in range(490):
+            self.render(20)
+        row = frames.report
+        self.assertEqual((row["mod_ms"],row["drop_ms"]),(18,9))
+        self.assertEqual((row["frame_mod_ms"],row["frame_drop_ms"]),(5,1))
+        self.assertEqual((row["section"],row["section_ms"]),("raccolta",4))
+
     def test_status_tip_and_final_report_page_are_local_and_read_only(self):
         note = self.measure()
         self.menu.home()

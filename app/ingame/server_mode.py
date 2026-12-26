@@ -2,7 +2,7 @@
 from time import monotonic, monotonic_ns
 
 import server_link
-from . import container_loot, lobby, server_frontend
+from . import container_loot, hosting, lobby, server_frontend
 from .menu import _FARM
 
 
@@ -113,6 +113,53 @@ def _loaded_ai(world):
     return count if monotonic_ns() < deadline else None
 
 
+def _player_metrics(pc, world):
+    """Do not infer players or latency from stale replication slots during travel."""
+    game = getattr(world, "Game", None)
+    if (getattr(pc, "bReturningToMenu", False) or len(getattr(world, "PreparingLevelNames", ()))
+            or getattr(game, "TravelCountdownTime", 0)
+            or (hasattr(world, "CommittedPersistentLevel") and not _level(world, True)[0])):
+        return {}
+    members = world.GRI.PRIArray
+    if not 1 <= len(members) <= 5:
+        return {}
+    def identity(pri):
+        # Two SDK wrappers can refer to the same player.
+        return lobby._addr(pri) if hasattr(pri, "_get_address") else id(pri)
+
+    host = getattr(pc, "PlayerReplicationInfo", None)
+    host_id = identity(host) if host is not None else None
+    active = set()
+    highest = 0
+    for pri in members:
+        if (pri is None or getattr(pri, "WorldInfo", world) != world
+                or any(getattr(pri, flag, False) for flag in (
+                    "bDeleteMe", "bIsInactive", "bFromPreviousLevel", "bIsSpectator", "bOnlySpectator", "bBot"))):
+            continue
+        address = identity(pri)
+        if not address or address in active:
+            return {}
+        active.add(address)
+        if address == host_id:
+            continue
+        try:
+            ping = pri.Ping
+            if type(ping) is int and 1 <= ping <= 255:
+                highest = max(highest, ping)
+        except Exception:
+            pass
+    count = len(active)
+    if (not count or getattr(game, "NumPlayers", count) != count
+            or (host_id is not None and host_id not in active)
+            or (getattr(world, "NetMode", 2) != 2 and count != 1)):
+        return {}
+    metrics = {"players": count}
+    if host_id is not None and highest:
+        # UE3 replicates Ping as a byte in four-millisecond units.
+        metrics["ping_ms"] = highest * 4
+    return metrics
+
+
 def performance_context(pc):
     """Sample independent, anonymous counters on the game thread only."""
     metrics = {}
@@ -121,29 +168,7 @@ def performance_context(pc):
     except Exception:
         return metrics
     try:
-        members = world.GRI.PRIArray
-        size = len(members)
-        if 1 <= size <= 5:
-            metrics["players"] = size
-            host = pc.PlayerReplicationInfo
-            highest = 0
-            found_host = False
-            for i in range(size):
-                try:
-                    pri = members[i]
-                    if pri is None:
-                        continue
-                    if pri == host:
-                        found_host = True
-                        continue
-                    ping = pri.Ping
-                    if type(ping) is int and 1 <= ping <= 255:
-                        highest = max(highest, ping)
-                except Exception:
-                    continue
-            if found_host and highest:
-                # UE3 replicates Ping as a byte in four-millisecond units.
-                metrics["ping_ms"] = highest * 4
+        metrics.update(_player_metrics(pc, world))
     except Exception:
         pass
     try:
@@ -183,6 +208,7 @@ class Session:
         self.deadline = 0.
         self.distance, self.next_distance = "", 0.
         self.next_network = 0.
+        self.backup_failed = False
 
     def _connected(self):
         """None suspends this poll until the same monitor can be verified again."""
@@ -210,6 +236,12 @@ class Session:
             return
         self.last = result
         action = result.action
+        if action == "tick" and result.hosting and result.message == hosting.BACKUP_FAILED:
+            self.backup_failed = True
+        elif result.ok and result.hosting and (action == "hosting" or
+                action == "tick" and result.message == hosting.BACKUP_VERIFIED):
+            # Starting Hosting also verifies an initial snapshot.
+            self.backup_failed = False
         if self.attempted and result.role == "guest":
             self.problem = _LOST
             return
@@ -415,6 +447,9 @@ class Session:
             self.partial = None
 
     def _world(self, pc, idle, now):
+        # Only carry the cached mode across consecutive, verified world polls.
+        network, self.client.network = self.client.network, ""
+        next_network, self.next_network = self.next_network, 0.
         # Any incomplete world check breaks the four-second stability window.
         previous, self.partial = self.partial, None
         world = pc.WorldInfo
@@ -483,6 +518,8 @@ class Session:
         self._partial_farm(pc, members, previous, idle, now)
         off = [name for key, (name, _) in _PLAN.items()
                if (key != "exit_key" or count > 1) and not getattr(self.last, key)]
+        if self.backup_failed:
+            off.insert(0, hosting.BACKUP_FAILURE)
         if count > 1 and not self.last.gate:
             off.append("Raduno")
         if self.last.farm and self.last.farm_warning:
@@ -500,9 +537,10 @@ class Session:
             self.distance, self.next_distance = _distance(pc), now+5
         prefix = ("Mod ripristinate dopo il cambio mappa. "
                   if not off and now < self.restored_until else "")
-        if now >= self.next_network:
-            self.next_network = now+5
-            self.client.network = server_frontend.live_mode(pc)
+        if now >= next_network:
+            network = server_frontend.live_mode(pc)
+            next_network = now+5
+        self.client.network, self.next_network = network, next_network
         return prefix+roster+" in partita. "+status+self.distance
 
     def tick(self, get_pc, idle):
@@ -527,6 +565,7 @@ class Session:
         if not self.started:
             self.observe()
         if self.problem:
+            self.client.network = ""
             self.client.publish(self.problem)
             return True
         try:
@@ -534,6 +573,7 @@ class Session:
         except Exception:
             pc = None
         if pc is None:
+            self.client.network, self.next_network = "", 0.
             self.stable = ""
             self.title.since = None
             self.candidate = None

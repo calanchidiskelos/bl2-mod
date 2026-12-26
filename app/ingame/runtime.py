@@ -5,6 +5,7 @@ game process. No game UI objects or native handles are passed across the queue.
 """
 from collections import deque
 from dataclasses import dataclass
+from math import isfinite
 import os
 from queue import Empty, SimpleQueue
 from threading import Event, Lock, Thread
@@ -108,6 +109,78 @@ def _message(error):
     return "Operazione non confermata. Controlla la partita prima di riprovare."
 
 
+def _shared_resource(host,pickup):
+    if not hasattr(pickup,"Class"):
+        pickup = pickup.Object
+    item = pickup.Inventory
+    if (pickup.Class.Name!="WillowPickup" or pickup.WorldInfo!=host.WorldInfo
+            or item.Class.Name!="WillowUsableItem" or pickup.bIsMissionItem
+            or pickup.bIsMissionDirector or pickup.bCostsToPickUp):
+        return None
+    path = item.DefinitionData.ItemDefinition._path_name().casefold()
+    if path in auto_collect._ALLOWED:
+        return path
+
+
+def _resource_counter(path):
+    if path in container_loot._AMMO_POOLS:
+        return "munizioni",container_loot._AMMO_POOLS[path]
+    if path in container_loot._HEALING:
+        return "cure",None
+    if path in auto_collect._ERIDIUM:
+        return "eridio",1
+    if path in ("gd_currency.a_item.currency","gd_currency.a_item.currency_big"):
+        return "denaro",0
+
+
+def _counter_value(owner,resource):
+    if resource is None:
+        value = owner.Pawn.GetHealth()
+    elif type(resource) is int:
+        # Fixed CurrencyState array. Require the matching ECurrencyType.
+        slot = owner.PlayerReplicationInfo.Currency[resource]
+        if slot.FormOfCurrency!=resource:
+            return
+        value = slot.CurrentAmount
+    else:
+        pools = owner.ResourcePoolManager.ResourcePools
+        if len(pools)>64:
+            return
+        for pool in pools:
+            if (pool is not None and pool.Class.Name in ("AmmoResourcePool","ResourcePool")
+                    and pool.Definition._path_name().casefold()==resource):
+                value = pool.CurrentValue
+                break
+        else:
+            return
+    if type(value) in (int,float) and isfinite(value) and value>=0:
+        return value
+
+
+def _peer_values(host,player,resource):
+    group = container_loot._roster(host)
+    if not any(pri.Owner==player for pri in group):
+        return {}
+    values = {}
+    for pri in group:
+        owner = pri.Owner
+        if owner is None or owner==player:
+            continue
+        try:
+            pawn = owner.Pawn
+            if (pawn is None or pawn.Class.Name!="WillowPlayerPawn" or pawn.bDeleteMe
+                    or pawn.WorldInfo!=host.WorldInfo or pawn.PlayerReplicationInfo!=pri
+                    or pri.bIsInactive or pri.bIsSpectator or not pri.bSaveGameLoaded):
+                continue
+            value = _counter_value(owner,resource)
+            if value is not None:
+                key = pri._get_address(),owner._get_address(),pawn._get_address()
+                values[key] = value
+        except Exception:
+            continue  # A missing counter is unknown, never a zero balance.
+    return values
+
+
 class _EscapeStop:
     """Keep the other mods monitored during the existing blocking escape loops."""
     def __init__(self, runtime, kind):
@@ -157,6 +230,7 @@ class Runtime:
         self._guest_result = None
         self._containers = ContainerLoot(weak)
         self._sharing_seen = set()
+        self._next_credit = {}
         self._enemy_drops = EnemyDrops()
         self._drop_rules = None
         self._entry = None
@@ -470,6 +544,46 @@ class Runtime:
     def end_pickup(self):
         self._containers.party.end()
 
+    def before_sharing(self,get_pc,player,pickup):
+        """Sample one native clone per category every five seconds on the host."""
+        identity = self._collect_for
+        if self._role!="host" or not identity or self._closing or self._stopping:
+            return
+        try:
+            host = get_pc()
+            counter = _resource_counter(_shared_resource(host,pickup))
+            now = monotonic()
+            if not counter or now<self._next_credit.get(counter[0],0.):
+                return
+            self._next_credit[counter[0]] = now+5.
+            if container_loot._current(host,identity):
+                before = _peer_values(host,player,counter[1])
+                if before:
+                    return identity,counter,before
+        except Exception:
+            return
+
+    def after_sharing(self,get_pc,player,sample):
+        """Only report synchronous gains. Delayed healing may not be visible yet."""
+        if not sample or self._role!="host" or self._closing or self._stopping:
+            return
+        try:
+            identity,(category,resource),before = sample
+            host = get_pc()
+            if identity!=self._collect_for or not container_loot._current(host,identity):
+                return
+            after = _peer_values(host,player,resource)
+            if after.keys()!=before.keys():
+                return
+            gains = sum(after[k]>v for k,v in before.items())
+            key = "aumenti",category,gains,len(before)
+            if key not in self._sharing_seen:
+                self._sharing_seen.add(key)
+                return (f"Condivisione {category} · aumento immediato osservato "
+                        f"su {gains}/{len(before)} compagni misurabili.")
+        except Exception:
+            return
+
     def sharing_note(self,get_pc,player,args):
         """Observe BL2's native recipient list. This is not proof of an inventory credit."""
         if self._role!="host" or not self._collect_for or self._closing or self._stopping:
@@ -478,16 +592,8 @@ class Runtime:
             host = get_pc()
             if not container_loot._current(host,self._collect_for):
                 return
-            pickup = args.Pickup
-            if not hasattr(pickup,"Class"):
-                pickup = pickup.Object
-            item = pickup.Inventory
-            if (pickup.Class.Name!="WillowPickup" or pickup.WorldInfo!=host.WorldInfo
-                    or item.Class.Name!="WillowUsableItem" or pickup.bIsMissionItem
-                    or pickup.bIsMissionDirector or pickup.bCostsToPickUp):
-                return
-            path = item.DefinitionData.ItemDefinition._path_name().casefold()
-            if path not in auto_collect._ALLOWED:
+            path = _shared_resource(host,args.Pickup)
+            if not path:
                 return
             group = container_loot._roster(host)
             if not group or len(args.CoopPawns)>len(group):

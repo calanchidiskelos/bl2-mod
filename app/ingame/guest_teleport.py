@@ -590,10 +590,12 @@ class Guests:
             now = monotonic()
             key = lobby._addr(owner)
             self._last = {k:v for k,v in self._last.items() if v>now}
-            if key in self._last or now<self._next:
+            if key in self._last:
                 return True
             self._last[key] = now+1.5
-            self._next = now+.5
+            limited = now<self._next
+            if not limited:
+                self._next = now+.5
         except Exception:
             self.note("session")
             return False
@@ -601,6 +603,11 @@ class Guests:
             snapshot = _check(pc,owner,session)
             if not snapshot:
                 self._reply(pc,owner,"blocked")
+                return True
+            if limited:
+                # A different sender deserves one private reply. Repeated
+                # deliveries of that same command still hit the sender limit.
+                self._reply(pc,owner,"busy")
                 return True
             host,guest,origin = snapshot
             action = (match[1] or "quick").lower()
@@ -613,16 +620,18 @@ class Guests:
                         break
                 return True
             selected = ()
+            options = self._lists.pop(guest,None)
             if action.isdecimal():
-                options = self._lists.pop(guest,None)
                 if options is None or int(action) not in options[2]:
                     self._reply(pc,owner,"selection")
                     return True
                 selected = options[2][int(action)]
-            else:
-                self._lists.pop(guest,None)
             queued = submit(Request(session,now,host,guest,origin,action,_kismet(pc,owner),selected))
             if not queued:
+                # Only an explicit queue rejection permits retry. Keep the
+                # original expiry, identity and destination tokens unchanged.
+                if queued is False and options is not None and self._session is session:
+                    self._lists[guest] = options
                 self._reply(pc,owner,"busy")
             elif selected:
                 self._reply(pc,owner,"wait")

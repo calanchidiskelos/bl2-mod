@@ -370,6 +370,32 @@ class GuestTravelTests(_TravelScene):
         self.tick(False)
         self.game.ResetTimerTimeDilation.assert_called_once_with("TravelCountdown",self.game)
 
+    def test_on_foot_guest_needs_complete_roster_and_active_native_countdown(self):
+        for kind in ("FastTravelStationDefinition","LevelTravelStationDefinition"):
+            self.game.TravelStationDef.Class.Name = kind
+            for field,value in (("NumPlayers",3),("TravelCountdownInProcess",lambda:False),
+                                ("TravelPostCountdownInProcess",lambda:True)):
+                with self.subTest(kind=kind,field=field),patch.object(self.game,field,value):
+                    self.tick()
+                    self.tick()
+                    self.untouched()
+                    self.game.set_countdown.assert_not_called()
+        self.tick()
+        self.untouched()
+        self.assertIn("ridotto a 1",self.tick())
+
+    def test_guest_roster_change_during_boost_restores_speed_before_shortening(self):
+        set_speed = self.game.ModifyTimerTimeDilation.side_effect
+        def join(*args):
+            set_speed(*args)
+            self.game.NumPlayers += 1
+        self.game.ModifyTimerTimeDilation.side_effect = join
+        self.tick()
+        self.assertIn("Durata normale",self.tick())
+        self.game.set_countdown.assert_not_called()
+        self.game.ResetTimerTimeDilation.assert_called_once_with("TravelCountdown",self.game)
+        self.assertEqual(self.timer.TimerTimeDilation,1.)
+
     def host_menu(self):
         self.pc.bReturningToMenu = False
         self.pc.IsLoadingMoviePlaying = lambda: False
@@ -399,6 +425,18 @@ class GuestTravelTests(_TravelScene):
             self.assertTrue(self.pc.bViewingThirdPersonMenu)
             self.assertEqual(self.guest.PlayerReplicationInfo.bGFxMenuOpen,0)
         self.assertEqual(guard.stack,[])
+        self.untouched()
+
+    def test_guest_host_menu_precheck_can_run_before_countdown_starts(self):
+        guard = self.host_menu()
+        self.game.remaining = 0
+        self.game.TravelCountdownInProcess.return_value = False
+        args = Record(InstigatingPlayer=self.guest)
+        for event in ("CheckMapChangeConditions","InitiateTravel"):
+            guard.begin(event,self.get_pc,self.game,args,lambda:True)
+            self.assertEqual(self.pc.PlayerReplicationInfo.bGFxMenuOpen,0)
+            guard.end(event,self.get_pc)
+            self.assertEqual(self.pc.PlayerReplicationInfo.bGFxMenuOpen,1)
         self.untouched()
 
     def test_host_menu_guard_never_touches_unverified_or_unsafe_request(self):

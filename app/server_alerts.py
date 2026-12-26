@@ -9,6 +9,7 @@ _IN_GAME = re.compile(r"(Solo l’host|[2-5] giocatori) in partita\. (.+?)(?: Co
 _SOLO = "Mod attive. Raduno e viaggio con E in attesa di ospiti."
 _GROUP = "Mod del gruppo attive."
 _CHECK = "Controlla in F8 • "
+_BACKUP = "Backup periodico non riuscito"
 _MODS = ("Host permanente", "Quinto posto", "Nemici e bottino", "Missioni in dialogo", "Salta dialoghi",
          "Teleport per tutti", "Viaggio con E", "Raduno", "Nemici e bottino (parziale)", "Nemici e bottino (in attesa)",
          "Gruppi di nemici", "Bottino extra", "Rilascio standard", "Raccolta automatica")
@@ -92,6 +93,7 @@ _LOADING = {
 }
 _PROBLEMS = {
     "mods": (20, "Alcune mod sono spente o incomplete. Controlla F8 sul server."),
+    "backup": (20, _BACKUP+". Nuovo tentativo automatico. Controlla lo spazio libero sul server."),
     "suspended": (20, "Profilo automatico sospeso."),
     "link": (45, "Il monitor non riceve dati validi da BL2. Verifica il gioco sul server."),
     "loading": (120, "La partita è ancora in caricamento dopo due minuti. Controlla la finestra di BL2."),
@@ -137,9 +139,13 @@ def _state(message):
             return "ready", ()
         if status.startswith(_CHECK):
             names = status[len(_CHECK):].split(", ")
+            phase = "mods"
+            if names[0] == _BACKUP:
+                phase = "backup"
+                names = names[1:]
             allowed = tuple(name for name in _MODS if name in names)
             if len(allowed) == len(names):
-                return "mods", allowed
+                return phase, allowed
     return "", ()
 
 
@@ -181,7 +187,7 @@ class Alerts:
             self._phase, self._since = phase, now
         elapsed = now - self._since
         notice = ""
-        if phase in ("ready", "mods") and not self._announced:
+        if phase in ("ready", "mods", "backup") and not self._announced:
             self._announced = True
             notice = "Partita ripresa dopo il riavvio automatico." if self._retry else "Partita avviata."
             self._retry = False
@@ -197,8 +203,14 @@ class Alerts:
                 self._warned.clear()
             self._map_notice = marked
             if self._warned and elapsed >= 5:
-                self._warned.clear()
                 notice = "Partita operativa. Il monitor riceve i dati e le mod previste sono attive."
+                if "backup" in self._warned:
+                    notice += " Backup periodico verificato."
+                self._warned.clear()
+        elif phase == "mods" and "backup" in self._warned:
+            # A verified retry need not coincide with repairs to unrelated mods.
+            self._warned.remove("backup")
+            notice = "Backup periodico verificato. Controlla le mod in F8 sul server."
         elif phase in ("menu", "startup") and not self._announced:
             # Give the title screen its own grace period. A chain of changing
             # prompts gets one alert until BL2 confirms a game or the PID changes.

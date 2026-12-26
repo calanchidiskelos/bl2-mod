@@ -58,7 +58,9 @@ def _observed_route(pc,game,*,host_menu=False):
     elif _address(origin)==_address(pc) and kind!="LevelTravelStationDefinition":
         return None
     group = _group(pc,game,origin,host_menu,level_exit=kind=="LevelTravelStationDefinition")
-    if group:
+    # HostMenu also calls _group before BL2 starts a countdown. Require
+    # native timing here only, for every observed initiator.
+    if group and game.TravelCountdownInProcess() is True and game.TravelPostCountdownInProcess() is False:
         session,members = group
         return _Observed(session,_address(station),kind,_address(origin) if origin is not None else None,
                          members,host_menu)
@@ -117,12 +119,10 @@ def _group(pc,game,origin,host_menu,*,level_exit=False):
     world = pc.WorldInfo
     gri = world.GRI
     players = gri.PRIArray
-    if not valid_size(pc,len(players)) or any(gri.PotentialDuels) or any(gri.ActiveDuels):
+    if (not valid_size(pc,len(players)) or game.NumPlayers!=len(players)
+            or any(gri.PotentialDuels) or any(gri.ActiveDuels)):
         return None
     host_request = origin is not None and _address(origin)==_address(pc)
-    if (origin is None or host_request) and (game.NumPlayers!=len(players)
-            or game.TravelCountdownInProcess() is not True or game.TravelPostCountdownInProcess() is not False):
-        return None
     members = []
     occupied = set()
     for pri in players:
@@ -199,8 +199,7 @@ class HostMenu:
             return
         origin = None if name=="TravelCountdown" else getattr(args,"InstigatingPlayer",None)
         if name=="TravelCountdown" or origin is None:
-            if (not 1<=game.TravelCountdownTime<=5 or not game.TravelCountdownInProcess()
-                    or not _observed_route(pc,game,host_menu=True)):
+            if not 1<=game.TravelCountdownTime<=5 or not _observed_route(pc,game,host_menu=True):
                 return
         else:
             station = getattr(args,"StationDefinition",None)

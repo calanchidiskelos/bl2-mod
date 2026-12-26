@@ -379,6 +379,31 @@ class GuestTravelTests(unittest.TestCase):
         self.assertIn("Nessun arrivo",self.last_text())
         self.assertFalse(self.tp._lists)
 
+    def test_busy_queue_preserves_selection_until_first_accepted_request(self):
+        self.send("!tp lista")
+        self.finish(point(800))
+        self.now += 2.
+        self.assertTrue(self.tp.receive(self.get_pc,self.guest,"!tp 1",self.session,lambda _:False))
+        self.assertIn(tp._REPLIES["busy"],self.last_text())
+        self.send("!tp 1")
+        self.assertEqual(len(self.queue),1)
+        self.finish(point(800))
+        self.guest.TeleportPlayer.assert_called_once()
+        self.send("!tp 1")
+        self.assertFalse(self.queue)
+        self.assertIn(tp._REPLIES["selection"],self.last_text())
+
+    def test_busy_queue_does_not_extend_the_original_list_deadline(self):
+        self.send("!tp lista")
+        self.finish(point(800))
+        self.now += tp._TTL-1.
+        self.tp.receive(self.get_pc,self.guest,"!tp 1",self.session,lambda _:False)
+        self.assertIn(tp._REPLIES["busy"],self.last_text())
+        self.send("!tp 1")
+        self.assertFalse(self.queue)
+        self.assertIn(tp._REPLIES["selection"],self.last_text())
+        self.guest.TeleportPlayer.assert_not_called()
+
     def test_missing_property_and_stale_roster_fail_closed_without_logging_user_data(self):
         self.tp.log = Mock()
         self.assertFalse(self.send("private chat"))
@@ -831,6 +856,22 @@ class GuestTravelTests(unittest.TestCase):
         self.send("!tp")
         self.finish(point(1))
         self.guest.TeleportPlayer.assert_not_called()
+
+    def test_second_guest_gets_one_private_busy_reply_during_global_throttle(self):
+        self.send("!tp lista")
+        self.finish(point(800))
+        self.guest.TeamMessage.reset_mock()
+        self.now += .2
+        submit = Mock(return_value=True)
+        for _ in range(3):
+            self.assertTrue(self.tp.receive(self.get_pc,self.other,"!tp lista",self.session,submit))
+        submit.assert_not_called()
+        self.other.TeamMessage.assert_called_once()
+        self.assertIn(tp._REPLIES["busy"],self.other.TeamMessage.call_args.args[1])
+        self.guest.TeamMessage.assert_not_called()
+        self.host.TeamMessage.assert_not_called()
+        self.send("!tp lista",self.other)
+        self.assertEqual(len(self.queue),1)
 
     def walking_party(self):
         for owner,x,name in ((self.host,1800,"HostName"),(self.guest,40,"Sender"),

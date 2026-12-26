@@ -44,6 +44,15 @@ class PerformanceTests(unittest.TestCase):
         self.assertEqual(self.monitor.poll(None,None)[1],{})
         self.assertEqual(self.monitor.poll(12,None)[1],{})
 
+    def test_actual_worst_frame_accepts_only_known_controls_and_valid_durations(self):
+        data = dict(self.sample,frame_mod_ms=3.,frame_drop_ms=.4,section="raccolta",section_ms=2.)
+        self.assertIn("raccolta 2.0 ms",self.monitor.poll(11,data)[2][-1])
+        for change in (dict(section="secret"),dict(section_ms=9),dict(section_ms=True),
+                       dict(frame_mod_ms=float("nan"))):
+            row = perf._validated(dict(data,**change),100.)
+            self.assertNotIn("section",row)
+            self.assertNotIn("section_ms",row)
+
     def test_invalid_stale_or_incomplete_samples(self):
         for change in (dict(zone="bad\nname"),dict(peak_at=10),dict(fps=float("nan")),
                        dict(end=101),dict(end=78),dict(seconds=0),dict(slow=True)):

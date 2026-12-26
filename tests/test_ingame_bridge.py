@@ -142,6 +142,23 @@ class BridgeTests(unittest.TestCase):
         self.log.info.assert_called_with("BL2 Mod | "+self.runtime.sharing_note.return_value)
         self.runtime.begin_pickup.assert_not_called()
 
+    def test_credit_snapshot_paired_with_same_native_call_and_cleaned_up(self):
+        end,begin = [handler for (name,phase,_,handler),_ in self.hooks.add_hook.call_args_list
+                     if name.endswith(":CloneAndGiveToCoopPawns")]
+        owner = object()
+        args = Record(Pickup=object())
+        self.runtime.before_sharing.return_value = (1,2,3)
+        self.runtime.after_sharing.return_value = "aumento osservato"
+        begin(owner,args,None,None)
+        self.runtime.before_sharing.assert_called_once_with(self.ui._pc,owner,args.Pickup)
+        begin(owner,Record(),None,None)
+        end(owner,Record(),None,None)
+        self.runtime.after_sharing.assert_not_called()
+        end(owner,args,None,None)
+        self.runtime.after_sharing.assert_called_once_with(self.ui._pc,owner,(1,2,3))
+        self.log.info.assert_called_with("BL2 Mod | aumento osservato")
+        self.assertFalse(self.ui._sharing_calls)
+
     def test_chat_fallbacks_only_use_an_engine_supplied_controller(self):
         guest = Record(Class=Record(Name="WillowPlayerController"))
         pri = Record(Class=Record(Name="WillowPlayerReplicationInfo"),Owner=guest)

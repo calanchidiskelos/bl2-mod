@@ -91,6 +91,29 @@ class HostIdentityTests(unittest.TestCase):
         self.assertFalse(host.backup())
         self.assertEqual(host.copies,2)
 
+    def test_periodic_failure_waits_one_minute_and_reverification_clears_warning(self):
+        host = hosting.Hosting.begin(self.data,self.core)
+        self.clock.return_value += 900.
+        self.copy.side_effect = [OSError("private path"),ValueError("private path"),"backup","backup"]
+        for _ in range(2):
+            self.assertEqual(host.backup(),hosting.BACKUP_FAILED)
+            self.assertEqual(host.copies,1)
+            self.assertTrue(host.verify(self.data))
+            self.assertIn(hosting.BACKUP_FAILED,host.note)
+            self.assertNotIn("private",host.note)
+            self.clock.return_value += 59.
+            self.assertFalse(host.backup())
+            self.clock.return_value += 1.
+        self.assertEqual(host.backup(),hosting.BACKUP_VERIFIED)
+        self.assertNotIn(hosting.BACKUP_FAILURE,host.note)
+        self.assertEqual(host.copies,1)
+        self.clock.return_value += 899.
+        self.assertFalse(host.backup())
+        self.assertEqual(self.copy.call_count,4)
+        self.clock.return_value += 1.
+        self.assertFalse(host.backup())
+        self.assertEqual(self.copy.call_count,5)
+
 
 class HostWorkerTests(unittest.TestCase):
     member = seats.LobbyTests.member
@@ -204,6 +227,20 @@ class HostWorkerTests(unittest.TestCase):
             self.assertNotIn("private",result.message)
         self.assertIsNone(self.app._seat)
         self.assertEqual(self.core.changes,[])
+
+    def test_periodic_failure_stays_in_f8_through_loading_until_the_next_good_copy(self):
+        self.assertTrue(self.send("hosting",True).hosting)
+        self.backup.side_effect = OSError("private path")
+        self.app._hosting.next_backup = 0.
+        self.assertIn(hosting.BACKUP_FAILED,self.monitor().hosting_note)
+        self.identity.return_value = ((3,4,5),False)
+        self.app._hosting.next_backup = 0.
+        self.assertIn(hosting.BACKUP_FAILED,self.monitor().hosting_note)
+        self.assertEqual(self.backup.call_count,2)
+        self.identity.return_value = ((3,4,5),True)
+        self.backup.side_effect = None
+        self.assertNotIn(hosting.BACKUP_FAILED,self.monitor().hosting_note)
+        self.assertEqual(self.backup.call_count,3)
 
     def test_stop_disarms_and_never_arms_on_a_new_session(self):
         self.host()

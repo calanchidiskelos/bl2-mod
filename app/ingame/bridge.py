@@ -40,6 +40,13 @@ class _HostFrames:
         if started is not None and self.start is not None:
             self.pending_ns += max(0, monotonic_ns() - started)
 
+    def section(self,started,kind):
+        if started is not None and self.start is not None:
+            now = monotonic_ns()
+            if now-started>self.longest_ns:
+                self.longest_ns,self.longest = now-started,kind
+            return now
+
     def sample(self,server,panel_open):
         self.report = None
         state = server.last if server is not None and server.started is True else None
@@ -61,6 +68,16 @@ class _HostFrames:
             gap = now-self.last
             if gap>0:
                 self.frames += 1
+                if gap>self.peak:
+                    # Keep timings for this exact frame, separately from the
+                    # independent maxima across the entire ten-second window.
+                    self.peak = gap
+                    self.peak_at = now
+                    self.at_peak = dict(frame_mod_ms=round(self.pending_ns/1e6,2),
+                                        frame_drop_ms=round(self.drop_ns/1e6,2))
+                    if self.longest:
+                        self.at_peak.update(section=self.longest,section_ms=round(self.longest_ns/1e6,2))
+                self.longest_ns,self.longest = 0,""
                 self.service_ns += self.pending_ns
                 self.service_peak = max(self.service_peak, self.pending_ns)
                 self.pending_ns = 0
@@ -68,15 +85,12 @@ class _HostFrames:
                 self.drop_ns = 0
                 if gap>100_000_000:
                     self.slow += 1
-                if gap>self.peak:
-                    self.peak = gap
-                    self.peak_at = now
             if now-self.start>=10_000_000_000:
                 elapsed = (now-self.start)/1e9
                 self.report = dict(end=now/1e9, seconds=round(elapsed,3), zone=self.zone, peak_at=self.peak_at/1e9,
                                    fps=round(self.frames/elapsed,1), peak_ms=round(self.peak/1e6,1),
                                    slow=self.slow, mod_ms=round(self.service_peak/1e6,2),
-                                   drop_ms=round(self.drop_peak/1e6,2))
+                                   drop_ms=round(self.drop_peak/1e6,2), **self.at_peak)
                 noun = "fotogramma" if self.slow==1 else "fotogrammi"
                 self.note = (f"Fluidità host · {elapsed:.1f} s · {self.frames/elapsed:.1f} FPS medi · "
                              f"{self.slow} {noun} oltre 100 ms · Durata massima {self.peak/1e6:.0f} ms · "
@@ -88,6 +102,7 @@ class _HostFrames:
             self.frames = self.slow = self.peak = 0
             self.pending_ns = self.service_ns = self.service_peak = 0
             self.drop_ns = self.drop_peak = 0
+            self.longest_ns,self.longest = 0,""
         self.last = now
         return self.note
 
@@ -307,21 +322,27 @@ class Bridge:
         # Keep the pickup only for the duration of this synchronous call.
         self._sharing_calls.append(None)
         try:
-            self._sharing_calls[-1] = (player,args.Pickup)
+            pickup = args.Pickup
+            sample = self.runtime.before_sharing(self._pc,player,pickup)
+            self._sharing_calls[-1] = (player,pickup,sample)
         except Exception:
             pass
 
     def _end_sharing(self,player,args):
         if self._sharing_calls:
-            self._sharing_calls.pop()
+            call = self._sharing_calls.pop()
+            if call is not None and call[0]==player and call[2] is not None:
+                note = self.runtime.after_sharing(self._pc,player,call[2])
+                if isinstance(note,str) and note:
+                    self.log.info("BL2 Mod | "+note)
 
     def _sharing(self,player,args):
         if not self._sharing_calls or self._sharing_calls[-1] is None:
             return
-        source,pickup = self._sharing_calls[-1]
+        source,pickup,_ = self._sharing_calls[-1]
         if source!=player:
             return
-        # This is the actual OUT array returned by GetCoopPawns.
+        # This is the array exposed by the post hook, not a receipt.
         data = SimpleNamespace(Pickup=pickup,CoopPawns=getattr(args,"CoopPawns",None))
         note = self.runtime.sharing_note(self._pc,player,data)
         if isinstance(note,str) and note:
@@ -688,6 +709,7 @@ class Bridge:
         self.last_poll = now
         started = monotonic_ns() if self._frames.start is not None else None
         self.runtime.service_guests(self._pc)
+        mark = self._frames.section(started,"teleport")
         lobby_note = self.runtime.service_lobby(self._pc)
         if isinstance(lobby_note,str) and lobby_note:
             self.log.info("BL2 Mod | Lobby | "+lobby_note)
@@ -695,16 +717,20 @@ class Bridge:
         travel_note = self.runtime.service_travel(self._pc)
         if travel_note:
             self.log.info("BL2 Mod | Viaggio con E | "+str(travel_note))
+        mark = self._frames.section(mark,"lobby e viaggio")
         self.runtime.service_quest(self._pc,self.sdk)
         check = self.runtime.service_gate(self._pc,self.sdk)
         if check:
             self.log.info("BL2 Mod | Raduno | "+str(check))
             self._notice(str(check))
+        mark = self._frames.section(mark,"missioni e raduno")
         if not (self.controls.opened or self.menu.visible or self.target or self.pending):
             self.runtime.service_dialog_skip(self._pc)
+            mark = self._frames.section(mark,"dialoghi")
             note = self.runtime.service_loot(self._pc)
             if note:
                 self.log.info("BL2 Mod | "+str(note))
+            mark = self._frames.section(mark,"raccolta")
         if self.pending:
             operation,self.pending = self.pending,None
             self._dispatch(*operation)
@@ -736,6 +762,7 @@ class Bridge:
         note = self.revive.update(self.sdk,enabled)
         if note:
             self.log.info("BL2 Mod | "+note)
+        mark = self._frames.section(mark,"menu e rianimazione")
         if self.server is not None:
             try:
                 idle = not (self.pending or self.menu.visible or self.controls.opened
@@ -745,4 +772,5 @@ class Bridge:
             except Exception as exc:
                 self.server = None
                 self.log.warning("BL2 Mod | Monitor sospeso | "+type(exc).__name__)
+            self._frames.section(mark,"monitor")
         self._frames.serviced(started)

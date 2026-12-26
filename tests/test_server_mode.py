@@ -55,6 +55,39 @@ class PerformanceContextTests(unittest.TestCase):
         self.world.PawnList._get_address = Mock(side_effect=RuntimeError("private"))
         self.assertEqual(mode.performance_context(self.pc), {"players":2, "ping_ms":80})
 
+    def test_inactive_or_missing_slots_do_not_inflate_guest_ping_or_headcount(self):
+        self.world.Game = Obj(NumPlayers=1)
+        self.world.GRI.PRIArray = [self.host, None, Obj(bIsInactive=True, Ping=250)]
+        self.assertEqual(mode.performance_context(self.pc), {"players":1, "ai":0})
+        self.world.Game.NumPlayers = 2
+        for flag in ("bIsInactive", "bDeleteMe", "bIsSpectator", "bOnlySpectator", "bFromPreviousLevel", "bBot"):
+            with self.subTest(flag=flag):
+                stale = Obj(Ping=250, **{flag:True})
+                self.world.GRI.PRIArray = [self.host, Obj(Ping=12), stale]
+                self.assertEqual(mode.performance_context(self.pc), {"players":2, "ping_ms":48, "ai":0})
+
+    def test_unconfirmed_roster_during_loading_or_join_omits_player_metrics(self):
+        self.world.Game = Obj(NumPlayers=2)
+        self.world.PreparingLevelNames = []
+        guest = Obj(Ping=48, _get_address=lambda:55)
+        self.world.GRI.PRIArray = [self.host, guest]
+        for obj, key, value in (
+                (self.world.Game, "NumPlayers", 3),
+                (self.world.Game, "TravelCountdownTime", 2),
+                (self.world, "NetMode", 0),
+                (self.world, "PreparingLevelNames", ["City_P"]),
+                (self.world, "CommittedPersistentLevel", None),
+                (self.pc, "bReturningToMenu", True),
+                (self.world.GRI, "PRIArray", [guest, Obj(Ping=1)]),
+                (self.world.GRI, "PRIArray", [self.host, guest, Obj(_get_address=lambda:55)])):
+            with self.subTest(key=key), patch.object(obj, key, value, create=True):
+                self.assertEqual(mode.performance_context(self.pc), {"ai":0})
+        self.assertEqual(mode.performance_context(self.pc), {"players":2, "ping_ms":192, "ai":0})
+
+    def test_identical_ping_values_are_not_an_identity_check(self):
+        self.world.GRI.PRIArray = [self.host, Obj(Ping=254)]
+        self.assertEqual(mode.performance_context(self.pc), {"players":2, "ping_ms":1016, "ai":0})
+
     def test_no_partial_ai_count_on_cycle_bad_world_or_missing_link(self):
         tail = self.pawn(1)
         head = self.pawn(2)
@@ -153,6 +186,53 @@ class HostPresetTests(unittest.TestCase):
     def reset_tick(self):
         self.mode.reply(runtime.Reply("tick", False, "Dati di gioco non riconosciuti.",
                                       role="waiting", fifth=True))
+
+    def test_periodic_failure_stays_visible_across_other_replies_until_verified(self):
+        flags = self.coop()
+        for message in (mode.hosting.BACKUP_FAILED, "In attesa di un dialogo.", ""):
+            self.mode.reply(runtime.Reply("tick", True, message, role="host", **flags))
+            self.tick()
+            text = self.client.publish.call_args.args[0]
+            self.assertIn("Controlla in F8 • Backup periodico non riuscito", text)
+            self.assertNotIn("Mod del gruppo attive", text)
+            self.assertFalse(self.mode.problem)
+        self.mode.reply(runtime.Reply("tick", True, mode.hosting.BACKUP_VERIFIED, role="host", **flags))
+        self.tick()
+        self.assertIn("Mod del gruppo attive", self.client.publish.call_args.args[0])
+        self.runtime.request.assert_not_called()
+
+    def test_network_is_dropped_on_return_to_menu_and_remains_unverified(self):
+        with patch.object(mode.server_frontend, "live_mode", return_value="Pubblica online") as read:
+            self.coop()
+            self.assertEqual(self.client.network, "Pubblica online")
+            self.pc.bReturningToMenu = True
+            self.tick()
+            self.assertEqual(self.client.network, "")
+            self.client.publish.assert_called_with(mode._LOST)
+            self.tick(10)
+            self.assertEqual(self.client.network, "")
+            read.assert_called_once()
+
+    def test_loading_and_missing_controller_drop_network_until_fresh_confirmation(self):
+        with patch.object(mode.server_frontend, "live_mode", side_effect=[
+                "Pubblica online", "Solo amici online", "Pubblica online"]) as read:
+            self.coop()
+            self.tick()
+            read.assert_called_once()
+            self.world.PreparingLevelNames = ["Ash_P"]
+            self.tick()
+            self.assertEqual(self.client.network, "")
+            self.world.PreparingLevelNames = []
+            self.tick()
+            self.assertEqual(self.client.network, "Solo amici online")
+            with patch.object(self, "pc", None):
+                self.tick()
+                self.assertEqual(self.client.network, "")
+            self.tick()
+            self.assertEqual(self.client.network, "Pubblica online")
+            self.mode.reply(runtime.Reply("stop", True, ""))
+            self.tick()
+            self.assertEqual(self.client.network, "")
 
     def test_partial_farm_is_reported_without_toggling_it(self):
         flags = self.coop()

@@ -296,7 +296,7 @@ def _rotate(players,previous):
     return players
 
 
-def _beneficiary(sample,checked,pickup,path,previous=None,owner=None,capacity=None):
+def _beneficiary(sample,checked,pickup,path,previous=None,owner=None,capacity=None,*,nearby=(),radius=0.):
     """A full player reached the pack. Try a teammate who can use it."""
     host = sample[0][0][0]
     gri = getattr(host.WorldInfo,"GRI",None)
@@ -315,6 +315,14 @@ def _beneficiary(sample,checked,pickup,path,previous=None,owner=None,capacity=No
                 continue
             if path in _HEALING and pawn.GetHealth()>=pawn.GetMaxHealth():
                 continue
+            if (player,guest) in nearby:
+                # Retain the direct contact checks, including walls. Only
+                # out-of-reach allies (None) rely on the verified reserve.
+                allowed = _eligible(player,pickup,radius,host=host,capacity=capacity)
+                if allowed:
+                    return player,guest
+                if allowed is False:
+                    continue
             if _permission(player,pickup,path,capacity):
                 return player,guest
         except Exception:
@@ -613,10 +621,6 @@ class ContainerLoot:
                     if key in self._retry:
                         continue
                     nearby = list(_nearby(sample,pickup))
-                    if pending and nearby==[pending[0]]:
-                        # The original contact was already verified. Keep this
-                        # player's turn in the same rotation as distant allies.
-                        nearby = []
                     if not nearby and not pending:
                         continue
                     checked = True
@@ -628,9 +632,13 @@ class ContainerLoot:
                     previous = self._last.get(key)
                     if previous and previous[0]<=now:
                         previous = None
+                    # Reserved packs use one rotation across the whole party.
+                    # Keep the shortlist to recheck direct paths even when
+                    # only the player who reserved the pack is nearby.
+                    contacts = () if pending else _rotate(nearby,previous)
                     deferred = None
                     checked_players = []
-                    for player,guest in _rotate(nearby,previous):
+                    for player,guest in contacts:
                         waiting = []
                         try:
                             allowed = _eligible(player,pickup,min(limit,_RADIUS),host=pc,
@@ -650,7 +658,8 @@ class ContainerLoot:
                         if not deferred and not pending:
                             continue
                         owner,path = pending or (None,deferred[2])
-                        alternate = _beneficiary(sample,checked_players,pickup,path,previous,owner,capacity)
+                        alternate = _beneficiary(sample,checked_players,pickup,path,previous,owner,capacity,
+                                                 nearby=nearby if pending else (),radius=min(limit,_RADIUS))
                         if alternate is None:
                             if deferred and path in _AMMO:
                                 ammo = True

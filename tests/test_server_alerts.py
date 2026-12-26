@@ -152,6 +152,31 @@ class AlertTests(unittest.TestCase):
         self.assertIn("Partita avviata", self.poll(message)[0])
         self.assertIn("Salta dialoghi, Raduno", self.poll(message, 20)[0])
 
+    def test_periodic_backup_alert_is_distinct_bounded_and_reports_recovery(self):
+        failed = "Solo l’host in partita. Controlla in F8 • Backup periodico non riuscito"
+        self.poll(_SOLO)
+        self.assertFalse(self.poll(failed))
+        warning, = self.poll(failed, 20)
+        self.assertIn("Backup periodico non riuscito", warning)
+        self.assertNotIn("mod sono spente", warning)
+        self.assertFalse(self.poll(failed, 90))
+        self.assertFalse(self.poll(_SOLO))
+        self.assertIn("Backup periodico verificato", self.poll(_SOLO, 5)[0])
+
+    def test_periodic_backup_warning_is_not_silenced_by_an_existing_mod_problem(self):
+        self.poll(_ISSUE)
+        self.assertIn("Quinto posto", self.poll(_ISSUE, 20)[0])
+        failed = _ISSUE.replace("• ", "• Backup periodico non riuscito, ")
+        self.assertFalse(self.poll(failed+", campo non previsto"))
+        self.assertFalse(self.poll(failed+", campo non previsto", 60))
+        self.assertFalse(self.poll(failed))
+        warning, = self.poll(failed,20)
+        self.assertIn("Backup periodico non riuscito",warning)
+        self.assertIn("Quinto posto",warning)
+        self.assertIn("Backup periodico verificato",self.poll(_ISSUE)[0])
+        self.assertFalse(self.poll(failed))
+        self.assertIn("Backup periodico non riuscito",self.poll(failed,20)[0])
+
     def test_first_game_with_partial_mods_does_not_claim_success(self):
         start, = self.poll(_ISSUE)
         self.assertIn("Partita avviata", start)

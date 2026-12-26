@@ -8,6 +8,10 @@ from deathtrap import PatchError
 
 
 _BACKUP_INTERVAL = 15*60.
+_BACKUP_RETRY = 60.
+BACKUP_FAILURE = "Backup periodico non riuscito"
+BACKUP_FAILED = BACKUP_FAILURE+". I salvataggi di BL2 restano invariati."
+BACKUP_VERIFIED = "Backup periodico verificato."
 _COPIES = 8
 _LOST = "Host permanente OFF. La partita è cambiata."
 _WAIT = "Host permanente in attesa di un compagno."
@@ -39,7 +43,17 @@ class Hosting:
     next_backup: float
     _snapshots: set[str] = field(repr=False)
     waiting_until: float = 0.
-    note: str = ""
+    _note: str = ""
+    _retrying: bool = False
+
+    @property
+    def note(self):
+        # Keep the warning visible in F8 even if the roster or Raduno changes.
+        return (self._note+" "+BACKUP_FAILED).strip() if self._retrying else self._note
+
+    @note.setter
+    def note(self,value):
+        self._note = value
 
     @property
     def copies(self):
@@ -78,12 +92,16 @@ class Hosting:
         now = monotonic()
         if now<self.next_backup or self.copies>=_COPIES:
             return ""
-        self.next_backup = now+_BACKUP_INTERVAL
         try:
             name = _snapshot_name()
         except (ValueError,OSError):
-            return "Backup periodico non riuscito. I salvataggi di BL2 restano invariati."
-        if name in self._snapshots:
+            self.next_backup = now+_BACKUP_RETRY
+            self._retrying = True
+            return BACKUP_FAILED
+        self.next_backup = now+_BACKUP_INTERVAL
+        # Rechecking an unchanged archive also resolves a previous failure.
+        recovered,self._retrying = self._retrying,False
+        if name in self._snapshots and not recovered:
             return ""
         self._snapshots.add(name)
-        return "Backup periodico verificato."
+        return BACKUP_VERIFIED

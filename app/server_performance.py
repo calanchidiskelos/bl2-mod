@@ -32,6 +32,12 @@ def _validated(data,now):
             or not 0<=data["end"]-data["peak_at"]<=data["seconds"]+.001):
         return
     clean = {key:data[key] for key in (*bounds,"zone")}
+    if all(_number(data.get(k),60000) for k in ("frame_mod_ms","frame_drop_ms")):
+        clean.update(frame_mod_ms=data["frame_mod_ms"],frame_drop_ms=data["frame_drop_ms"])
+        if (data.get("section") in ("teleport","lobby e viaggio","missioni e raduno","dialoghi",
+                                    "raccolta","menu e rianimazione","monitor")
+                and _number(data.get("section_ms"),data["frame_mod_ms"])):
+            clean.update(section=data["section"],section_ms=data["section_ms"])
     for key,limit in (("players",5),("ai",256),("ping_ms",1020),("worker_ms",120000)):
         value = data.get(key)
         if _number(value,limit) and (key=="worker_ms" or type(value) is int):
@@ -62,12 +68,18 @@ def _line(row):
     def val(key):
         return str(row[key]) if row.get(key) is not None else "—"
     players = "1 giocatore" if row.get("players")==1 else f"{val('players')} giocatori"
+    detail = ""
+    if "frame_mod_ms" in row:
+        detail = (f" · Nel fotogramma più lento · controlli {row['frame_mod_ms']} ms"
+                  f" · bottino {row['frame_drop_ms']} ms")
+        if row.get("section_ms",0)>=1.:
+            detail += f" · controllo più lungo · {row['section']} {row['section_ms']} ms"
     return (f"{row['time']} · {row['zone']} · {players} · IA {val('ai')} · "
             f"{val('fps')} FPS · max {val('peak_ms')} ms alle {row['peak_time']} · "
             f"oltre 100 ms {val('slow')} · controlli {val('mod_ms')} ms · bottino {val('drop_ms')} ms · "
             f"background {val('worker_ms')} ms · ping {val('ping_ms')} ms · "
             f"CPU max {val('cpu')}% · BL2 max {val('game_cpu')}% · RAM min {val('free_mb')} MiB · "
-            f"{row['reason']}")
+            f"{row['reason']}{detail}")
 
 
 def _size(path):
