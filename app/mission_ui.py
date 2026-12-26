@@ -284,7 +284,7 @@ class MissionPanel:
         self.box(left+18, mid-23, 46, 46, "#20443b" if active else "#393022", 10)
         icon(self, "logs", left+28, mid-13, color, 1.18)
         self.txt(left+80, mid-13, "Accetta secondarie", 19, TEXT, "h")
-        self.txt(left+80, mid+14, "All’attivazione il pannello crea una copia dell’ultimo salvataggio.",
+        self.txt(left+80, mid+14, "All’attivazione il pannello copia ogni salvataggio locale.",
                  14, DIM, limit=width-232)
         self.txt(end-87, mid, "Attivo" if active else "Spento", 15, GREEN if active else DIM, "b", "e")
         callback = None

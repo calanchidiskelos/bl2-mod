@@ -58,6 +58,7 @@ class _Fields:
         self.s = s
         self.types = objects.classes(s)
         self.fields = {}
+        self._properties = self._offsets = None
         den = self.types.get(_DEN)
         _check(den and s._path(den) == "WillowGame.PopulationOpportunityDen", _LAYOUT)
         for key, offset in zip(("MaxTotalActors", "MaxActiveActorsIsNormal",
@@ -70,20 +71,34 @@ class _Fields:
                _LAYOUT)
         self.data = data
         _check(self.spawn == 0x264 and self.counter("MaxActiveActors") == _LIMITS[3], _LAYOUT)
+        # _Fields lives for one scan. Reuse checked schema metadata only after
+        # validating the layout, never live values or any write-session checks.
+        if getattr(s, "_put", True) is None:
+            self._properties, self._offsets = {}, {}
 
     def _prop(self, cls, key, kind):
+        index = cls, key, kind
+        if self._properties is not None and index in self._properties:
+            return self._properties[index]
         owner = self.types.get(cls) if isinstance(cls, str) else cls
         _check(owner, _LAYOUT)
         if owner not in self.fields:
             self.fields[owner] = dict(objects.properties(self.s, owner))
         prop = self.fields[owner].get(key)
         _check(prop and self.s._class(prop) == kind, _LAYOUT)
+        if self._properties is not None:
+            self._properties[index] = prop
         return prop
 
     def at(self, cls, key, kind="ObjectProperty"):
+        index = cls, key, kind
+        if self._offsets is not None and index in self._offsets:
+            return self._offsets[index]
         prop = self._prop(cls, key, kind)
         offset = self.s._uint(prop + 0x60)
         _check(offset < 0x2000 and offset % 4 == 0, _LAYOUT)
+        if self._offsets is not None:
+            self._offsets[index] = offset
         return offset
 
     def counter(self, name):

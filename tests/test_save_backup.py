@@ -64,6 +64,103 @@ class SaveBackupTests(unittest.TestCase):
         self.assertEqual(target.read_bytes(), b"tampered")
         self.assertEqual(self.main.read_bytes(), b"fixture")
 
+    def test_interrupted_write_never_exposes_a_partial_zip_and_retry_succeeds(self):
+        def interrupted(fd):
+            self.assertEqual(list(self.folder.glob("*.zip")), [])
+            staged, = self.folder.glob("*.part")
+            self.assertGreater(staged.stat().st_size, 0)
+            raise OSError("disk full")
+
+        with patch.object(backup.os, "fsync", side_effect=interrupted), self.assertRaises(OSError):
+            backup.snapshot()
+        self.assertEqual(list(self.folder.iterdir()), [])
+        self.assertIn("creato e verificato", backup.snapshot())
+        target, = self.folder.iterdir()
+        with ZipFile(target) as z:
+            self.assertEqual(z.read(self.main.name), b"fixture")
+
+    def test_short_write_is_rejected_before_publication(self):
+        read = backup._read
+        def short_read(path, *args):
+            stamp, data = read(path, *args)
+            return stamp, data[:-1] if path.suffix == ".part" else data
+
+        with patch.object(backup, "_read", side_effect=short_read), self.assertRaises(ValueError):
+            backup.snapshot()
+        self.assertEqual(list(self.folder.iterdir()), [])
+        self.assertIn("creato e verificato", backup.snapshot())
+
+    def test_legacy_truncated_and_empty_zips_get_a_deduplicated_recovery_copy(self):
+        backup.snapshot()
+        original, = self.folder.iterdir()
+        complete = original.read_bytes()
+        for size in (10, 0):
+            with self.subTest(size=size):
+                original.write_bytes(complete[:size])
+                note = backup.snapshot()
+                self.assertIn("-recupero.zip", note)
+                recovered, = self.folder.glob("*-recupero.zip")
+                self.assertEqual(original.read_bytes(), complete[:size])
+                self.assertEqual(recovered.read_bytes(), complete)
+                self.assertIn("già presente", backup.snapshot())
+                self.assertEqual(len(list(self.folder.iterdir())), 2)
+
+    def test_with_new_save_during_staging_no_stale_archive_is_published(self):
+        def change(fd):
+            self.main.write_bytes(b"new content")
+        with patch.object(backup.os, "fsync", side_effect=change), self.assertRaisesRegex(ValueError,"cambiato"):
+            backup.snapshot()
+        self.assertEqual(list(self.folder.iterdir()), [])
+
+    def test_concurrent_creator_cannot_be_overwritten(self):
+        backup.snapshot()
+        target, = self.folder.iterdir()
+        target.unlink()
+        with patch.object(backup.os, "fsync", side_effect=lambda fd: target.write_bytes(b"other")):
+            with self.assertRaises(ValueError):
+                backup.snapshot()
+        self.assertEqual(list(self.folder.iterdir()), [target])
+        self.assertEqual(target.read_bytes(), b"other")
+
+    def test_engine_covers_older_slot_and_other_profile_with_identical_slot_name(self):
+        import engine
+        other = self.saves.parent / "23456789012345678"
+        other.mkdir()
+        second = other / self.main.name
+        second.write_bytes(b"second")
+        third = self.saves / "Save000B.sav"
+        third.write_bytes(b"third")
+        self.bak.write_bytes(b"backup")
+        (self.saves / "profile.bin").write_bytes(b"ignore")
+        os.utime(self.main, (1000, 1000))
+        for path in (second, third):
+            os.utime(path, (2000, 2000))
+
+        note = engine._backup()
+        self.assertIn("3 salvataggi", note)
+        self.assertEqual(note, engine._backup())
+        copies = list(self.folder.iterdir())
+        self.assertEqual(len(copies), 3)
+        contents = []
+        for target in copies:
+            with ZipFile(target) as z:
+                contents.append(tuple(z.read(name) for name in z.namelist()))
+                for account in (self.saves.name, other.name):
+                    self.assertNotIn(account, note + target.name + str(z.namelist()))
+        self.assertCountEqual(contents, [(b"fixture", b"backup"), (b"second",), (b"third",)])
+        third.write_bytes(b"changed")
+        self.assertNotEqual(engine._backup(), note)
+        self.assertEqual(len(list(self.folder.iterdir())), 4)
+
+    def test_batch_limits_apply_before_writes_and_include_bak(self):
+        self.bak.write_bytes(b"old")
+        with patch.object(backup, "_MAX_BATCH", len(b"fixture")), self.assertRaises(ValueError):
+            backup.snapshot(all_characters=True)
+        (self.saves / "Save000B.sav").write_bytes(b"other")
+        with patch.object(backup, "_MAX_SAVES", 1), self.assertRaises(ValueError):
+            backup.snapshot(all_characters=True)
+        self.assertFalse(self.folder.exists())
+
     def test_tied_slots_are_ambiguous(self):
         other = self.saves / "Save000B.sav"
         other.write_bytes(b"other")

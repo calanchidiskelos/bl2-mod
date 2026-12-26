@@ -342,7 +342,7 @@ class Menu:
             return self._notice("Nemici e bottino","Lo stato richiesto è già impostato.",self._main)
         text = ("Nemici e bottino ×3 con varianti, raccolta delle risorse e bottino casuale extra. "
                 "Anche armi bianche e verdi, altro equipaggiamento dal blu in su.\n"
-                "Backup del salvataggio prima dell’attivazione.")
+                "Backup dei personaggi locali prima dell’attivazione.")
         if self.state.role=="host":
             text += " "+_GROUP+" ×6 in quattro, ×7 in cinque."
         return self._confirm("farm",_FARM if enable else None,
@@ -376,7 +376,7 @@ class Menu:
              partial(self._instant,"exit_key",enable,self._session))
         ],self._movement,tips=(
             "Solo per le uscite dirette. Mira a [E] Spostamento e verifica dove andrà la squadra.",
-            "Anche un compagno può avviare il viaggio con l’host nei menu. Attendi la fine di scambi e salvataggi."))
+            "Uscite rapide anche in veicolo. Attendi la fine di scambi, salvataggi e cambi di posto."))
 
     def _exit(self):
         reason = self._denied("exit",None)

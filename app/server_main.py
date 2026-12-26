@@ -15,6 +15,8 @@ from controls import VERSION
 import game_install
 import server_link
 import server_watch
+import performance_panel
+import server_performance
 import telegram_panel
 import telegram_service
 
@@ -95,6 +97,8 @@ class Server:
         self.next_poll = 0
         self.telegram = telegram_service.Service(self.write)
         self.telegram_panel = telegram_panel.Panel(root, self.telegram)
+        self.performance = server_performance.Monitor()
+        self.performance_panel = performance_panel.Panel(root)
         root.title(f"BL2 Mod Server  ·  {VERSION}")
         root.configure(bg=BG)
         root.protocol("WM_DELETE_WINDOW", self.close)
@@ -164,7 +168,7 @@ class Server:
         label(right, "Host permanente, Nemici e bottino da ×3 a ×7, "
                      "secondarie in dialogo e 5° posto sperimentale.",
               gap=10, width=400)
-        label(right, "Salta dialoghi (prova) · F8 → 5 → 5 per spegnerlo.\n"
+        label(right, "Salta dialoghi OFF all’avvio · F8 → 5 → 5 per attivarlo.\n"
                      "Con ospiti si attivano Raduno e Viaggio con E.",
               gap=7, width=400)
         label(right, "Deathtrap OFF   ·   Teletrasporto solo per l’host", 15, GOLD, True, 11, 400)
@@ -175,6 +179,8 @@ class Server:
         button(activity, "Licenze", self.licenses)
         tk.Frame(activity, bg=BG, width=px(10)).pack(side="right")
         self.alerts_button = button(activity, "Telegram", self.telegram_panel.show)
+        tk.Frame(activity, bg=BG, width=px(10)).pack(side="right")
+        button(activity, "Prestazioni", self.performance_panel.show)
         self.telegram_badge = None
         self.log = ScrolledText(main, height=5, width=1, bg=CARD, fg=TEXT, wrap="word",
                                 state="disabled", bd=0, padx=px(13), pady=px(9),
@@ -264,6 +270,14 @@ class Server:
             message = str(exc) if isinstance(exc, ValueError) else _INVALID
         if self.pid and self.job == "watch" and not self.stop.is_set():
             self.telegram.observe("status", message)
+        # Keep diagnostics independent of pairing, gameplay and Telegram.
+        try:
+            self.performance_panel.update(*self.performance.poll(
+                self.pid, self.link.metrics if self.pid and bound is not None else None))
+        except Exception:
+            if not getattr(self,"_performance_error",False):
+                self._performance_error = True
+                self.write("Prestazioni non disponibili. Il monitor continua a funzionare.")
         if not refresh and (bound, message, candidate) == (self.bound, self.message, self.candidate):
             return
         if message and message != self.message:

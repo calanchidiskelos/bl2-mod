@@ -13,6 +13,70 @@ SAVE = "a"*64
 STAMP = (101,102,103,104)
 
 
+class PerformanceContextTests(unittest.TestCase):
+    def setUp(self):
+        self.clock = self.enterContext(patch.object(mode, "monotonic_ns", return_value=0))
+        self.host = Obj(Ping=254)
+        self.world = Obj(GRI=Obj(PRIArray=[self.host]), PawnList=None)
+        self.pc = Obj(WorldInfo=self.world, PlayerReplicationInfo=self.host)
+
+    def pawn(self, addr, kind="WillowAIPawn", deleted=False):
+        self.world.PawnList = Obj(Class=Obj(Name=kind), WorldInfo=self.world, bDeleteMe=deleted,
+                                  NextPawn=self.world.PawnList, _get_address=lambda:addr)
+        return self.world.PawnList
+
+    def test_max_guest_ping_and_only_loaded_undeleted_ai(self):
+        self.world.GRI.PRIArray = [Obj(Ping=10), self.host, Obj(Ping=0), Obj(Ping=31), Obj()]
+        self.pawn(1)
+        self.pawn(2, "WillowPlayerPawn")
+        self.pawn(3, "WillowVehicle")
+        self.pawn(4, deleted=True)
+        self.pawn(5)
+        self.assertEqual(mode.performance_context(self.pc), {"players":5, "ping_ms":124, "ai":2})
+
+    def test_unavailable_or_invalid_ping_is_not_zero_or_a_host_measurement(self):
+        self.assertEqual(mode.performance_context(self.pc), {"players":1, "ai":0})
+        for value in (0, True, -1, 256, 11.5, None):
+            with self.subTest(value=value):
+                self.world.GRI.PRIArray = [self.host, Obj(Ping=value)]
+                self.assertEqual(mode.performance_context(self.pc), {"players":2, "ai":0})
+        self.world.GRI.PRIArray = [self.host, Obj(Ping=255)]
+        self.assertEqual(mode.performance_context(self.pc)["ping_ms"], 1020)
+        del self.pc.PlayerReplicationInfo
+        self.assertEqual(mode.performance_context(self.pc), {"players":2, "ai":0})
+
+    def test_no_invalid_roster_or_stale_sdk_object_can_break_other_metrics(self):
+        self.pawn(1)
+        for members in ([], [self.host]*6, None):
+            self.world.GRI.PRIArray = members
+            self.assertEqual(mode.performance_context(self.pc), {"ai":1})
+        self.assertEqual(mode.performance_context(None), {})
+        self.world.GRI.PRIArray = [self.host, Obj(Ping=20)]
+        self.world.PawnList._get_address = Mock(side_effect=RuntimeError("private"))
+        self.assertEqual(mode.performance_context(self.pc), {"players":2, "ping_ms":80})
+
+    def test_no_partial_ai_count_on_cycle_bad_world_or_missing_link(self):
+        tail = self.pawn(1)
+        head = self.pawn(2)
+        for node, field, value in ((tail, "NextPawn", head), (tail, "WorldInfo", None),
+                                   (head, "_get_address", lambda:1), (tail, "_get_address", lambda:0)):
+            with self.subTest(field=field), patch.object(node, field, value):
+                self.assertEqual(mode.performance_context(self.pc), {"players":1})
+        del tail.NextPawn
+        self.assertEqual(mode.performance_context(self.pc), {"players":1})
+
+    def test_ai_scan_never_exceeds_256_or_returns_a_count_after_deadline(self):
+        for i in range(256):
+            self.pawn(i+1)
+        self.assertEqual(mode.performance_context(self.pc), {"players":1, "ai":256})
+        self.pawn(257)
+        self.assertEqual(mode.performance_context(self.pc), {"players":1})
+        self.world.PawnList = None
+        self.pawn(1)
+        self.clock.side_effect = [0, 1, 1_000_000]
+        self.assertEqual(mode.performance_context(self.pc), {"players":1})
+
+
 class HostPresetTests(unittest.TestCase):
     def setUp(self):
         self.clock = self.enterContext(patch.object(mode, "monotonic", return_value=0.))
@@ -50,7 +114,7 @@ class HostPresetTests(unittest.TestCase):
         self.world.Game.NumPlayers = 2
         self.members.append(Obj(bIsSaving=False))
         flags = {"gate": True}
-        for action in ("hosting", "fifth", "farm", "missions", "dialog_skip", "exit_key"):
+        for action in ("hosting", "fifth", "farm", "missions", "exit_key"):
             self.tick()
             self.assertEqual(self.mode.pending, action)
             flags[action] = True
@@ -207,7 +271,7 @@ class HostPresetTests(unittest.TestCase):
         self.tick()
         self.runtime.request.assert_not_called()
         flags = {"fifth": True, "gate": True}
-        for action in ("hosting", "farm", "missions", "dialog_skip", "exit_key"):
+        for action in ("hosting", "farm", "missions", "exit_key"):
             self.tick()
             self.runtime.request.assert_called_with(action, mode._FARM if action=="farm" else True,
                                                     server_session=STAMP)
@@ -217,12 +281,13 @@ class HostPresetTests(unittest.TestCase):
         self.assertTrue(self.client.publish.call_args.args[0].startswith("Mod ripristinate dopo il cambio mappa. "))
         self.tick(10)
         self.assertNotIn("Mod ripristinate", self.client.publish.call_args.args[0])
-        self.assertEqual(self.runtime.request.call_count, 5)
+        self.assertEqual(self.runtime.request.call_count, 4)
         self.assertIn("Mod del gruppo attive", self.client.publish.call_args.args[0])
         self.front.launch.assert_called_once()
 
     def test_manual_off_before_and_during_recovery_has_priority(self):
         flags = self.coop()
+        self.mode.reply(runtime.Reply("dialog_skip", True, "", role="host", dialog_skip=True, **flags))
         for action in ("farm", "dialog_skip", "exit_key"):
             flags[action] = False
             self.mode.reply(runtime.Reply(action, True, "", role="host", **flags))
@@ -236,6 +301,27 @@ class HostPresetTests(unittest.TestCase):
         self.tick(4)
         self.runtime.request.assert_called_once()
         self.assertIn("Nemici e bottino", self.client.publish.call_args.args[0])
+        self.assertNotIn("Salta dialoghi", self.client.publish.call_args.args[0])
+
+    def test_manual_dialog_skip_never_becomes_a_server_preference(self):
+        flags = self.coop()
+        self.assertFalse(self.mode.last.dialog_skip)
+        self.assertIn("Mod del gruppo attive", self.client.publish.call_args.args[0])
+        self.mode.reply(runtime.Reply("dialog_skip", True, "", role="host", dialog_skip=True, **flags))
+        self.tick()
+        self.assertTrue(self.mode.last.dialog_skip)
+        self.assertNotIn("dialog_skip", self.mode.enabled)
+        restarted = mode.Session(self.runtime, Mock(), self.client)
+        self.assertNotIn("dialog_skip", restarted.todo)
+        # A world change can revoke the manual toggle. Never silently restore it.
+        self.change_zone()
+        self.tick()
+        self.mode.reply(runtime.Reply("tick", True, "", role="host", **flags))
+        self.tick(3)
+        self.tick(10)
+        self.runtime.request.assert_not_called()
+        self.assertFalse(self.mode.last.dialog_skip)
+        self.assertIn("Mod del gruppo attive", self.client.publish.call_args.args[0])
 
     def test_partial_reset_and_subsequent_unchanged_map_do_not_duplicate_requests(self):
         flags = self.coop()
@@ -678,10 +764,10 @@ class HostPresetTests(unittest.TestCase):
         self.tick()
         self.runtime.request.assert_called_once()
 
-    def test_all_toggles_except_robot_plus_delayed_coop_travel(self):
+    def test_default_preset_leaves_robot_and_dialog_skip_off_and_delays_coop_travel(self):
         self.start()
         flags = {}
-        for action in ("hosting","fifth","farm","missions","dialog_skip"):
+        for action in ("hosting","fifth","farm","missions"):
             self.tick()
             self.runtime.request.assert_called_with(action, mode._FARM if action=="farm" else True,
                                                     server_session=STAMP)
@@ -689,7 +775,8 @@ class HostPresetTests(unittest.TestCase):
             flags[action] = True
             self.mode.reply(runtime.Reply(action,True,"",role="solo",**flags))
         self.tick()
-        self.assertEqual(self.runtime.request.call_count,5)
+        self.assertEqual(self.runtime.request.call_count,4)
+        self.assertIn("Mod attive.", self.client.publish.call_args.args[0])
         self.world.NetMode = 2
         self.world.Game.NumPlayers = 5
         self.members.extend([Obj(bIsSaving=False) for _ in range(4)])
@@ -700,7 +787,7 @@ class HostPresetTests(unittest.TestCase):
         self.assertIn("5 giocatori",self.client.publish.call_args.args[0])
         self.mode.reply(runtime.Reply("farm",True,"",hosting=True))
         self.tick()
-        self.assertEqual(self.runtime.request.call_count,6)
+        self.assertEqual(self.runtime.request.call_count,5)
 
     def test_busy_slot_retries_without_duplicating_jobs(self):
         self.runtime.request.side_effect = [False, True]
@@ -714,7 +801,7 @@ class HostPresetTests(unittest.TestCase):
     def test_guest_join_arms_travel_even_if_host_has_a_popup(self):
         self.start()
         flags = {}
-        for action in ("hosting","fifth","farm","missions","dialog_skip"):
+        for action in ("hosting","fifth","farm","missions"):
             self.tick()
             flags[action] = True
             self.mode.reply(runtime.Reply(action,True,"",role="solo",**flags))

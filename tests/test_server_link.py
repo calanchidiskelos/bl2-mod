@@ -49,6 +49,22 @@ class ServerLinkTests(unittest.TestCase):
         self.control.end()
         self.assertFalse(self.folder.exists())
 
+    def test_metrics_share_heartbeat_and_never_override_pairing_or_status(self):
+        self.start()
+        self.show()
+        self.client.metrics = {"fps":60,"zone":"City_P"}
+        with patch.object(link,"_put",wraps=link._put) as write:
+            self.show()
+            write.assert_not_called()
+            self.clock.return_value += 3
+            self.show()
+            self.assertEqual(write.call_count,1)
+            self.assertEqual(self.control.metrics,self.client.metrics)
+        self.client.metrics = {"zone":"x"*3000}
+        self.clock.return_value += 3
+        self.show()
+        self.assertIsNone(self.control.metrics)
+
     def test_pair_persists_only_fingerprint_and_forget_requires_stop(self):
         self.start()
         self.show()

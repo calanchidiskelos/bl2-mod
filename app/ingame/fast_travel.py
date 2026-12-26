@@ -8,6 +8,8 @@ from .coop import guest_pawn, valid_size
 FACTOR = 32.
 _NAME = "TravelCountdown"
 _BOOSTED = "Conto alla rovescia accelerato."
+_VEHICLES = frozenset(("WillowVehicle", "WillowVehicle_WheeledVehicle", "WillowVehicle_Tank",
+                       "WillowVehicle_ChopperVehicle", "WillowVehicle_FlyingVehicle", "WillowVehicle_Turret"))
 
 
 def _address(obj):
@@ -41,7 +43,7 @@ def _game(pc,ticket):
 
 
 def _observed_route(pc,game,*,host_menu=False):
-    """Observe a guest request or a level exit that BL2 did not attribute to anyone."""
+    """Watch native guest travel and level exits without an on-foot host ticket."""
     origin,station = game.TravelInstigator,game.TravelStationDef
     if (not _address(station) or game.Class.Name!="WillowCoopGameInfo" or game.TravelPostCountdownTime):
         return None
@@ -53,16 +55,61 @@ def _observed_route(pc,game,*,host_menu=False):
     if origin is None:
         if kind!="LevelTravelStationDefinition":
             return None
-    elif _address(origin)==_address(pc):
+    elif _address(origin)==_address(pc) and kind!="LevelTravelStationDefinition":
         return None
-    group = _group(pc,game,origin,host_menu)
+    group = _group(pc,game,origin,host_menu,level_exit=kind=="LevelTravelStationDefinition")
     if group:
         session,members = group
         return _Observed(session,_address(station),kind,_address(origin) if origin is not None else None,
                          members,host_menu)
 
 
-def _group(pc,game,origin,host_menu):
+def _occupant(pc,pri,owner,pawn):
+    """Resolve a possessed vehicle or weapon seat, never a nearby player.
+
+    During possession the controller owns the seat. The stored character can
+    have no controller or PRI of its own until BL2 puts it back on foot.
+    """
+    world = pc.WorldInfo
+    if (pri.Class.Name!="WillowPlayerReplicationInfo" or pri.bDeleteMe or pri.WorldInfo!=world
+            or pri.bIsSpectator or pri.bOnlySpectator or pri.bIsInactive or pri.bFromPreviousLevel
+            or pri.bBot or owner.Class.Name!="WillowPlayerController" or owner.bDeleteMe
+            or owner.WorldInfo!=world or owner.PlayerReplicationInfo!=pri
+            or pawn.bDeleteMe or pawn.WorldInfo!=world or pawn.Controller!=owner
+            or pawn.PlayerReplicationInfo not in (None,pri)):
+        return None
+    passenger = pawn.Class.Name=="WillowWeaponPawn"
+    vehicle = pawn.MyVehicle if passenger else pawn
+    index = pawn.MySeatIndex if passenger else 0
+    if (vehicle is None or vehicle.Class.Name not in _VEHICLES or vehicle.bDeleteMe
+            or vehicle.WorldInfo!=world or not _address(vehicle)
+            or type(index) is not int or not 0<=index<16 or passenger and index==0):
+        return None
+    driver = pawn.Driver
+    seats = getattr(vehicle,"Seats",())
+    if seats:
+        if index>=len(seats):
+            return None
+        seat = seats[index]
+        if (seat.bExiting or seat.bSwitchingSeats or seat.SeatPawn not in (None,pawn)
+                or passenger and seat.SeatPawn!=pawn):
+            return None
+        if driver is None:
+            driver = seat.StoragePawn
+        elif seat.StoragePawn not in (None,driver):
+            return None
+    elif passenger:
+        return None
+    if (driver is None or driver.Class.Name!="WillowPlayerPawn" or driver.bDeleteMe
+            or driver.WorldInfo!=world or driver.Controller not in (None,owner)
+            or driver.PlayerReplicationInfo not in (None,pri)
+            or getattr(driver,"DrivenVehicle",None) not in (None,vehicle,pawn)
+            or driver.InjuredState or not driver.GetHealth()>0):
+        return None
+    return driver,_address(vehicle),index
+
+
+def _group(pc,game,origin,host_menu,*,level_exit=False):
     session = _session(pc)
     if (not session or not all(session) or session[-1]!=_address(game) or pc.IsPaused()
             or not host_menu and (pc.CurrentThirdPersonMovie is not None or pc.bViewingThirdPersonMenu)):
@@ -72,10 +119,12 @@ def _group(pc,game,origin,host_menu):
     players = gri.PRIArray
     if not valid_size(pc,len(players)) or any(gri.PotentialDuels) or any(gri.ActiveDuels):
         return None
-    if origin is None and (game.NumPlayers!=len(players) or game.TravelCountdownInProcess() is not True
-                           or game.TravelPostCountdownInProcess() is not False):
+    host_request = origin is not None and _address(origin)==_address(pc)
+    if (origin is None or host_request) and (game.NumPlayers!=len(players)
+            or game.TravelCountdownInProcess() is not True or game.TravelPostCountdownInProcess() is not False):
         return None
     members = []
+    occupied = set()
     for pri in players:
         if (pri is None or pri.bIsSaving or not pri.bSaveGameLoaded
                 or pri.InjuredState or pri.InjuredDeadState):
@@ -85,22 +134,41 @@ def _group(pc,game,origin,host_menu):
             return None
         pawn = owner.Pawn
         allow = host_menu and owner==pc
-        if pri.bGFxMenuOpen not in ((0,1,2) if allow else (0,)):
-            return None
-        if origin is None and not allow and (owner.CurrentThirdPersonMovie is not None or owner.bViewingThirdPersonMenu
-                               or pawn is None or pawn.bViewingThirdPersonMenu):
+        if pawn is None or pri.bGFxMenuOpen not in ((0,1,2) if allow else (0,)):
             return None
         identity = _address(pri),_address(owner),_address(pawn)
-        if owner==pc:
+        body,vehicle,seat = pawn,0,-1
+        if pawn.Class.Name!="WillowPlayerPawn":
+            if not level_exit:
+                return None
+            rider = _occupant(pc,pri,owner,pawn)
+            if not rider:
+                return None
+            body,vehicle,seat = rider
+            if (vehicle,seat) in occupied:
+                return None
+            occupied.add((vehicle,seat))
+        elif owner==pc:
             if (pri!=pc.PlayerReplicationInfo or pri.bDeleteMe or pri.WorldInfo!=world
-                    or pc.bDeleteMe or pawn is None or pawn.bDeleteMe or pawn.Class.Name!="WillowPlayerPawn"
+                    or pc.bDeleteMe or pawn.bDeleteMe
                     or pawn.WorldInfo!=world or pawn.Controller!=pc or pawn.PlayerReplicationInfo!=pri
                     or pawn.InjuredState or not pawn.GetHealth()>0):
                 return None
         elif guest_pawn(pc,identity) is None:
             return None
-        members.append(identity)
-    if any(0 in ids or len(set(ids))!=len(players) for ids in zip(*members)):
+        # bViewingThirdPersonMenu belongs to the character, never the vehicle.
+        if ((origin is None or vehicle or host_request) and not allow
+                and (owner.CurrentThirdPersonMovie is not None or owner.bViewingThirdPersonMenu
+                     or body.bViewingThirdPersonMenu)):
+            return None
+        members.append((*identity,_address(body),vehicle,seat))
+    # Leave ordinary host requests to the worker. Vehicle exits are native
+    # countdowns and cannot produce an on-foot input ticket.
+    if host_request and not occupied:
+        return None
+    if occupied and game.NumPlayers!=len(players):
+        return None
+    if any(0 in ids or len(set(ids))!=len(players) for ids in zip(*(m[:4] for m in members))):
         return None
     owners = {member[1] for member in members}
     initiator = None if origin is None else _address(origin)
@@ -134,8 +202,11 @@ class HostMenu:
             if (not 1<=game.TravelCountdownTime<=5 or not game.TravelCountdownInProcess()
                     or not _observed_route(pc,game,host_menu=True)):
                 return
-        elif (_address(origin)==_address(pc) or not _group(pc,game,origin,True)):
-            return
+        else:
+            station = getattr(args,"StationDefinition",None)
+            level_exit = (station is not None and station.Class.Name=="LevelTravelStationDefinition")
+            if (_address(origin)==_address(pc) or not _group(pc,game,origin,True,level_exit=level_exit)):
+                return
         if allowed() is not True or pri.bGFxMenuOpen!=depth:
             return
         stamp = (_address(pc),_address(pc.WorldInfo),_address(game),_address(pri))

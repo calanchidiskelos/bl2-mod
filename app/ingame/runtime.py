@@ -159,6 +159,7 @@ class Runtime:
         self._remote = None
         self._robot = self._restore_robot = None
         self._next_tick = 0.
+        self._cycles = deque(maxlen=32)
         self._last = self._result = None
         self._worker = Thread(target=self._run,name="BL2 Mod",daemon=True)
         self._worker.start()
@@ -171,7 +172,7 @@ class Runtime:
         if action=="repair_farm" and server_session is None:
             return False
         if server_session is not None:
-            if (action not in ("hosting","fifth","farm","repair_farm","missions","exit_key","dialog_skip") or not value
+            if (action not in ("hosting","fifth","farm","repair_farm","missions","exit_key") or not value
                     or type(server_session) is not tuple or len(server_session)!=4
                     or not all(type(a) is int and a>0 for a in server_session)):
                 return False
@@ -563,10 +564,16 @@ class Runtime:
         return (self._core.active or self._exit_key or self._dialog_skip
                 or self._hosting is not None or self.lobby.active)
 
+    def worker_peak(self,since):
+        # A bounded snapshot of completed background polls. These can run in
+        # parallel with the game, so do not add this time to the frame cost.
+        return max((ms for end,ms in tuple(self._cycles) if end>=since),default=None)
+
     def _monitor(self):
         c = self._core
         if not self._monitoring() or monotonic()<self._next_tick:
             return
+        started = monotonic()
         try:
             if self._interrupt.is_set():
                 return
@@ -610,7 +617,9 @@ class Runtime:
                 self._interrupt.set()
             self._stop("tick",_message(error))
         finally:
-            self._next_tick = monotonic() + (.6 if c.missions_active else 1.5)
+            end = monotonic()
+            self._cycles.append((end,round(max(0.,end-started)*1000,2)))
+            self._next_tick = end + (.6 if c.missions_active else 1.5)
 
     def _run(self):
         try:

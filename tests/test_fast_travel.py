@@ -477,6 +477,105 @@ class GuestTravelTests(_TravelScene):
         self.game.TravelStationDef.Class.Name = "LevelTravelStationDefinition"
         self.game.TravelInstigator = None
 
+    def drive(self, owner, address=500):
+        body = owner.Pawn
+        # The controlled actor has no player-only menu or injury fields.
+        car = obj(address,Class=Record(Name="WillowVehicle_WheeledVehicle"),WorldInfo=self.world,
+                  Controller=owner,PlayerReplicationInfo=owner.PlayerReplicationInfo,bDeleteMe=False,
+                  Driver=body,Seats=[])
+        body.DrivenVehicle = owner.Pawn = car
+        body.Controller = body.PlayerReplicationInfo = None
+        car.Seats.append(Record(SeatPawn=car,StoragePawn=body,bExiting=False,bSwitchingSeats=False))
+        return car
+
+    def ride(self,owner,car):
+        body = owner.Pawn
+        passenger = obj(501,Class=Record(Name="WillowWeaponPawn"),WorldInfo=self.world,
+                        Controller=owner,PlayerReplicationInfo=owner.PlayerReplicationInfo,
+                        bDeleteMe=False,MyVehicle=car,MySeatIndex=1,Driver=None)
+        body.DrivenVehicle = owner.Pawn = passenger
+        body.Controller = body.PlayerReplicationInfo = None
+        car.Seats.append(Record(SeatPawn=passenger,StoragePawn=body,bExiting=False,bSwitchingSeats=False))
+        return passenger
+
+    def test_vehicle_exit_without_instigator_uses_only_final_native_tick(self):
+        self.level_exit()
+        car = self.drive(self.guest)
+        self.assertFalse(hasattr(car,"bViewingThirdPersonMenu"))
+        self.assertIsNone(self.tick())
+        self.untouched()
+        self.assertIn("ridotto a 1",self.tick())
+        self.assertEqual(self.game.TravelCountdownTime,1)
+        self.assertEqual(self.timer.TimerTimeDilation,FACTOR)
+        self.game.set_countdown.assert_called_once_with(1)
+        self.assertIsNone(self.game.TravelInstigator)
+        self.assertIs(self.guest.Pawn,car)
+
+    def test_guest_driving_with_host_menu_and_passenger(self):
+        self.level_exit()
+        self.host_menu()
+        self.fast.host_menu = True
+        car = self.drive(self.guest)
+        self.ride(self.add_player(),car)
+        self.game.TravelInstigator = self.guest
+        self.tick()
+        self.assertIn("ridotto a 1",self.tick())
+        self.assertEqual(self.pc.PlayerReplicationInfo.bGFxMenuOpen,1)
+
+    def test_native_host_exit_only_with_occupied_vehicle(self):
+        self.level_exit()
+        self.game.TravelInstigator = self.pc
+        self.tick()
+        self.tick()
+        self.untouched()
+        self.drive(self.pc)
+        self.tick()
+        self.assertIn("ridotto a 1",self.tick())
+
+    def test_riders_do_not_authorize_unverified_groups_or_incomplete_seats(self):
+        self.level_exit()
+        car = self.drive(self.guest)
+        passenger = self.add_player()
+        seat = self.ride(passenger,car)
+        for obj_,field,value in (
+                (car.Class,"Name","UnknownVehicle"),(car,"Controller",self.pc),
+                (car,"PlayerReplicationInfo",self.pc.PlayerReplicationInfo),
+                (car.Driver,"WorldInfo",None),(car.Driver,"bViewingThirdPersonMenu",True),
+                (car.Driver,"GetHealth",lambda:0),(car.Driver,"InjuredState",1),
+                (car.Seats[0],"bExiting",True),(car.Seats[1],"bSwitchingSeats",True),
+                (self.guest,"TradeManager",obj(700)),(self.guest.PlayerReplicationInfo,"bIsSaving",True),
+                (self.guest.PlayerReplicationInfo,"bIsSpectator",True),
+                (passenger.PlayerReplicationInfo,"bGFxMenuOpen",1),
+                (seat,"MySeatIndex",0),(seat,"MySeatIndex",3),(seat,"MyVehicle",None),
+                (car.Seats[1],"SeatPawn",car),(car.Seats[1],"StoragePawn",None),
+                (car.Seats[1],"StoragePawn",car.Driver),(self.game,"NumPlayers",2)):
+            with self.subTest(field=field),patch.object(obj_,field,value):
+                self.assertIsNone(self.tick())
+                self.assertIsNone(self.tick())
+                self.untouched()
+        self.game.TravelStationDef.Class.Name = "FastTravelStationDefinition"
+        self.game.TravelInstigator = self.guest
+        self.tick()
+        self.tick()
+        self.untouched()
+
+    def test_vehicle_replacement_requires_new_samples_and_rechecks_on_timer_change(self):
+        self.level_exit()
+        car = self.drive(self.guest)
+        self.tick()
+        self.guest.Pawn = car.Driver
+        car = self.drive(self.guest,550)
+        self.tick()
+        self.untouched()
+        set_speed = self.game.ModifyTimerTimeDilation.side_effect
+        def change_seat(*args):
+            set_speed(*args)
+            car.Seats[0].bSwitchingSeats = True
+        self.game.ModifyTimerTimeDilation.side_effect = change_seat
+        self.assertIn("Durata normale", self.tick())
+        self.assertEqual(self.timer.TimerTimeDilation,1.)
+        self.game.set_countdown.assert_not_called()
+
     def test_unattributed_exit_only_shortens_existing_native_countdown(self):
         self.level_exit()
         self.game.remaining = 0

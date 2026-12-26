@@ -14,8 +14,7 @@ _WAIT = "Host permanente in attesa di un compagno."
 
 
 def _snapshot_name():
-    # save_backup.snapshot returns a varying status followed by the same
-    # content-addressed filename when an existing copy is verified again.
+    # A stable filename or batch digest lets unchanged saves reuse the same quota.
     return engine._backup().rsplit(" · ",1)[-1]
 
 

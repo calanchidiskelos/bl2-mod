@@ -132,7 +132,7 @@ class EngineTests(unittest.TestCase):
     def test_preflight_backup_then_enable_and_reverse_shutdown(self):
         r = self.farm(self.steam, self.choice)
         self.assertEqual(self.events.mock_calls, [
-            call.player(), call.backup(), call.save("farm",self.choice),
+            call.player(), call.backup(all_characters=True), call.save("farm",self.choice),
             call.enemies.start(self.steam,3,True), call.loot.start(self.steam,3,True),
             call.chance.start(self.steam), call.collect.start(self.steam)])
         self.assertIn("Backup", r.message)
@@ -356,7 +356,7 @@ class EngineTests(unittest.TestCase):
     def test_teleport_orders_backup_move_refresh_and_return(self):
         point = object()
         report = self.coordinator.jump(self.steam,point)
-        self.assertEqual(self.events.mock_calls,[call.backup(),call.travel.move(self.steam,point),
+        self.assertEqual(self.events.mock_calls,[call.backup(all_characters=True),call.travel.move(self.steam,point),
                                                  call.travel.inspect(self.steam)])
         self.assertEqual(report.message,"Posizione riletta")
         self.assertIs(report.travel,self.travel.inspect.return_value)

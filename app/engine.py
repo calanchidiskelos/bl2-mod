@@ -54,7 +54,8 @@ def _farm_requests(choice):
 
 def _backup():
     try:
-        return save_backup.snapshot()
+        # File times cannot identify the active character across slots or Steam profiles.
+        return save_backup.snapshot(all_characters=True)
     except OSError as exc:
         raise OSError("Backup non disponibile. Controlla la cartella dei salvataggi e lo spazio libero.") from exc
 
@@ -628,7 +629,7 @@ class EnginePanel:
                   "e usa le frecce e Invio solo se riconosce la missione. "
                   "Il personaggio resta fermo e la visuale rimane invariata.")
         prompt = (f"Accettare solo «{quest.title}»?\n\n"+detail+
-                  "\n\nPrima di procedere il pannello verifica una copia dell’ultimo salvataggio.")
+                  "\n\nPrima di procedere il pannello verifica una copia dei salvataggi locali.")
         if self.steam.get("role")=="host":
             prompt = ("La missione può cambiare i progressi del gruppo.\n\n"+prompt)
         self._action("Missione singola",prompt,self.engine.choose_one,quest)
@@ -644,7 +645,7 @@ class EnginePanel:
         prompt = ("Parla con un personaggio o apri una bacheca, poi lascia BL2 in primo piano. "
                   "Il pannello userà le frecce e Invio per accettare le secondarie disponibili, "
                   "una alla volta, anche se la proposta è già aperta.\n\n"
-                  "Verrà creata una copia dell’ultimo salvataggio su disco. Le missioni accettate "
+                  "Verrà creata una copia dei salvataggi locali su disco. Le missioni accettate "
                   "entreranno nel diario e possono avviare eventi o timer. Spegnere l’opzione "
                   "non annulla le missioni. In cooperativa solo l’host può attivarla e le scelte "
                   "possono coinvolgere la squadra.\n\nAttivare per questa partita?")
@@ -662,7 +663,7 @@ class EnginePanel:
                       f"Raccolta al contatto {flag(choice.collect)}\n\n"
                         "A ×2 e ×3 ogni compagno aggiunge 1 al valore di base, fino a ×6. "
                         "Le opzioni a ×1 restano invariate. Sono escluse le tabelle di missione riconosciute. "
-                        "Viene salvata una copia dell’ultimo salvataggio su disco.\n\n"
+                        "Viene salvata una copia dei salvataggi locali su disco.\n\n"
                       "I gruppi vengono ricontrollati al cambio di zona. Se ospiti la partita, "
                       "i nuovi nemici e il bottino condiviso possono cambiare per tutta la squadra. "
                       "La raccolta dei compagni è da verificare. Applicare ora?")
@@ -691,7 +692,7 @@ class EnginePanel:
             prompt = (f"{point.label} · {point.kind} · {point.distance} unità\n{point.reason}\n\n"
                       "Il terreno potrebbe essere ostruito e "
                       "saltare un passaggio può interrompere la missione. Il pannello salva una copia "
-                      "dell’ultimo salvataggio su disco.\n\nSpostare il personaggio ora?")
+                      "dei salvataggi locali su disco.\n\nSpostare il personaggio ora?")
         if role == "host":
             prompt = ("Si sposterà solo il tuo personaggio. I compagni resteranno dove sono. "
                       "Potresti attivare eventi per tutto il gruppo.\n\n"+prompt)

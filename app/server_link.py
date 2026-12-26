@@ -100,6 +100,7 @@ class Control:
         self.lock = RLock()
         self.token = self.shown = ""
         self.folder = None
+        self.metrics = None
 
     def start(self, pid):
         with self.lock:
@@ -154,10 +155,12 @@ class Control:
     def status(self):
         with self.lock:
             self.shown = ""
+            self.metrics = None
             info = self._active()
             msg = info.get("message", "")
             if type(msg) is str and msg and len(msg) <= 360 and msg.isprintable():
                 self.received = True
+                self.metrics = info.get("metrics")
                 self.shown = info.get("candidate", "")
                 return msg
             if self.token and not self.received and monotonic() - self.started_at < 30:
@@ -185,6 +188,7 @@ class Client:
         self.folder, self.token = folder, ""
         self.last = None
         self.written = 0.
+        self.metrics = None
 
     def connected(self):
         rec = _get(self.folder, "session.json")
@@ -204,6 +208,13 @@ class Client:
         text = " ".join(message.split())[:360]
         if (text, candidate) == self.last and now - self.written < 3:
             return
+        extra = {}
+        if type(self.metrics) is dict:
+            try:
+                if len(json.dumps(self.metrics,allow_nan=False))<=640:
+                    extra["metrics"] = self.metrics
+            except (TypeError,ValueError):
+                pass
         _put(self.folder, "state.json", token=self.token, time=now,
-             message=text, candidate=candidate)
+             message=text, candidate=candidate, **extra)
         self.written, self.last = now, (text, candidate)

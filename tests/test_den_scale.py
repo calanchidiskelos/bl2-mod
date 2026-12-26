@@ -178,6 +178,32 @@ class DenTests(unittest.TestCase):
         self.enterContext(patch.object(ds.objects, "path", side_effect=lambda s,k: s._path(k)))
         self.mod = ds.DenScale()
 
+    def test_schema_reuse_only_in_one_read_scan_and_never_for_live_values(self):
+        s = self.s
+        cls, key = "PopulationOpportunity", "IsEnabled"
+        prop = s.meta[s.schema[cls]][key]
+        with patch.object(s, "_put", None):
+            fields = ds._Fields(s)
+            with patch.object(s, "_class", wraps=s._class) as kind, \
+                    patch.object(s, "_uint", wraps=s._uint) as read:
+                self.assertTrue(fields.flag(s.den, cls, key))
+                s.memory[s.den+0x194] = 0
+                self.assertFalse(fields.flag(s.den, cls, key))
+                kind.assert_called_once_with(prop)
+                self.assertEqual(sum(c.args == (prop+0x60,) for c in read.call_args_list), 1)
+            with self.assertRaises(PatchError):
+                fields.at(cls, key, "IntProperty")
+            with patch.dict(s.kinds, {prop:"IntProperty"}), self.assertRaises(PatchError):
+                ds._Fields(s).flag(s.den, cls, key)
+        with s.session("fixture", change=True):
+            fields = ds._Fields(s)
+            self.assertFalse(fields.flag(s.den, cls, key))
+            with patch.dict(s.memory, {prop+0x60:1}), self.assertRaises(PatchError):
+                fields.flag(s.den, cls, key)
+            with patch.dict(s.kinds, {prop:"IntProperty"}), self.assertRaises(PatchError):
+                fields.flag(s.den, cls, key)
+        self.assertFalse(s.writes)
+
     def test_explicit_x3_then_x2_then_restore(self):
         self.mod.tick(self.steam)
         self.assertFalse(self.s.writes)

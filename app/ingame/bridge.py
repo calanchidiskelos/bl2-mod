@@ -23,6 +23,12 @@ class _HostFrames:
     """Local PostRender intervals. No SDK calls, per-frame history or worker messages."""
     zone = role = start = last = None
     note = ""
+    report = None
+
+    def drop(self, started):
+        # Time only our hooks. The native death handler runs in between.
+        if started is not None and self.start is not None:
+            self.drop_ns += max(0, monotonic_ns()-started)
 
     def serviced(self, started):
         # PlayerTick and PostRender both pump services. Sum their actual work
@@ -31,6 +37,7 @@ class _HostFrames:
             self.pending_ns += max(0, monotonic_ns() - started)
 
     def sample(self,server,panel_open):
+        self.report = None
         state = server.last if server is not None and server.started is True else None
         if (state is None or state.hosting is not True or state.role not in ("host","solo")
                 or server.problem or server.candidate or not server.zone
@@ -53,12 +60,19 @@ class _HostFrames:
                 self.service_ns += self.pending_ns
                 self.service_peak = max(self.service_peak, self.pending_ns)
                 self.pending_ns = 0
+                self.drop_peak = max(self.drop_peak,self.drop_ns)
+                self.drop_ns = 0
                 if gap>100_000_000:
                     self.slow += 1
                 if gap>self.peak:
                     self.peak = gap
+                    self.peak_at = now
             if now-self.start>=10_000_000_000:
                 elapsed = (now-self.start)/1e9
+                self.report = dict(end=now/1e9, seconds=round(elapsed,3), zone=self.zone, peak_at=self.peak_at/1e9,
+                                   fps=round(self.frames/elapsed,1), peak_ms=round(self.peak/1e6,1),
+                                   slow=self.slow, mod_ms=round(self.service_peak/1e6,2),
+                                   drop_ms=round(self.drop_peak/1e6,2))
                 noun = "fotogramma" if self.slow==1 else "fotogrammi"
                 self.note = (f"Fluidità host · {elapsed:.1f} s · {self.frames/elapsed:.1f} FPS medi · "
                              f"{self.slow} {noun} oltre 100 ms · Durata massima {self.peak/1e6:.0f} ms · "
@@ -69,6 +83,7 @@ class _HostFrames:
             self.start = now
             self.frames = self.slow = self.peak = 0
             self.pending_ns = self.service_ns = self.service_peak = 0
+            self.drop_ns = self.drop_peak = 0
         self.last = now
         return self.note
 
@@ -203,12 +218,20 @@ class Bridge:
     def _before_drop(self,pawn,args):
         self.drop_depth += 1
         if self.drop_depth==1:
-            self.runtime.prepare_drops(pawn,self._pc,self.sdk)
+            started = monotonic_ns() if self._frames.start is not None else None
+            try:
+                self.runtime.prepare_drops(pawn,self._pc,self.sdk)
+            finally:
+                self._frames.drop(started)
 
     def _after_drop(self,pawn,args):
         self.drop_depth = max(0,self.drop_depth-1)
         if not self.drop_depth:
-            result = self.runtime.finish_drops(pawn,self._pc,self.sdk)
+            started = monotonic_ns() if self._frames.start is not None else None
+            try:
+                result = self.runtime.finish_drops(pawn,self._pc,self.sdk)
+            finally:
+                self._frames.drop(started)
             if result:
                 base,placed,target,tier = result
                 category = (tier,base==0,placed<target)
@@ -266,6 +289,13 @@ class Bridge:
         self.keep_choice = False
         return "Windows" if point else "fuori finestra" if point==() else "gioco"
 
+    def _performance(self,report):
+        # Piggyback on the next ordinary heartbeat. No new file writes here.
+        from .server_mode import performance_context
+        report.update(performance_context(self._pc()))
+        report["worker_ms"] = self.runtime.worker_peak(report["end"]-report["seconds"])
+        self.server.client.metrics = report
+
     def _frame(self,obj,args):
         # The worker is polled at most once per 45 ms. The Canvas is transient
         # and must be painted on *every* frame including the frames in between.
@@ -273,6 +303,8 @@ class Bridge:
         if self.server is not None or self._frames.zone is not None:
             try:
                 self.menu.host_frames = self._frames.sample(self.server,self.controls.opened)
+                if self._frames.report and self.sdk is not None:
+                    self._performance(self._frames.report)
             except Exception:
                 # Missing monitor state must never close F8 or interrupt rendering.
                 self._frames = _HostFrames()

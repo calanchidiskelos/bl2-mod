@@ -1,14 +1,16 @@
 """Host preset, scoped to one monitored launch. All SDK reads are on the game thread."""
-from time import monotonic
+from time import monotonic, monotonic_ns
 
 import server_link
 from . import container_loot, lobby, server_frontend
 from .menu import _FARM
 
 
+# Dialogue skipping is an F8 choice for the current run. Keep it out of
+# startup, map recovery and the list of missing server features.
 _PLAN = {"hosting": ("Host permanente", True), "fifth": ("Quinto posto", True),
          "farm": ("Nemici e bottino", _FARM), "missions": ("Missioni in dialogo", True),
-         "dialog_skip": ("Salta dialoghi", True), "exit_key": ("Viaggio con E", True)}
+         "exit_key": ("Viaggio con E", True)}
 _WRONG_SAVE = "Seleziona in BL2 il salvataggio del personaggio abbinato al server."
 _MANUAL = "Partita avviata a mano. Per l’avvio automatico torna al menu principale con Salva ed esci."
 _NETWORK = "Partita avviata a mano. Modalità online non verificata. Controlla la rete in BL2."
@@ -84,6 +86,70 @@ def _distance(pc):
     except Exception:
         pass
     return ""
+
+
+def _loaded_ai(world):
+    """Count loaded AI pawns, including friendlies. Never report a partial scan."""
+    deadline = monotonic_ns() + 1_000_000
+    seen = set()
+    count = 0
+    pawn = world.PawnList
+    while pawn is not None:
+        if len(seen) >= 256 or monotonic_ns() >= deadline:
+            return None
+        address = pawn._get_address()
+        if type(address) is not int or address <= 0 or address in seen:
+            return None
+        seen.add(address)
+        if not pawn.bDeleteMe:
+            if pawn.WorldInfo != world:
+                return None
+            if pawn.Class.Name == "WillowAIPawn":
+                count += 1
+        pawn = pawn.NextPawn
+    return count if monotonic_ns() < deadline else None
+
+
+def performance_context(pc):
+    """Sample independent, anonymous counters on the game thread only."""
+    metrics = {}
+    try:
+        world = pc.WorldInfo
+    except Exception:
+        return metrics
+    try:
+        members = world.GRI.PRIArray
+        size = len(members)
+        if 1 <= size <= 5:
+            metrics["players"] = size
+            host = pc.PlayerReplicationInfo
+            highest = 0
+            found_host = False
+            for i in range(size):
+                try:
+                    pri = members[i]
+                    if pri is None:
+                        continue
+                    if pri == host:
+                        found_host = True
+                        continue
+                    ping = pri.Ping
+                    if type(ping) is int and 1 <= ping <= 255:
+                        highest = max(highest, ping)
+                except Exception:
+                    continue
+            if found_host and highest:
+                # UE3 replicates Ping as a byte in four-millisecond units.
+                metrics["ping_ms"] = highest * 4
+    except Exception:
+        pass
+    try:
+        count = _loaded_ai(world)
+        if count is not None:
+            metrics["ai"] = count
+    except Exception:
+        pass
+    return metrics
 
 
 class Session:

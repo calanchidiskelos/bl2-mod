@@ -531,6 +531,45 @@ class EnemyDropTests(unittest.TestCase):
         self.spawn.assert_called_once_with(ammo, 2, 14, 0, self.pc, [])
         self.sdk.find_object.assert_called_once_with("WillowGame.ItemPoolDefinition", _ALWAYS)
 
+    def test_minimum_only_reward_checks_both_sizes_without_walking_the_map(self):
+        class CountedPickups(list):
+            visits = checks = 0
+
+            def __len__(self):
+                self.checks += 1
+                return super().__len__()
+
+            def __iter__(self):
+                for pickup in super().__iter__():
+                    self.visits += 1
+                    yield pickup
+
+        self.pickups = CountedPickups([None]*1000)
+        pawn, _, _ = self.hostile("Loader", "UltimateBadass", _ULTIMATE)
+        pawn.ItemPoolList.clear()
+        rules = self.party(2)
+        self.drops.before(pawn, self.pc, self.sdk, rules)
+        self.assertEqual(self.pickups.checks, 1)
+        self.assertEqual(self.drops.after(pawn, self.pc, self.sdk, rules), (0,20,20,3))
+        self.assertEqual(self.pickups.checks, 2)
+        self.assertEqual(self.pickups.visits, 0)
+        self.assertEqual(len(self.pickups), 1020)
+        self.spawn.assert_not_called()
+
+    def test_minimum_only_reward_still_rejects_oversized_lists_before_and_after(self):
+        pawn, _, _ = self.hostile("Loader", "UltimateBadass", _ULTIMATE)
+        pawn.ItemPoolList.clear()
+        self.pickups.extend([None]*4097)
+        with self.assertRaises(ValueError):
+            self.drops.before(pawn, self.pc, self.sdk, self.rules)
+        self.pickups.pop()
+        self.drops.before(pawn, self.pc, self.sdk, self.rules)
+        self.pickups.append(None)
+        with self.assertRaises(ValueError):
+            self.drops.after(pawn, self.pc, self.sdk, self.rules)
+        self.spawn.assert_not_called()
+        self.roll.assert_not_called()
+
     def test_same_size_replacement_duplicates_and_deleted_entries(self):
         pawn = self.enemy()
         cash,ammo = (self.balances[path] for _,path in (_CASH,_SMG))

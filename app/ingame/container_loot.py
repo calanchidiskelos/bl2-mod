@@ -7,7 +7,7 @@ from .coop import guest_pawn, valid_size
 
 
 _INTERVAL = .20
-_BUDGET = .0025
+_BUDGET = .00125
 _COOLDOWN = 2.
 _SCAN = 48
 _MAX_ATTEMPTS = 3
@@ -280,7 +280,8 @@ class ContainerLoot:
                 self._retry[key] = now+_COOLDOWN
                 player.PickupPickupable(pickup,False)
                 attempts += 1
-                if attempts>=_MAX_ATTEMPTS or not _current(get_pc(),identity):
+                if (attempts>=_MAX_ATTEMPTS or i+1==len(batch) or monotonic()-now>=_BUDGET
+                        or not _current(get_pc(),identity)):
                     break
                 sample = _sample(pc)
             if attempts:

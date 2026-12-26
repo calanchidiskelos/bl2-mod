@@ -69,6 +69,24 @@ class HostFrameTests(unittest.TestCase):
         frames.sample(self.server,True)
         self.assertIn("Media 0,0 ms · Picco 0,0 ms", self.measure())
 
+    def test_single_window_separates_native_drop_time_and_finds_time_of_slowest_frame(self):
+        self.render()
+        frames = self.bridge._frames
+        frames.drop(self.ns - 2_000_000)
+        self.ns += 80_000_000  # time inside BL2, outside both hooks
+        frames.drop(self.ns - 3_000_000)
+        frames.serviced(self.ns - 1_000_000)
+        self.render(120)
+        for _ in range(490):
+            self.render(20)
+        self.assertEqual(frames.report["slow"],1)
+        self.assertEqual(frames.report["drop_ms"],5)
+        self.assertEqual(frames.report["mod_ms"],1)
+        self.assertEqual(frames.report["peak_at"],.2)
+        self.assertEqual(frames.report["peak_ms"],200)
+        self.render(20)
+        self.assertIsNone(frames.report)
+
     def test_status_tip_and_final_report_page_are_local_and_read_only(self):
         note = self.measure()
         self.menu.home()

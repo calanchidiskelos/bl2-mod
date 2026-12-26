@@ -1,4 +1,4 @@
-"""Manual, local snapshot of the newest BL2 Steam character save on disk."""
+"""Local, content-addressed snapshots of BL2 character saves on disk."""
 from hashlib import sha256
 from io import BytesIO
 import os
@@ -13,6 +13,9 @@ import map_bl2
 _SAVE = re.compile(r"Save[0-9a-f]{1,8}\.sav", re.I | re.ASCII)
 _STEAM = re.compile(r"[0-9]{1,20}")
 _MAX_FILE = 16 * 1024 * 1024
+_MAX_SAVES = 256
+_MAX_BATCH = 128 * 1024 * 1024
+_LIMIT = "Troppi salvataggi o dimensione totale eccessiva. Backup annullato."
 _UNSAFE = "Backup annullato. Serve un percorso locale senza collegamenti."
 _BUSY = "Salvataggio in corso o cambiato. Attendi qualche secondo e riprova."
 _INVALID = "Copia non verificata. I salvataggi originali restano invariati."
@@ -77,67 +80,130 @@ def _read(path, maximum, expected=None):
     return before, data
 
 
+def _pair(main):
+    stamps = {main: _stamp(main.lstat())}
+    backup = main.with_suffix(main.suffix + ".bak")
+    try:
+        stamps[backup] = _stamp(backup.lstat())
+    except FileNotFoundError:
+        pass
+    return stamps
+
+
 def _capture(root):
     # Restrict the search to SaveData itself and its immediate Steam profiles.
     folders = [root] + [_directory(p) for p in root.iterdir() if _STEAM.fullmatch(p.name)]
-    saves = [(p, _stamp(p.lstat())) for folder in folders for p in folder.iterdir()
-             if _SAVE.fullmatch(p.name)]
+    saves = {}
+    for folder in folders:
+        for path in folder.iterdir():
+            if _SAVE.fullmatch(path.name):
+                if len(saves) >= _MAX_SAVES:
+                    raise ValueError(_LIMIT)
+                saves[path] = _pair(path)
     if not saves:
         raise ValueError("Nessun salvataggio del personaggio trovato.")
-    newest = max(stamp[3] for _, stamp in saves)
-    recent = [(p, stamp) for p, stamp in saves if stamp[3] == newest]
-    if len(recent) != 1:
-        raise ValueError("Più salvataggi hanno la stessa data. Salva il personaggio e riprova.")
-    main, stamp = recent[0]
-    items = {main: _read(main, _MAX_FILE, stamp)}
-    backup = main.with_suffix(main.suffix + ".bak")
+    return saves
+
+
+def _existing(target, data):
+    """Recognize legacy interrupted writes without replacing unrelated files."""
     try:
-        backup_stamp = _stamp(backup.lstat())
+        stamp = _stamp(target.lstat())
     except FileNotFoundError:
-        return items
-    items[backup] = _read(backup, _MAX_FILE, backup_stamp)
-    return items
+        return None
+    saved = _read(target, len(data), stamp)[1] if stamp[2] else b""
+    if saved == data:
+        return True
+    if data.startswith(saved):
+        return False
+    raise ValueError(_INVALID)
 
 
-def _snapshot():
-    root = _directory(map_bl2._directory().parent / "SaveData")
-    items = _capture(root)
-    buffer = BytesIO()
-    with ZipFile(buffer, "w") as archive:
-        for path, (_, content) in items.items():
-            # A fixed timestamp makes identical snapshots byte-for-byte identical.
-            archive.writestr(ZipInfo(path.name), content)
-    data = buffer.getvalue()
-    digest = sha256(data).hexdigest()
-    folder = _destination()
-    target = folder / f"{next(iter(items)).stem}-{digest[:20]}.zip"
-    if _capture(_directory(root)) != items:
-        raise ValueError(_BUSY)
-    _directory(folder)
+def _publish(target, data, main, stamps, items):
+    # A crash may leave an unreferenced .part, never a partial final ZIP.
+    temp = _directory(target.parent) / (os.urandom(16).hex() + ".part")
+    stream = temp.open("xb")
     try:
-        stream = target.open("xb")
-    except FileExistsError:
-        note = "Backup già presente e verificato"
-    else:
         with stream:
             stream.write(data)
             stream.flush()
             os.fsync(stream.fileno())
-        note = "Backup creato e verificato"
-    _, saved = _read(target, len(data))
-    if saved != data:
-        raise ValueError(_INVALID)
-    with ZipFile(BytesIO(saved)) as archive:
-        if archive.namelist() != [p.name for p in items] or any(
-                archive.read(path.name) != content for path, (_, content) in items.items()):
+        if _read(temp, len(data))[1] != data:
             raise ValueError(_INVALID)
-    return f"{note} · {target.name}"
+        if _pair(main) != stamps or any(
+                _read(path, _MAX_FILE, stamps[path])[1] != content for path, content in items.items()):
+            raise ValueError(_BUSY)
+        _directory(target.parent)
+        try:
+            # Both operations fail if a concurrent backup won the race.
+            if os.name == "nt":
+                temp.rename(target)
+            else:
+                os.link(temp, target)
+        except FileExistsError:
+            return False
+        return True
+    finally:
+        temp.unlink(missing_ok=True)
 
 
-def snapshot() -> str:
+def _copy(folder, main, stamps):
+    items = {p: _read(p, _MAX_FILE, stamp)[1] for p, stamp in stamps.items()}
+    buffer = BytesIO()
+    with ZipFile(buffer, "w") as archive:
+        for path, content in items.items():
+            # A fixed timestamp makes identical snapshots byte-for-byte identical.
+            archive.writestr(ZipInfo(path.name), content)
+    data = buffer.getvalue()
+    with ZipFile(BytesIO(data)) as archive:
+        if archive.namelist() != [p.name for p in items] or any(
+                archive.read(path.name) != content for path, content in items.items()):
+            raise ValueError(_INVALID)
+    target = folder / f"{main.stem}-{sha256(data).hexdigest()[:20]}.zip"
+    existing = _existing(target, data)
+    if existing is False:
+        # Leave the old truncated file intact and reuse the same recovery name on retries.
+        target = target.with_name(target.stem + "-recupero.zip")
+        existing = _existing(target, data)
+    created = existing is None and _publish(target, data, main, stamps, items)
+    if not existing and _existing(target, data) is not True:
+        raise ValueError(_INVALID)
+    return target.name, created
+
+
+def _snapshot(all_characters):
+    root = _directory(map_bl2._directory().parent / "SaveData")
+    inventory = _capture(root)
+    selected = inventory
+    if not all_characters:
+        newest = max(pair[p][3] for p, pair in inventory.items())
+        selected = {p: pair for p, pair in inventory.items() if pair[p][3] == newest}
+        if len(selected) != 1:
+            raise ValueError("Più salvataggi hanno la stessa data. Salva il personaggio e riprova.")
+    sizes = [stamp[2] for pair in selected.values() for stamp in pair.values()]
+    if not all(0 < size <= _MAX_FILE for size in sizes):
+        raise ValueError("File vuoto o di dimensione inattesa. Backup annullato.")
+    if sum(sizes) > _MAX_BATCH:
+        raise ValueError(_LIMIT)
+    folder = _destination()
+    # Bound memory to one character and its .bak, even with multiple Steam profiles.
+    copies = [_copy(folder, main, stamps) for main, stamps in selected.items()]
+    if _capture(_directory(root)) != inventory:
+        raise ValueError(_BUSY)
+    if len(copies) == 1:
+        name, created = copies[0]
+        note = "Backup creato e verificato" if created else "Backup già presente e verificato"
+        return f"{note} · {name}"
+    # Hosting counts distinct snapshots by the stable suffix after the separator.
+    names = sorted(name for name, _ in copies)
+    digest = sha256("\n".join(names).encode("ascii")).hexdigest()[:20]
+    return f"Backup verificato per {len(copies)} salvataggi · {digest}"
+
+
+def snapshot(*, all_characters=False) -> str:
     """Run only on explicit request. Never disclose account folders in diagnostics."""
     try:
-        return _snapshot()
+        return _snapshot(all_characters)
     except BadZipFile:
         raise ValueError(_INVALID) from None
     except OSError:

@@ -207,15 +207,14 @@ class RuntimeTest(unittest.TestCase):
         changed = self.send("status")
         self.assertFalse(changed.ok or changed.dialog_skip or changed.hosting)
 
-    def test_dialog_skip_server_requires_correct_session_and_enable_only(self):
+    def test_dialog_skip_only_accepts_manual_requests(self):
         stamp = (1,2,3,4)
+        self.assertFalse(self.app.request("dialog_skip",True,server_session=stamp))
+        self.assertFalse(self.send("status").dialog_skip)
+        self.assertTrue(self.send("dialog_skip",True).dialog_skip)
         self.assertFalse(self.app.request("dialog_skip",False,server_session=stamp))
-        with patch.object(rt.hosting,"_identity",return_value=(stamp+(5,),True)):
-            self.assertTrue(self.app.request("dialog_skip",True,server_session=(1,2,3,6)))
-            stale = self.wait("dialog_skip")
-            self.assertFalse(stale.ok or stale.dialog_skip)
-            self.assertTrue(self.app.request("dialog_skip",True,server_session=stamp))
-            self.assertTrue(self.wait("dialog_skip").dialog_skip)
+        self.assertTrue(self.send("status").dialog_skip)
+        self.assertFalse(self.send("dialog_skip",False).dialog_skip)
 
     def test_only_publish_the_collectors_live_host_or_solo_identity(self):
         pc = Mock()

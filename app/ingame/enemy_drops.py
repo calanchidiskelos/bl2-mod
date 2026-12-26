@@ -214,10 +214,13 @@ def _pickups(pc):
 
 
 def _new_pickups(pc,previous):
+    live = _pickups(pc)
+    if previous is None:
+        return ()
     # BL2 can reorder or replace entries. Compare the entire list by address,
     # but only read the SDK deletion flag again for potential new drops.
     current = {}
-    for pickup in _pickups(pc):
+    for pickup in live:
         if pickup is None:
             continue
         try:
@@ -377,7 +380,11 @@ class EnemyDrops:
         if not source:
             return
         resources,gear,tier = source
-        previous = frozenset(_address(p) for p in _pickups(pc) if p is not None and not p.bDeleteMe)
+        # A minimum-only reward cannot copy native drops. Still enforce the
+        # size limit in both hooks, but avoid two walks of the entire map.
+        live = _pickups(pc)
+        previous = (frozenset(_address(p) for p in live if p is not None and not p.bDeleteMe)
+                    if resources else None)
         signature = None
         if gear is not None:
             # WrappedArray.extend can grow this array with empty structs on
