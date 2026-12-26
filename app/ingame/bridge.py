@@ -177,6 +177,8 @@ class Bridge:
             self._bind(_DEATH,self._before_drop,required=False)
         if self._bind(_PICKUP,self._after_pickup,post=True,required=False):
             self._bind(_PICKUP,self._before_pickup,required=False)
+        self._bind("WillowGame.WillowPlayerController:CloneAndGiveToCoopPawns",
+                   self._sharing,required=False)
         if not self.commands.has_command("bl2"):
             self.registered = self.commands.add_command("bl2",self._command)
         try:
@@ -295,12 +297,20 @@ class Bridge:
     def _after_pickup(self,player,args):
         self.runtime.end_pickup()
 
+    def _sharing(self,player,args):
+        note = self.runtime.sharing_note(self._pc,player,args)
+        if isinstance(note,str) and note:
+            self.log.info("BL2 Mod | "+note)
+
     def _before_drop(self,pawn,args):
         self.drop_depth += 1
         if self.drop_depth==1:
             started = monotonic_ns() if self._frames.start is not None else None
             try:
-                self.runtime.prepare_drops(pawn,self._pc,self.sdk)
+                note = self.runtime.prepare_drops(pawn,self._pc,self.sdk)
+                if isinstance(note,str) and note and note not in self.logged_drops:
+                    self.logged_drops.add(note)
+                    self.log.info("BL2 Mod | Bottino nemici | "+note)
             finally:
                 self._frames.drop(started)
 

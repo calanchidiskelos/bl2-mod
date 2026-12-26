@@ -382,7 +382,7 @@ class EnemyDropTests(unittest.TestCase):
         self.assertAlmostEqual(pawn.ItemPoolList[-1].PoolProbability.BaseValueConstant, .15)
         self.assertEqual(self.drops.after(pawn, self.pc, self.sdk, self.rules), (0,8,8,1))
 
-    def common_draw(self,health,*,name=_ARMED,stage=14,rules=None,configure=None):
+    def common_draw(self,health,*,name=_ARMED,stage=14,rules=None,configure=None,suppressed=False):
         pawn,balance,table = self.hostile("Loader","GUN",name,champion=False)
         pawn.GetMaxHealth = lambda: health
         pawn.GetGameStageForSpawnedInventory = lambda: stage
@@ -398,10 +398,146 @@ class EnemyDropTests(unittest.TestCase):
             gear = pawn.ItemPoolList[-1]
             draw = gear.ItemPool.path,gear.PoolProbability.BaseValueConstant
         added = rules[1]+1
-        self.assertEqual(self.drops.after(pawn,self.pc,self.sdk,rules),(0,added,added,0))
+        expected = None if suppressed else (0,added,added,0)
+        self.assertEqual(self.drops.after(pawn,self.pc,self.sdk,rules),expected)
         self.assertEqual(snapshot(pawn),original)
         self.assertEqual(snapshot_rows(table.ItemPools),stock_rows)
         return draw
+
+    def health_drop(self,family,variant,name,health,draw,tier,*,stage=14,rules=None,protect=False):
+        """Replay one native cash drop and verify both sides of the death hook."""
+        pawn,_,table = self.hostile(family,variant,name,champion=name in _STRONG_ROWS)
+        pawn.GetMaxHealth = lambda: health
+        pawn.GetGameStageForSpawnedInventory = lambda: stage
+        rules = rules or self.rules
+        if protect:
+            rules = (*rules[:3],frozenset({table.addr}))
+        original = snapshot(pawn)
+        self.pickups.clear()
+        self.roll.reset_mock()
+        self.spawn.reset_mock()
+        self.drops.before(pawn,self.pc,self.sdk,rules)
+        if draw is None:
+            self.assertEqual(snapshot(pawn),original)
+        else:
+            self.assertEqual(snapshot(pawn)[:-1],original)
+            row = pawn.ItemPoolList[-1]
+            self.assertIs(row.ItemPool,self.pool(draw[0]))
+            self.assertAlmostEqual(row.PoolProbability.BaseValueConstant,draw[1])
+            self.assertIsNone(row.PoolProbability.BaseValueAttribute)
+            self.assertIsNone(row.PoolProbability.InitializationDefinition)
+            self.assertEqual(row.PoolProbability.BaseValueScaleConstant,1.)
+        self.assertEqual(snapshot_rows(table.ItemPools),original)
+        cash = self.balances[_CASH[1]]
+        native = self.pickup(self.item(cash))
+        result = self.drops.after(pawn,self.pc,self.sdk,rules)
+        self.assertEqual(snapshot(pawn),original)
+        self.assertEqual(snapshot_rows(table.ItemPools),original)
+        if tier is None:
+            self.assertIsNone(result)
+            self.assertEqual(self.pickups,[native])
+            self.spawn.assert_not_called()
+            self.roll.assert_not_called()
+        else:
+            target = (tier+1)*(rules[1]+1)-1
+            self.assertEqual(result,(1,target,target,tier))
+            self.assertIs(self.pickups[0],native)
+            self.assertEqual(len(self.pickups),target+1)
+            self.spawn.assert_called_once()
+            self.assertEqual(self.spawn.call_args.args[:2],(cash,rules[1]-1))
+
+    def test_health_grade_thresholds_use_previous_median_and_only_one_extra_roll(self):
+        self.rules = self.party(3)
+        for health,draw in ((99.99,None),(100,(_GEAR,.10)),(149.99,(_GEAR,.10)),
+                            (150,(_BLUE,.15)),(199.99,(_BLUE,.15)),(200,(_BLUE,.30)),
+                            (299.99,(_BLUE,.30)),(300,(_DROP+"05_VeryRare",.45))):
+            with self.subTest(health=health):
+                self.drops = d.EnemyDrops()
+                for value in (75,100,500):
+                    self.common_draw(value)
+                self.health_drop("Loader","GUN",_ARMED,health,draw,None if health<100 else 0)
+
+    def test_below_median_strong_units_keep_only_native_draws_and_do_not_train(self):
+        for _ in range(3):
+            self.common_draw(100)
+        for family,variant,name in (("Marauder","Elite",_UNARMED),("Loader","WAR",_ARMED),
+                                    ("Psycho","Badass",_BADASS),("Loader","SuperBadass",_SUPER),
+                                    ("Loader","UltimateBadass",_ULTIMATE)):
+            with self.subTest(variant=variant):
+                self.health_drop(family,variant,name,40,None,None)
+        # Five weak elites would have moved the median below 99 if admitted.
+        self.health_drop("Loader","GUN",_ARMED,99,None,None)
+
+    def test_empty_lists_below_median_do_not_receive_the_minimum_batch(self):
+        for _ in range(3):
+            self.common_draw(100)
+        for family,variant,name,tier in (("Loader","GUN",_ARMED,0),
+                                          ("Marauder","Elite",_UNARMED,1),
+                                          ("Loader","WAR",_ARMED,1),
+                                          ("Loader","SuperBadass",_SUPER,2),
+                                          ("Loader","UltimateBadass",_ULTIMATE,3)):
+            with self.subTest(variant=variant):
+                pawn,_,table = self.hostile(family,variant,name,champion=name in _STRONG_ROWS)
+                original = snapshot_rows(table.ItemPools)
+                pawn.ItemPoolList.clear()
+                self.pickups.clear()
+                self.roll.reset_mock()
+                pawn.GetMaxHealth = lambda: 40
+                self.drops.before(pawn,self.pc,self.sdk,self.rules)
+                self.assertIsNone(self.drops.after(pawn,self.pc,self.sdk,self.rules))
+                self.roll.assert_not_called()
+                self.assertFalse(self.pickups)
+                # A qualifying enemy still gets the category's normal minimum.
+                pawn.GetMaxHealth = lambda: 300
+                self.drops.before(pawn,self.pc,self.sdk,self.rules)
+                self.assertFalse(pawn.ItemPoolList)
+                expected = 4*(tier+1)
+                self.assertEqual(self.drops.after(pawn,self.pc,self.sdk,self.rules),
+                                 (0,expected,expected,tier))
+                self.assertEqual(len(self.pickups),expected)
+                self.assertEqual(snapshot_rows(table.ItemPools),original)
+
+    def test_strong_health_changes_gear_only_and_cannot_raise_the_common_median(self):
+        self.rules = self.party(2)
+        for _ in range(3):
+            self.common_draw(100)
+        for family,variant,name,tier,health,draw in (
+                ("Loader","UltimateBadass",_ULTIMATE,3,100,(_GEAR,.10)),
+                ("Marauder","Elite",_UNARMED,1,149,None),
+                ("Marauder","Elite",_UNARMED,1,150,(_BLUE,.15)),
+                ("Marauder","Elite",_UNARMED,1,200,(_BLUE,.30)),
+                ("Loader","WAR",_ARMED,1,300,(_DROP+"05_VeryRare",.45)),
+                ("Loader","SuperBadass",_SUPER,2,150,(_BLUE,.15)),
+                ("Psycho","Badass",_BADASS,1,200,(_BLUE,.30)),
+                ("Loader","UltimateBadass",_ULTIMATE,3,200,(_BLUE,.30))):
+            with self.subTest(variant=variant,health=health):
+                self.health_drop(family,variant,name,health,draw,tier)
+        self.assertEqual(self.common_draw(150),(_BLUE,.15))
+
+    def test_health_falls_back_to_category_with_too_few_samples_other_stage_or_invalid_hp(self):
+        for _ in range(2):
+            self.common_draw(100)
+        self.health_drop("Marauder","Elite",_UNARMED,20,(_BLUE,.2775),1)
+        self.health_drop("Loader","SuperBadass",_SUPER,400,(_BLUE,.30),2)
+        self.common_draw(100)
+        self.health_drop("Loader","SuperBadass",_SUPER,40,(_BLUE,.30),2,stage=15)
+        for invalid in (None,0,True,float("nan"),float("inf")):
+            with self.subTest(health=invalid):
+                self.health_drop("Marauder","Elite",_UNARMED,invalid,(_BLUE,.2775),1)
+        self.health_drop("Loader","WAR",_ARMED,40,None,None)
+
+    def test_health_bonus_respects_protected_table_and_gear_selectors(self):
+        for _ in range(3):
+            self.common_draw(100)
+        self.health_drop("Psycho","Badass",_BADASS,500,None,None,protect=True)
+        self.health_drop("Loader","WAR",_ARMED,500,None,None,protect=True)
+        blocked = (*self.rules[:3],frozenset({self.pool(_GEAR).addr}))
+        self.health_drop("Marauder","Elite",_UNARMED,500,None,1,rules=blocked)
+        self.health_drop("Loader","SuperBadass",_SUPER,500,None,2,rules=blocked)
+        no_selector = (*self.rules[:2],frozenset({_UNARMED}),frozenset())
+        self.health_drop("Marauder","Elite",_UNARMED,500,None,1,rules=no_selector)
+        purple = (*self.rules[:3],frozenset({self.pool(_DROP+"05_VeryRare").addr}))
+        self.health_drop("Loader","WAR",_ARMED,300,(_GEAR,.45),1,rules=purple)
 
     def test_resistant_common_uses_previous_median_for_one_rare_roll_without_extra_resources(self):
         rules = self.party(2)
@@ -410,15 +546,15 @@ class EnemyDropTests(unittest.TestCase):
             self.assertEqual(self.common_draw(health,rules=rules),ordinary)
         self.assertEqual(self.common_draw(150,rules=rules),(_BLUE,.15))
         # The four previous values have median 125. A value just below 187.5 is ordinary.
-        self.assertEqual(self.common_draw(187.49,rules=rules),ordinary)
+        self.assertEqual(self.common_draw(187.49,rules=rules),(_GEAR,.10))
         self.assertEqual(len(self.pickups),25)
 
     def test_health_window_uses_only_last_fifteen_verified_common_drops_at_same_stage(self):
         for _ in range(8):
             self.common_draw(300)
         for _ in range(8):
-            self.common_draw(100)
-        # Only seven of the eight old samples remain.
+            self.assertIsNone(self.common_draw(100,suppressed=True))
+        # Suppressed common deaths still train. Only seven old samples remain.
         self.assertEqual(self.common_draw(150),(_BLUE,.15))
         self.assertEqual(self.common_draw(500,stage=15),(_GEAR,.15/3))
         self.assertEqual(self.common_draw(150),(_BLUE,.15))

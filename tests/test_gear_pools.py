@@ -125,6 +125,24 @@ class Fixture:
                          ("01_Common","02_Uncommon","04_Rare","05_VeryRare","06_Legendary"))
         return self.selector(_SHIELDS,children,**kwargs)
 
+    def weapon_draw(self,tier):
+        if "bAutoReadyItems" not in self.properties:
+            link = self.properties["ItmPoolDefinition"]
+            self.types[link] = "ObjectProperty"
+            self.put(link+0x80,"I",self.cls)
+            for field,mask in (("bAutoReadyItems",2),("bShopsHaveInfiniteQuantity",8)):
+                flag = self.field(self.cls,field,"BoolProperty",0x4C,4)
+                self.put(flag+0x80,"I",mask)
+        names = ("Pistols","AssaultRifles","SMG","Shotguns","SniperRifles","Launchers")
+        children = tuple(self.item_pool(f"GD_Itempools.WeaponPools.Pool_Weapons_{name}_{tier}")
+                         for name in names)
+        pool = self.selector(_WEAPONS+"_"+tier,children,(1.,)*6)
+        for ptr in (pool,*children):
+            self.put(ptr+0x4C,"I",4)
+        for i,weight in enumerate((100.,80.,80.,80.,55.,20.)):
+            self.put(self.arrays[pool]+28*i+8,"f",weight)
+        return pool
+
     def containers(self):
         # Observed pistol and SMG selectors. Epic chest weights are synthetic.
         group = self.make("Weighting", "Package", self.make("GD_Balance", "Package"))
@@ -230,6 +248,94 @@ class GearPoolTests(unittest.TestCase):
         self.enterContext(patch.object(gp.live, "party_size", side_effect=Fixture.party_size))
         self.enterContext(patch.object(gp, "_process", side_effect=lambda session:session.owner))
         self.pid = self.enterContext(patch.object(gp.steam_bl2, "_process_id", return_value=self.s.pid))
+
+    def test_launcher_weight_only_on_unprotected_parent_not_child_or_quantity(self):
+        s = self.s
+        pools = [s.weapon_draw(t) for t in ("01_Common","02_Uncommon","04_Rare","05_VeryRare")]
+        # A quest can use a launcher child directly, or the entire purple draw.
+        s.rewards((s._uint(s.arrays[pools[0]]+28*5),),(pools[3],))
+        before = bytes(s.memory)
+        expected = bytearray(before)
+        for pool in pools[:3]:
+            struct.pack_into("<f",expected,s.arrays[pool]+28*5+20,4.)
+        self.assertIn("Lanciarazzi · peso 80 in 3/4",self.mod.start(self.steam,3,True))
+        self.assertEqual(len(s.writes),3)
+        self.assertEqual(s.memory,expected)
+        s.role,s.players = "host",4
+        with patch.object(gp.objects,"instances",side_effect=AssertionError("unexpected scan")):
+            self.assertIn("peso 80 in 3/4",self.mod.tick(self.steam))
+        self.assertEqual(s.memory,expected)
+        self.assertEqual(self.mod.stop(),gp._STOP)
+        self.assertEqual(s.memory,before)
+
+    def test_launcher_weight_skips_duplicates_other_tiers_and_inactive_profile(self):
+        s = self.s
+        for tier in ("01_Common","01_Common","05_VeryRare_Alien","06_Legendary"):
+            s.weapon_draw(tier)
+        purple = s.weapon_draw("05_VeryRare")
+        before = bytes(s.memory)
+        self.mod.start(self.steam,3,False)
+        self.assertFalse(self.mod.active or s.writes)
+        self.assertIn("peso 80 in 1/4",self.mod.start(self.steam,3,True))
+        self.assertEqual(s.writes,[(s.arrays[purple]+28*5+20,1.,4.)])
+        self.mod.stop()
+        self.assertEqual(s.memory,before)
+
+    def test_launcher_weight_requires_exact_six_stock_rows_flags_and_quantity(self):
+        s = self.s
+        pool = s.weapon_draw("04_Rare")
+        start = s.arrays[pool]
+        last = start+28*5
+        other = s.item_pool("GD_Itempools.WeaponPools.Pool_Weapons_Launchers_05_VeryRare")
+        s.put(other+0x4C,"I",4)
+        before = bytes(s.memory)
+        for at,fmt,value in ((pool+0x4C,"I",6),(pool+0x54,"I",5),(pool+0x5C,"f",2.),
+                             (pool+0x60,"I",other),(s._uint(last)+0x4C,"I",12),
+                             (start,"I",s._uint(start+28)),(start+8,"f",99.),
+                             (start+20,"f",0.),(last,"I",other),(last+4,"I",other),
+                             (last+8,"f",19.),(last+12,"I",other),(last+16,"I",other),
+                             (last+20,"f",2.),(last+24,"I",0)):
+            with self.subTest(address=at):
+                s.memory[:] = before
+                s.put(at,fmt,value)
+                self.mod.start(self.steam,3,True)
+                self.assertFalse(self.mod.active or s.writes)
+
+    def test_launcher_failed_second_write_rolls_back_with_other_gear(self):
+        s = self.s
+        s.shields()
+        first = s.weapon_draw("01_Common")
+        second = s.weapon_draw("02_Uncommon")
+        s.fail_at = s.arrays[second]+28*5+20
+        before = bytes(s.memory)
+        self.mod.start(self.steam,3,True)
+        self.assertIn((s.arrays[first]+28*5+20,1.,4.),s.writes)
+        self.assertFalse(self.mod.active)
+        self.assertEqual(s.memory,before)
+
+    def test_launcher_tick_restores_owned_scales_and_leaves_foreign_edits(self):
+        s = self.s
+        first = s.arrays[s.weapon_draw("01_Common")]
+        second = s.arrays[s.weapon_draw("02_Uncommon")]
+        self.mod.start(self.steam,3,True)
+        self.assertTrue(self.mod.active)
+        s.put(first+20,"f",1.5)
+        s.put(second+28*5+20,"f",3.)
+        self.assertEqual(self.mod.tick(self.steam),gp._RESTART)
+        self.assertEqual(s._unpack("f",first+20),(1.5,))
+        self.assertEqual(s._unpack("f",first+28*5+20),(1.,))
+        self.assertEqual(s._unpack("f",second+28*5+20),(3.,))
+        self.assertFalse(self.mod.active)
+
+    def test_launcher_late_mission_use_stops_and_restores_owned_scale(self):
+        s = self.s
+        pool = s.weapon_draw("04_Rare")
+        self.mod.start(self.steam,3,True)
+        self.assertTrue(self.mod.active)
+        s.rewards(alternative=(pool,))
+        self.mod.tick(self.steam)
+        self.assertFalse(self.mod.active)
+        self.assertEqual(s._unpack("f",s.arrays[pool]+28*5+20),(1.,))
 
     def test_native_selectors_and_per_pool_coverage(self):
         for parent, child in (

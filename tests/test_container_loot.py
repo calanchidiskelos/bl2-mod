@@ -718,6 +718,159 @@ class ContainerLootTests(unittest.TestCase):
         self.assertEqual(guest.CoopRange,10000.)
         self.assertIs(definition.bUseCoopRange,False)
 
+    def test_each_allowed_definition_shares_one_pickup_and_restores_every_active_controller(self):
+        guest,other,unavailable = self.team(4)
+        self.pc.CoopRange,guest.CoopRange,other.CoopRange = 4000.,5000.,6000.
+        unavailable.PlayerReplicationInfo.bIsSaving = True
+        guest.Pawn.GetHealth.return_value = 50.
+        self.collector = loot.ContainerLoot(weakref.ref)
+        controllers = self.pc,guest,other,unavailable
+        def ranges():
+            return tuple(pc.CoopRange for pc in controllers)
+        before = ranges()
+        for name in sorted(loot.auto_collect._ALLOWED):
+            with self.subTest(resource=name):
+                self.pickups.clear()
+                guest.PickupPickupable.reset_mock()
+                pack = self.ground(name,1500)
+                self.pickups.append(pack)
+                definition = pack.Inventory.DefinitionData.ItemDefinition
+                initial = name not in loot._HEALING
+                definition.bUseCoopRange = initial
+                calls = []
+                def native(*_):
+                    calls.append((ranges(),definition.bUseCoopRange))
+                    pack.PickedUpByActor = guest.Pawn
+                guest.PickupPickupable.side_effect = native
+                self.step()
+                self.assertEqual(calls,[((262144.,262144.,262144.,10000.),True)])
+                guest.PickupPickupable.assert_called_once_with(pack,False)
+                self.take.assert_not_called()
+                other.PickupPickupable.assert_not_called()
+                unavailable.PickupPickupable.assert_not_called()
+                self.assertEqual(ranges(),before)
+                self.assertIs(definition.bUseCoopRange,initial)
+                self.assertFalse(self.collector.party.stack)
+
+    def test_rejected_shared_currency_or_healing_can_go_to_one_eligible_teammate_without_reserve(self):
+        guest,other = self.team(3)
+        self.collector = loot.ContainerLoot(weakref.ref)
+        guest.Pawn.GetHealth.return_value = self.pawn.GetHealth.return_value = 50.
+        for name in (MONEY,ERIDIUM,HEALTH,"GD_Iris_TorgueToken.UsableItems.Pickup_TorgueToken"):
+            for denied in (False,True):
+                with self.subTest(resource=name,denied=denied):
+                    self.pickups.clear()
+                    self.take.reset_mock()
+                    pack = self.ground(name,1500)
+                    pack.Inventory.DefinitionData.ItemDefinition.bUseCoopRange = name!=HEALTH
+                    guest.HasRoomInInventoryFor.return_value = denied
+                    pack.DenyPickupAttempt.side_effect = lambda pc: pc is guest and denied
+                    self.step()
+                    self.take.assert_called_once_with(pack,False)
+                    guest.PickupPickupable.assert_not_called()
+                    other.PickupPickupable.assert_not_called()
+                    self.assertFalse(self.collector._reserve)
+
+    def test_sharing_does_not_override_private_currency_or_allow_remote_pickups_during_duels(self):
+        guest, = self.team()
+        guest.HasRoomInInventoryFor.return_value = False
+        pack = self.ground(ERIDIUM,1500)
+        definition = pack.Inventory.DefinitionData.ItemDefinition
+        definition.bUseCoopRange = False
+        self.step()
+        self.take.assert_not_called()
+        definition.bUseCoopRange = True
+        self.world.GRI.PotentialDuels = [True]
+        self.step()
+        self.take.assert_not_called()
+        guest.HasRoomInInventoryFor.return_value = True
+        calls = []
+        guest.PickupPickupable.side_effect = lambda *_: calls.append((self.pc.CoopRange,guest.CoopRange))
+        self.step()
+        self.assertEqual(calls,[(10000.,10000.)])
+        guest.PickupPickupable.assert_called_once_with(pack,False)
+
+    def test_currency_pickup_rechecks_live_membership_after_callback(self):
+        guest, = self.team()
+        pack = self.ground(MONEY,1500)
+        pack.Inventory.DefinitionData.ItemDefinition.bUseCoopRange = True
+        def collected(pickup):
+            self.pickups.remove(pickup)
+            return True
+        guest.HasRoomInInventoryFor.side_effect = collected
+        self.step()
+        guest.PickupPickupable.assert_not_called()
+        self.take.assert_not_called()
+        self.assertFalse(self.collector.party.stack)
+        self.assertEqual((self.pc.CoopRange,guest.CoopRange),(10000.,10000.))
+
+    def test_currency_becoming_disabled_or_protected_during_checks_stays_untouched(self):
+        guest, = self.team()
+        for protected in (True,False):
+            with self.subTest(protected=protected):
+                self.pickups.clear()
+                pack = self.ground(ERIDIUM,1500)
+                pack.Inventory.DefinitionData.ItemDefinition.bUseCoopRange = True
+                def block(pickup):
+                    if protected:
+                        pickup.Inventory.MissionDenyPickup.return_value = True
+                    else:
+                        pickup.Pickupable_IsEnabled.return_value = False
+                    return True
+                guest.HasRoomInInventoryFor.side_effect = block
+                self.step()
+                guest.PickupPickupable.assert_not_called()
+                self.take.assert_not_called()
+                self.assertFalse(self.collector.party.stack)
+
+    def test_failed_or_ignored_range_change_rolls_back_before_ordinary_pickup(self):
+        class LimitedController(Actor):
+            def __setattr__(self,name,value):
+                if name=="CoopRange" and value==262144.:
+                    if self.ignore:
+                        return
+                    super().__setattr__(name,value)
+                    raise RuntimeError
+                super().__setattr__(name,value)
+        guest,other = self.team(3)
+        other.__class__ = LimitedController
+        guest.Pawn.GetHealth.return_value = 50.
+        for ignored in (True,False):
+            with self.subTest(ignored=ignored):
+                other.ignore = ignored
+                self.pickups.clear()
+                pack = self.ground(HEALTH,1500)
+                definition = pack.Inventory.DefinitionData.ItemDefinition
+                definition.bUseCoopRange = False
+                calls = []
+                guest.PickupPickupable.side_effect = lambda *_: calls.append(
+                    (definition.bUseCoopRange,self.pc.CoopRange,guest.CoopRange,other.CoopRange))
+                self.step()
+                self.assertEqual(calls,[(False,10000.,10000.,10000.)])
+                self.assertFalse(self.collector.party.stack)
+
+    def test_nested_currency_hooks_keep_outer_ranges_and_do_not_repeat_a_pickup(self):
+        guest,other = self.team(3)
+        other.CoopRange = 300000.
+        pack = self.ground(ERIDIUM,1500)
+        pack.Inventory.DefinitionData.ItemDefinition.bUseCoopRange = True
+        party = self.collector.party
+        def native(*_):
+            party.begin(self.get_pc,self.identity,guest,pack)
+            self.assertFalse(party.take(self.get_pc,self.identity,self.pc,pack))
+            party.end()
+            self.assertEqual((self.pc.CoopRange,guest.CoopRange,other.CoopRange),
+                             (262144.,262144.,300000.))
+            guest.CoopRange = 8000.
+            raise RuntimeError
+        guest.PickupPickupable.side_effect = native
+        with self.assertRaises(RuntimeError):
+            party.take(self.get_pc,self.identity,guest,pack)
+        self.assertEqual((self.pc.CoopRange,guest.CoopRange,other.CoopRange),(10000.,8000.,300000.))
+        self.assertFalse(party.stack)
+        self.take.assert_not_called()
+        guest.PickupPickupable.assert_called_once_with(pack,False)
+
     def test_guest_inventory_callback_cannot_redirect_pickup_or_take_claimed_pack(self):
         guest, = self.team()
         for change in ("weapon","claimed","other_ammo"):

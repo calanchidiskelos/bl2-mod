@@ -33,7 +33,7 @@ _HEAVY = {
                                  ("Psycho","Armored","GunsAndGear"))
 }
 _CONSTRUCTOR = "GD_Population_Constructor.Balance.PawnBalance_Constructor"
-_GEAR_BONUS = (0.,.15,.30,.45)
+_GEAR_BONUS = (.10,.15,.30,.45)
 _SPECIAL = ("boss","mission","quest","unique","named","script","tutorial")
 _EXCLUDED = object()
 
@@ -134,22 +134,23 @@ def _matches_stock(row,original,name,blocked):
             and 0<current[4]<=5 and 0<stock_row[4]<=5)
 
 
-def _health_sample(pawn,balance,rows,name,blocked):
-    """Only learn from known common enemies still using their own verified list."""
+def _health_sample(pawn,balance,rows,name,blocked,*,strong=False):
+    """Badass tables were checked in _strong_source. Validate standard lists here."""
     try:
-        if not _common(balance):
+        if not strong and not _common(balance):
             return None
-        tables = balance.DefaultItemPoolIncludedLists
-        if len(tables)!=1:
-            return None
-        table = tables[0]
-        if table.Class.Name!="ItemPoolListDefinition" or table._path_name()!=name:
-            return None
-        original = table.ItemPools
-        expected = stock._LISTS[name][1]
-        if (len(original)!=len(expected)
-                or any(not _matches_stock(rows[i],row,expected[i],blocked) for i,row in enumerate(original))):
-            return None
+        if name is not None:
+            tables = balance.DefaultItemPoolIncludedLists
+            if len(tables)!=1:
+                return None
+            table = tables[0]
+            if table.Class.Name!="ItemPoolListDefinition" or table._path_name()!=name:
+                return None
+            original = table.ItemPools
+            expected = stock._LISTS[name][1]
+            if (len(original)!=len(expected)
+                    or any(not _matches_stock(rows[i],row,expected[i],blocked) for i,row in enumerate(original))):
+                return None
         stage = pawn.GetGameStageForSpawnedInventory()
         health = pawn.GetMaxHealth()
         if (type(stage) is int and 1<=stage<=100 and type(health) in (float,int)
@@ -159,16 +160,20 @@ def _health_sample(pawn,balance,rows,name,blocked):
         return None
 
 
-def _resistant(history,sample):
+def _health_band(history,sample):
+    """Compare maximum HP before death against prior common kills only."""
     if not sample:
-        return False
+        return None
     stage,health = sample
     values = sorted(history.get(stage,()))
     n = len(values)
     if n<3:
-        return False
-    median = (values[(n-1)//2]+values[n//2])/2.
-    return health>=1.5*median
+        return None
+    baseline = (values[(n-1)//2]+values[n//2])/2.
+    for factor,band in ((3.,3),(2.,2),(1.5,1),(1.,0)):
+        if health>=factor*baseline:
+            return band
+    return -1
 
 
 def _bonus(row,general,chance,sdk,blocked,tier=1):
@@ -208,7 +213,7 @@ def _source(rows,names,blocked):
     return (resources,gear,source) if resources else None
 
 
-def _strong_source(balance,sdk,rows,names,blocked,standard):
+def _strong_source(balance,rows,names,blocked,standard):
     """Verify the enemy and its own included list, never patch shared Badass pools."""
     try:
         path = balance._path_name()
@@ -235,14 +240,6 @@ def _strong_source(balance,sdk,rows,names,blocked,standard):
             if not standard or standard[2]!=name:
                 return None
             resources,gear,_ = standard
-            if gear is None and heavy==stock._LIST+"NoGunsOrGear" and stock._LIST+"GunsAndGear" in names:
-                pool = _pool(sdk,_GEAR,blocked)
-                if pool is not None:
-                    # This list lacks the regular 15% general gear roll.
-                    # Combine both chances in one row, leaving its special drops alone.
-                    gear = _bonus(rows[0],pool,1.-(1.-.15)*(1.-_GEAR_BONUS[1]),sdk,blocked)
-            elif gear is not None:
-                gear = _bonus(gear,gear.ItemPool,_GEAR_BONUS[1],sdk,blocked)
             return resources,gear,1
 
         if name not in _BADASS_LISTS or standard:
@@ -270,10 +267,32 @@ def _strong_source(balance,sdk,rows,names,blocked,standard):
             if key in _RESOURCES:
                 resources.add(key)
             elif key==_GEAR:
-                gear = _bonus(row,pool,_GEAR_BONUS[tier],sdk,blocked,tier)
+                gear = row
         return (resources,gear,tier) if resources else None
     except _ERRORS:
         return None
+
+
+def _gear_draw(gear,rows,name,names,blocked,sdk,count,tier,band):
+    # Use exactly one extra row. Never replace a native or protected gear roll.
+    rank = tier if band is None else band
+    if rank==0:
+        # Keep the conservative party-scaled fallback before calibration.
+        chance = .15/count if band is None else _GEAR_BONUS[0]
+        return _roll(gear,gear.ItemPool,chance) if gear is not None else None
+    chance = _GEAR_BONUS[rank]
+    if gear is not None:
+        return _bonus(gear,gear.ItemPool,chance,sdk,blocked,rank)
+    if (not len(rows) or name is None or name==stock._LIST+"GunsAndGear"
+            or stock._LIST+"GunsAndGear" not in names):
+        return None
+    general = _pool(sdk,_GEAR,blocked)
+    if general is None:
+        return None
+    if band is None and tier==1 and name==stock._LIST+"NoGunsOrGear":
+        # Legacy Marauder Elite fallback while the reference is unavailable.
+        chance = 1.-(1.-.15)*(1.-chance)
+    return _bonus(rows[0],general,chance,sdk,blocked,rank)
 
 
 # Only the normal, consumable grades seen on these stock lists. Never copy
@@ -479,30 +498,29 @@ class EnemyDrops:
         balance = _hostile_balance(pawn,pc,blocked)
         if balance is _EXCLUDED:
             return
-        sample = None
         standard = _source(rows,names,blocked) if size else None
-        source = _strong_source(balance,sdk,rows,names,blocked,standard) if balance is not None else None
+        source = _strong_source(balance,rows,names,blocked,standard) if balance is not None else None
+        name = standard[2] if standard else None
+        sample = None
+        if balance is not None and (source or standard or size==0):
+            sample = _health_sample(pawn,balance,rows,name,blocked,strong=bool(source))
+        band = _health_band(self._health,sample)
+        if source or not size:
+            sample = None  # Only verified, populated common tables train the reference.
         if not source and standard:
-            resources,gear,name = standard
-            if balance is not None:
-                sample = _health_sample(pawn,balance,rows,name,blocked)
-            if _resistant(self._health,sample):
-                if gear is not None:
-                    gear = _bonus(gear,gear.ItemPool,.15,sdk,blocked)
-                elif name!=stock._LIST+"GunsAndGear" and stock._LIST+"GunsAndGear" in names:
-                    general = _pool(sdk,_GEAR,blocked)
-                    if general is not None:
-                        gear = _bonus(rows[0],general,.15,sdk,blocked)
-            elif gear is not None:
-                # Standard gear selectors already apply the party multiplier.
-                gear = _roll(gear,gear.ItemPool,.15/count)
-            # Health changes the one extra gear roll, never the supply multiplier.
-            source = (resources,gear,0)
+            source = (standard[0],standard[1],0)
         if not source and size==0 and balance is not None and _common(balance):
             source = (set(),None,0)
         if not source:
             return
         resources,gear,tier = source
+        if band==-1:
+            # No bonus, even for a low-HP champion. A weak common still has
+            # to train the window or the median would drift steadily upwards.
+            if sample:
+                self._active[key] = size,None,None,None,rules,tier,roster,sample
+            return "Salute sotto la mediana · solo tiri ordinari."
+        gear = _gear_draw(gear,rows,name,names,blocked,sdk,count,tier,band)
         # A minimum-only reward cannot copy native drops. Still enforce the
         # size limit in both hooks, but avoid two walks of the entire map.
         live = _pickups(pc)
@@ -533,6 +551,9 @@ class EnemyDrops:
                     del rows[size]
                 raise
         self._active[key] = size,signature,previous,resources,rules,tier,roster,sample
+        if band is not None and signature:
+            return (f"Salute massima · fascia {band} · probabilità del tiro extra "
+                    f"{signature[1]*100:.2f}%.")
 
     def after(self,pawn,pc=None,sdk=None,rules=None):
         record = self._active.pop(_address(pawn),None)
@@ -551,8 +572,9 @@ class EnemyDrops:
             self._session = None
             self._health.clear()
             return
-        result = _multiply(pawn,pc,sdk,previous,resources,count,blocked,tier)
-        if result and sample and self._session==(identity,roster):
+        result = (_multiply(pawn,pc,sdk,previous,resources,count,blocked,tier)
+                  if resources is not None else None)
+        if (result or resources is None) and sample and self._session==(identity,roster):
             stage,health = sample
             self._health[stage] = (*self._health.get(stage,())[-14:],health)
         return result

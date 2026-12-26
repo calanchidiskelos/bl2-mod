@@ -134,23 +134,30 @@ Durante un cambio mappa, **IN ATTESA** indica che BL2 Mod aspetta la nuova zona 
 
 Il controllo richiede l’evento di rilascio del gioco e una tabella riconosciuta. Con una lista vuota può dare solo risorse ai nemici comuni, alle élite e ai Badass identificati come ostili e senza incarichi di missione. Il minimo dipende dalla disponibilità delle risorse nella mappa e dal consenso del motore alla creazione. Durante il caricamento, per fonti sconosciute o come ospite, la mod non genera oggetti. Il registro indica il numero di risorse normali e quante aggiunte sono state confermate da BL2.
 
-**Nemici comuni resistenti.** Sulla stessa mappa, con lo stesso gruppo, la mod confronta i punti vita massimi di ogni nemico comune riconosciuto con la mediana degli ultimi 15 comuni verificati allo stesso livello di bottino. Servono almeno tre osservazioni precedenti. Con il 50% di vita in più rispetto alla mediana, il tiro bonus passa al 15%. Il numero di pacchi di risorse resta quello di un comune. La soglia si adatta ai nemici incontrati e non considera gli scudi.
+**Bonus in base alla salute.** Il gioco conserva i propri tiri. Per ogni nemico idoneo la mod confronta i punti vita massimi con la mediana degli ultimi 15 comuni verificati allo stesso livello di bottino. Servono almeno tre comuni precedenti nella stessa mappa con lo stesso gruppo. I nemici deboli contribuiscono al calcolo, le élite e i Badass restano fuori dal campione. Scudi e salute residua al colpo finale non influiscono sul confronto.
 
-**Qualità del bonus.** Per i comuni resistenti, le élite e i Badass la mod cerca la tabella blu del gioco. Per gli Ultimate Badass cerca quella viola. Se la tabella non è disponibile o è protetta, usa quella generale compatibile. Rimane un solo tentativo bonus, distinto dai tiri ordinari e dalle ricompense dedicate. Un nemico normale fortunato può comunque dare un oggetto migliore.
+| Salute massima rispetto alla mediana | Probabilità di un tiro extra | Tabella cercata |
+| --- | ---: | --- |
+| Sotto la mediana | 0% | Solo tiri del gioco, senza pacchi aggiunti alla morte |
+| Da 1× a meno di 1,5× | 10% | Generale, se già presente |
+| Da 1,5× a meno di 2× | 15% | Blu |
+| Da 2× a meno di 3× | 30% | Blu |
+| Da 3× in su | 45% | Viola |
 
-**Élite e Badass.** La mod riconosce le tabelle Badass, Super Badass e Ultimate Badass e alcune unità pesanti con tabelle comuni. Tiene conto del tipo di nemico e della sua tabella di bottino. Il livello da solo non dà il bonus. I Costruttori standard usano la fascia Badass. Tra le varianti con tabelle comuni rientrano Marauder Elite, WAR Loader, Bruiser, Goliath e Psycho corazzato.
+Il tiro extra richiede una tabella compatibile. Se quella di rarità è assente o protetta, la mod cerca la tabella generale consentita. Le impostazioni globali che regolano i pesi e le quantità valgono ancora per i tiri ordinari. Con una lista vuota la mod può aggiungere solo risorse. Il registro dell’host segnala una volta ciascuna fascia osservata.
 
-| Nemico riconosciuto | Risorse minime in singolo | In 2 | In 3 | In 4 | In 5 | Probabilità del tiro extra di equipaggiamento |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Comune | 4 | 5 | 6 | 7 | 8 | dal 5% al 2,14% |
-| Comune resistente | 4 | 5 | 6 | 7 | 8 | 15% |
-| Élite o Badass | 8 | 10 | 12 | 14 | 16 | 15% |
-| Super Badass | 12 | 15 | 18 | 21 | 24 | 30% |
-| Ultimate Badass | 16 | 20 | 24 | 28 | 32 | 45% |
+**Lanciarazzi come armi.** Nelle tabelle miste di armi bianche, verdi, blu e viola verificate e prive di protezioni, il peso dei lanciarazzi passa da 20 a 80. Quando sono disponibili tutte e sei le famiglie, la quota teorica passa da 20/415 (4,8%) a 80/475 (16,8%) delle armi estratte da quelle tabelle. I requisiti di livello e le disponibilità della mappa restano in vigore. Il 20% dei pacchi bonus per i razzi riguarda invece le munizioni.
 
-Le quantità includono il pacco bonus. Per ogni grado sopra il comune la mod aggiunge un altro gruppo di pacchi bonus. Le risorse ordinarie continuano a moltiplicarsi da ×3 a ×7. Il totale può quindi superare il minimo. Le percentuali indicano un solo tentativo aggiuntivo, quando la tabella di equipaggiamento è disponibile e consentita. Al Marauder Elite manca il tiro generale del 15%. Quando la tabella è disponibile, la mod combina quel tiro e il bonus del 15% in un unico tentativo al 27,75%. Conserva i rilasci specifici del nemico. Un singolo nemico comune fortunato può ancora lasciare più oggetti di un Badass. La mod non copia armi impugnate, oggetti di missione o ricompense dedicate.
+**Quando mancano i dati di salute.** Fino al terzo campione o se la misura non è valida, la mod usa la categoria riconosciuta. I comuni con equipaggiamento hanno un tiro extra al 15% diviso per il moltiplicatore del gruppo. Élite e Badass hanno il 15%, i Super il 30% e gli Ultimate il 45%. Per il Marauder Elite privo del tiro generale, la mod combina due opportunità del 15% in un unico 27,75%.
 
-**Equipaggiamento dei nemici comuni.** L’estrazione standard resta al 15%. Le tabelle di equipaggiamento compatibili usano già il moltiplicatore del gruppo. Per evitare un secondo ×3, la mod lascia una sola estrazione standard e aggiunge un tentativo bonus separato sulle liste che prevedono equipaggiamento. La probabilità del bonus è 15% diviso per il moltiplicatore, dal 5% in singolo al 2,5% in quattro e a circa il 2,14% in cinque. Il tipo e la rarità dipendono dalle tabelle caricate da BL2.
+**Risorse per categoria.** Raggiunta la mediana o quando manca il confronto, i minimi richiesti includono il pacco bonus. Il totale può salire se il gioco rilascia più risorse normali. I Costruttori standard, Marauder Elite, WAR Loader, Bruiser, Goliath e Psycho corazzati rientrano nel gruppo Élite o Badass se la loro tabella è riconosciuta.
+
+| Nemico riconosciuto | Singolo | In 2 | In 3 | In 4 | In 5 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Comune | 4 | 5 | 6 | 7 | 8 |
+| Élite o Badass | 8 | 10 | 12 | 14 | 16 |
+| Super Badass | 12 | 15 | 18 | 21 | 24 |
+| Ultimate Badass | 16 | 20 | 24 | 28 | 32 |
 
 Il bottino casuale segue le tabelle disponibili per ciascuna fonte. Un oggetto di un DLC può comparire se il gioco lo prevede in una tabella condivisa. La mod non importa rarità assenti o ricompense esclusive da altre mappe. Due tabelle generali compatibili danno più peso alle mod di classe e alle reliquie. Per queste ultime usano il gruppo di reliquie blu già previsto dal gioco. Restano validi i requisiti di progressione. Il peso di un’estrazione non garantisce il rilascio.
 
@@ -161,7 +168,8 @@ Il bottino casuale segue le tabelle disponibili per ciascuna fonte. Un oggetto d
 
 Il server cerca le risorse a 360° attorno a ogni giocatore idoneo. Se un tentativo non rimuove il pacco, ai passaggi successivi prova anche gli altri giocatori nelle vicinanze. Restano manuali armi, scudi, altro equipaggiamento, acquisti e oggetti di missione.
 
-- **Cure e munizioni condivise.** Per la singola raccolta compatibile l’host chiede a BL2 di estendere al gruppo il raggio di condivisione e di includere le cure. Se il personaggio accanto al pacco è pieno, la mod può provare a rifornire un compagno che ne ha bisogno. La distribuzione e la capienza restano gestite dal gioco. Restano da confermare in partita il rifornimento a distanza e l’effetto delle raccolte manuali.
+- **Risorse condivise con la squadra.** Con la raccolta attiva, avvicinati alle risorse come di consueto. Per ogni raccolta compatibile l’host estende temporaneamente il raggio di condivisione per i giocatori idonei sulla stessa mappa. Sono inclusi munizioni, granate, cure, denaro, eridio, cristalli e gettoni condivisibili. Se BL2 rifiuta il pacco per chi è vicino, la mod può provare con un compagno che ha spazio. Il gioco gestisce la distribuzione e i limiti di ciascuno. La mod evita di assegnare a mano una seconda copia. Restano esclusi gli oggetti da zaino, gli acquisti e gli oggetti di missione.
+- **Verifica della condivisione.** Quando BL2 espone l’elenco dei destinatari, nel registro UnrealSDK dell’host la voce `Condivisione` indica quanti compagni sono inclusi nella richiesta, escluso chi raccoglie. Viene registrato un esempio per categoria e conteggio. Per confermare l’accredito effettivo confronta le scorte prima e dopo con due giocatori che hanno spazio, anche distanti. Le raccolte manuali e a distanza richiedono una prova in partita.
 - **Riserva temporanea di munizioni.** Con la raccolta attiva, la mod ricorda fino a 64 pacchi accessibili per 2 minuti nella stessa mappa, anche se BL2 ignora la richiesta senza segnalare un errore. A scorte piene i pacchi possono restare visibili a terra. Quando si libera spazio, la mod riprova anche se ti sei allontanato. BL2 può ancora rifiutare la raccolta. Se un altro giocatore prende il pacco o il gioco lo rimuove, il tentativo decade. Un menu o un salvataggio sospende i tentativi. La lista si azzera al cambio di mappa o personaggio e quando disattivi la mod. Le scorte mantengono il limite del gioco. In **F8 → 5 → 2 → Resoconto delle mod** trovi il numero di pacchi in attesa di verifica.
 
 Le tabelle condivise modificate dall’host si applicano anche se il colpo finale è di un compagno. Il filtro copre i nuovi rilasci dalle tabelle riconosciute di nemici, casse, armadietti, cassonetti e mucchi di rifiuti. Protegge ricompense e rilasci di missione individuati. Gli oggetti lasciati dai giocatori, le armi già equipaggiate dai nemici e le tabelle sconosciute possono conservare la rarità originale. Non viene eliminato l’equipaggiamento già a terra o nello zaino. Per verificare la copertura apri **Missioni e gestione mod → Stato delle mod e registro → Resoconto delle mod**.

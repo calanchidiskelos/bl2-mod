@@ -123,6 +123,15 @@ class BridgeTests(unittest.TestCase):
         self.assertIsNone(calls[0][1](self.pc,args,None,None))
         self.runtime.end_pickup.assert_called_once()
 
+    def test_native_sharing_only_observes_the_request(self):
+        owner,args = object(),Record()
+        self.runtime.sharing_note.return_value = "Condivisione munizioni · compagni nella richiesta di BL2 2/3."
+        hook = self.events["CloneAndGiveToCoopPawns"]
+        self.assertIsNone(hook(owner,args,None,None))
+        self.runtime.sharing_note.assert_called_once_with(self.ui._pc,owner,args)
+        self.log.info.assert_called_with("BL2 Mod | "+self.runtime.sharing_note.return_value)
+        self.runtime.begin_pickup.assert_not_called()
+
     def test_chat_fallbacks_only_use_an_engine_supplied_controller(self):
         guest = Record(Class=Record(Name="WillowPlayerController"))
         pri = Record(Class=Record(Name="WillowPlayerReplicationInfo"),Owner=guest)

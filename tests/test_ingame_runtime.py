@@ -147,6 +147,44 @@ class RuntimeTest(unittest.TestCase):
         self.assertTrue(self.app.close(timeout=0))
         self.assertFalse(self.app.request("farm",rt.engine.FarmSettings()))
 
+    def test_sharing_diagnostic_counts_each_teammate_once_and_never_grants_a_copy(self):
+        host,guest,third = Mock(),Mock(),Mock()
+        group = [SimpleNamespace(Owner=c) for c in (host,guest,third)]
+        pack = Mock(bIsMissionItem=False,bIsMissionDirector=False,bCostsToPickUp=False,
+                    WorldInfo=host.WorldInfo)
+        pack.Class.Name = "WillowPickup"
+        item = pack.Inventory
+        item.Class.Name = "WillowUsableItem"
+        name = item.DefinitionData.ItemDefinition._path_name
+        args = SimpleNamespace(Pickup=SimpleNamespace(Object=pack),CoopPawns=[guest.Pawn,host.Pawn,host.Pawn])
+        self.app._role = "host"
+        note = lambda: self.app.sharing_note(lambda:host,guest,args)
+        self.assertIsNone(note())
+        self.app._collect_for = (1,2,3,4)
+        with patch.object(rt.container_loot,"_current",return_value=True), \
+                patch.object(rt.container_loot,"_roster",return_value=group):
+            for name.return_value,category in (("GD_Currency.A_Item.Currency","valute"),
+                                               ("GD_Currency.A_Item.EridiumBar","eridio"),
+                                               ("GD_Ammodrops.Pickups.AmmoDrop_Rocket_Launcher","munizioni"),
+                                               ("GD_BuffDrinks.A_Item.BuffDrink_HealingRegen","cure")):
+                self.assertEqual(note(),f"Condivisione {category} · compagni nella richiesta di BL2 1/2.")
+                self.assertIsNone(note())
+            args.CoopPawns = [host.Pawn,third.Pawn]
+            self.assertIn("2/2",note())
+            name.return_value = "unknown"
+            args.CoopPawns = []
+            self.assertIsNone(note())
+            name.return_value = "GD_Currency.A_Item.Currency"
+            pack.bIsMissionItem = True
+            self.assertIsNone(note())
+            pack.bIsMissionItem = False
+            self.assertIn("0/2",note())
+            args.Pickup = None
+            self.assertIsNone(note())
+        for pc in (host,guest,third):
+            pc.PickupPickupable.assert_not_called()
+            pc.CloneAndGiveToCoopPawns.assert_not_called()
+
     def test_dialog_skip_only_on_game_thread_and_cancelled_by_off_stop_and_close(self):
         pc = Mock()
         dialog = self.app._dialog = Mock()

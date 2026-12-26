@@ -13,6 +13,7 @@ _COOLDOWN = 2.
 _SCAN = 48
 _MAX_ATTEMPTS = 3
 _RADIUS = 512.
+_SHARE_RANGE = 262144.
 _AMMO = frozenset(path for path in auto_collect._ALLOWED if path.startswith("gd_ammodrops."))
 _RESERVE_LIMIT = 64
 _LIFETIME = 120.
@@ -210,9 +211,12 @@ def _eligible(pc,pickup,radius,*,host=None,waiting=None):
         return False
     denied = pickup.DenyPickupAttempt(pc)
     room = pc.HasRoomInInventoryFor(pickup)
-    # Even a permitted request can leave the real pack untouched.
-    if waiting is not None and path in _AMMO and type(room) is bool and type(denied) is bool:
-        waiting.append((path,item))
+    if waiting is not None and type(room) is bool and type(denied) is bool:
+        # A permitted ammo request can fail silently. For other resources only
+        # try a teammate on rejection, and respect private currency definitions.
+        if path in _AMMO or ((denied or not room) and (
+                path in _HEALING or getattr(item.DefinitionData.ItemDefinition,"bUseCoopRange",None) is True)):
+            waiting.append((path,item))
     return denied is False and room is True
 
 
@@ -254,6 +258,31 @@ class PartyPickup:
     def __init__(self):
         self.stack = []
 
+    @staticmethod
+    def _set(changes,obj,attr,old,value):
+        if getattr(obj,attr)!=old:
+            raise ValueError
+        changes.append((obj,attr,old,value))
+        setattr(obj,attr,value)
+        if getattr(obj,attr)!=value:
+            raise ValueError
+
+    @staticmethod
+    def _restore(changes):
+        # A setter can raise after writing. Retain failed entries for end()
+        # when rolling back an incomplete setup, and never undo a foreign edit.
+        for index in reversed(range(len(changes))):
+            obj,attr,old,value = changes[index]
+            try:
+                if getattr(obj,attr)==value:
+                    setattr(obj,attr,old)
+                    if getattr(obj,attr)!=old:
+                        continue
+                del changes[index]
+            except Exception:
+                continue
+        return not changes
+
     def begin(self,get_pc,identity,player,pickup):
         changes = []
         self.stack.append(changes)
@@ -267,65 +296,65 @@ class PartyPickup:
             if not source:
                 return
             path,item,_ = source
-            if (path not in _AMMO and path not in _HEALING
-                    or item.MissionDenyPickup() is not False or pickup.Pickupable_IsEnabled() is not True):
-                return
-            members = _roster(host)
-            if not members or not any(pri.Owner==player for pri in members):
-                return
-            if player!=host and not any(owner==player for owner,_ in _collectors(host)):
+            if item.MissionDenyPickup() is not False or pickup.Pickupable_IsEnabled() is not True:
                 return
             gri = host.WorldInfo.GRI
             if any(getattr(gri,"PotentialDuels",())) or any(getattr(gri,"ActiveDuels",())):
                 return
             definition = item.DefinitionData.ItemDefinition
             flag = getattr(definition,"bUseCoopRange",None)
-            if type(flag) is not bool:
+            if type(flag) is not bool or (not flag and path not in _HEALING and path not in _AMMO):
                 return
-            # Keep distance changes local to this controller and this call.
-            # Do not change PlayerInteractionDistance or pull in distant loot.
-            before = player.CoopRange
-            if not isfinite(before) or before<=0:
+            # BL2 may check either end of a shared pickup. Expand only the
+            # active controllers for this call, never the interaction radius.
+            ranges = []
+            for owner,guest in _collectors(host):
+                if guest is None:
+                    pri = owner.PlayerReplicationInfo
+                    if (pri.bGFxMenuOpen or pri.bIsSaving or not pri.bSaveGameLoaded
+                            or pri.bIsSpectator or pri.bOnlySpectator or pri.bBot
+                            or pri.bIsInactive or pri.bFromPreviousLevel
+                            or getattr(owner,"bReturningToMenu",False)):
+                        continue
+                before = getattr(owner,"CoopRange",None)
+                if type(before) in (float,int) and isfinite(before) and before>0:
+                    ranges.append((owner,before))
+            if len(ranges)<2 or not any(owner==player for owner,_ in ranges):
                 return
             if not flag:
-                changes.append((definition,"bUseCoopRange",False,True))
-                definition.bUseCoopRange = True
-            if before<262144.:
-                changes.append((player,"CoopRange",before,262144.))
-                player.CoopRange = 262144.
+                self._set(changes,definition,"bUseCoopRange",False,True)
+            for owner,before in ranges:
+                if before<_SHARE_RANGE:
+                    self._set(changes,owner,"CoopRange",before,_SHARE_RANGE)
         except Exception:
-            # Optional SDK properties can be absent or read-only. Preserve BL2's
-            # ordinary pickup and let the paired cleanup restore any first change.
-            return
+            self._restore(changes)
 
     def end(self):
-        if not self.stack:
-            return
-        failed = False
-        for obj,attr,old,value in reversed(self.stack.pop()):
-            try:
-                if getattr(obj,attr)==value:
-                    setattr(obj,attr,old)
-                    failed |= getattr(obj,attr)!=old
-            except Exception:
-                failed = True
-        if failed:
+        if self.stack and not self._restore(self.stack.pop()):
             raise ValueError("Ripristino della condivisione non confermato.")
 
     def take(self,get_pc,identity,player,pickup,expected=None,slot=None):
         # SDK-initiated calls may not fire hooks. Nested guards are idempotent.
+        if self.stack:
+            return False
         if expected is None:
             expected = pickup.Inventory
         self.begin(get_pc,identity,player,pickup)
         try:
             # Eligibility and sharing invoke native callbacks. A different item
             # or an already claimed pack must never reach the pickup request.
+            if (expected is None or pickup.Inventory!=expected or expected.MissionDenyPickup() is not False
+                    or pickup.Pickupable_IsEnabled() is not True or not _current(get_pc(),identity)):
+                return False
             source = _resource(player,pickup)
             if not source or source[1]!=expected:
                 return False
             if slot is not None:
                 live = get_pc().GetWillowGlobals().PickupList
-                if slot>=len(live) or live[slot]!=pickup:
+                # Earlier requests can compact the snapshot by at most two
+                # ordinary removals. Defer any wider reordering to a new scan.
+                if not any(live[i]==pickup for i in range(min(slot,len(live)-1),
+                                                         max(-1,slot-_MAX_ATTEMPTS),-1)):
                     return False
             player.PickupPickupable(pickup,False)
             return True
@@ -543,7 +572,7 @@ class ContainerLoot:
                 if deferred and deferred[2] in _AMMO:
                     self._hold(key,pickup,*deferred,now)
                 self._retry[key] = now+_COOLDOWN
-                if not self.party.take(get_pc,identity,player,pickup,expected,slot if pending else None):
+                if not self.party.take(get_pc,identity,player,pickup,expected,slot):
                     self._retry.pop(key,None)
                     self._reserve.pop(key,None)
                     continue

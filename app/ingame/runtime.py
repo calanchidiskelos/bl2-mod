@@ -10,6 +10,7 @@ from queue import Empty, SimpleQueue
 from threading import Event, Lock, Thread
 from time import monotonic
 
+import auto_collect
 import bl2_sdk
 import deathtrap
 import engine
@@ -20,6 +21,7 @@ import steam_bl2
 import teleport
 from deathtrap import PatchError
 from .fast_travel import FastTravel, HostMenu
+from . import container_loot
 from .container_loot import ContainerLoot
 from .dialog_skip import DialogSkip
 from .enemy_drops import EnemyDrops
@@ -154,6 +156,7 @@ class Runtime:
         self._party_session = self._party_resume = None
         self._guest_result = None
         self._containers = ContainerLoot(weak)
+        self._sharing_seen = set()
         self._enemy_drops = EnemyDrops()
         self._drop_rules = None
         self._entry = None
@@ -462,6 +465,45 @@ class Runtime:
 
     def end_pickup(self):
         self._containers.party.end()
+
+    def sharing_note(self,get_pc,player,args):
+        """Observe BL2's native recipient list. This is not proof of an inventory credit."""
+        if self._role!="host" or not self._collect_for or self._closing or self._stopping:
+            return
+        try:
+            host = get_pc()
+            if not container_loot._current(host,self._collect_for):
+                return
+            pickup = args.Pickup
+            if not hasattr(pickup,"Class"):
+                pickup = pickup.Object
+            item = pickup.Inventory
+            if (pickup.Class.Name!="WillowPickup" or pickup.WorldInfo!=host.WorldInfo
+                    or item.Class.Name!="WillowUsableItem" or pickup.bIsMissionItem
+                    or pickup.bIsMissionDirector or pickup.bCostsToPickUp):
+                return
+            path = item.DefinitionData.ItemDefinition._path_name().casefold()
+            if path not in auto_collect._ALLOWED:
+                return
+            group = container_loot._roster(host)
+            if not group or len(args.CoopPawns)>len(group):
+                return
+            controllers = [pri.Owner for pri in group]
+            if player not in controllers:
+                return
+            targets = [c.Pawn for c in controllers if c!=player and c.Pawn is not None]
+            count = sum(p in args.CoopPawns for p in targets)
+            category = ("munizioni" if path in container_loot._AMMO else
+                        "cure" if path in container_loot._HEALING else
+                        "eridio" if path in auto_collect._ERIDIUM else "valute")
+            key = category,count,len(group)
+            if key not in self._sharing_seen:
+                self._sharing_seen.add(key)
+                return (f"Condivisione {category} · compagni nella richiesta di BL2 "
+                        f"{count}/{len(group)-1}.")
+        except Exception:
+            # A freed pickup or unknown interface layout must never block play.
+            return
 
     def _set_dialog_skip(self,enabled):
         self._dialog_skip = enabled

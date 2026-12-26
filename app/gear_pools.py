@@ -53,7 +53,11 @@ _NEST = "gd_itempools.treasure_nestpools.pool_nest_items"
 _GEAR = "gd_itempools.generalitempools.pool_gunsandgear"
 _GROUP_GEAR = _GEAR+"dropnumplayersplusone"
 _BLUE_GEAR = "gd_itempools.enemydroppools.pool_gunsandgear_04_rare"
-_SOURCES = {*_LOCKERS,_DUMPSTER,_NEST,_GEAR,_GROUP_GEAR,_BLUE_GEAR}
+_WEAPON_DRAWS = {_WEAPONS+"all_"+tier:tier for tier in
+                 ("01_common","02_uncommon","04_rare","05_veryrare")}
+_WEAPON_ROWS = (("pistols",100.),("assaultrifles",80.),("smg",80.),
+                ("shotguns",80.),("sniperrifles",55.),("launchers",20.))
+_SOURCES = {*_LOCKERS,_DUMPSTER,_NEST,_GEAR,_GROUP_GEAR,_BLUE_GEAR,*_WEAPON_DRAWS}
 _SHARES = {"03_rare":50, "04_rare":50, "04_veryrare":35, "05_veryrare":35,
            "05_veryrare_alien":35, "05_legendary":15, "06_legendary":15,
            "07_legendarypluspearl":15}
@@ -398,6 +402,59 @@ def _accessories(s,cls,sources,filtered,guard):
     return tuple(changes),tuple(links)
 
 
+@dataclass(frozen=True)
+class _LauncherMix:
+    """One family choice inside a fixed rarity. Its children are read-only."""
+    table: enemy_loot._Table
+    children: tuple
+
+    def _scale(self,s,i):
+        child = self.children[i]
+        child.verify(s,self.table.cls)
+        ptr,bal,base,att,init,scale,flags = self.table.row(s,i)
+        _check(s._uint(child.ptr+0x4C)==4 and (ptr,bal,base,att,init,flags)==(
+            child.ptr,0,_WEAPON_ROWS[i][1],0,0,1))
+        return scale
+
+    def slot(self,s,row):
+        # Rollback depends only on our row, not on subsequent edits to siblings.
+        self.table.verify(s)
+        _check(row==5 and s._uint(self.table.ref.ptr+0x4C)==4)
+        return self.table.header[0]+row*_STRIDE+_SCALE,self._scale(s,row)
+
+    def verify(self,s,guard,expected):
+        ptr = self.table.ref.ptr
+        _check(ptr not in guard.blocked and self.slot(s,5)[1]==expected
+               and s._unpack("fIIf",ptr+_QUANTITY)==(1.,0,0,1.)
+               and all(self._scale(s,i)==1. for i in range(5)))
+
+
+def _launcher_changes(s,sources,guard):
+    if _WEAPON_DRAWS.keys().isdisjoint(sources):
+        return ()
+    try:
+        cls = _layout(s)
+        enemy_loot._layout(s,cls)
+    except (KeyError,*live._ERRORS):
+        return ()
+    changes = []
+    for key,tier in _WEAPON_DRAWS.items():
+        index,ptr = sources.get(key,(0,0))
+        if not ptr or ptr in guard.blocked:
+            continue
+        try:
+            table = enemy_loot._Table.read(s,ptr,cls)
+            _check(table.ref.index==index and table.ref.name==key and table.header[1]==6)
+            children = tuple(enemy_loot._child(s,table,i,_WEAPONS+family+"_"+tier)
+                             for i,(family,_) in enumerate(_WEAPON_ROWS))
+            mix = _LauncherMix(table,children)
+            mix.verify(s,guard,1.)
+            changes.append(_Change(mix,5,1.,4.))
+        except (KeyError,*live._ERRORS):
+            continue
+    return tuple(changes)
+
+
 def _weapon_pools(s, changes, current):
     # Compare managed rows with the new scales and other rows with their originals.
     pools = {c.pool.ptr:c.pool for c in changes if _weapons(c.pool.name)}
@@ -468,6 +525,7 @@ class GearPools:
         self._guard = None
         self._changed = []
         self._mix = []
+        self._launchers = []
         self._money = []
         self._big_cash = []
         self._ammo = []
@@ -500,6 +558,8 @@ class GearPools:
                 parts.append(f"Casse e granate · {len(regular)} tabelle")
             if self._mix:
                 parts.append(f"Reliquie e mod di classe · {len(self._mix)//2} tabelle, livello richiesto invariato")
+            if self._launchers:
+                parts.append(f"Lanciarazzi · peso 80 in {len(self._launchers)}/4 tabelle")
             if _DUMPSTER in self._lockers:
                 guns = _containers_verified(s,weapons,self._lockers,dumpster=True)
                 parts.append("Armi nei cassonetti ✓" if guns else "Armi nei cassonetti parziali")
@@ -555,6 +615,8 @@ class GearPools:
             # Link.current already verifies the redirected relic row at its new weight.
             if change.row==3:
                 _check(change.pool.slot(s,3)[1]==change.wanted)
+        for change in self._launchers:
+            change.pool.verify(s,self._guard,change.wanted)
 
     def _apply_scales(self,s,changes,player,owned):
         for change in changes:
@@ -608,6 +670,7 @@ class GearPools:
                     lockers = {}
                     guard = mission_loot.Guard.scan(s,player[2])
                     changes = plan(s, quantity, blue, lockers,guard)
+                    launchers = _launcher_changes(s,lockers,guard) if blue else ()
                     # The verified enemy lists also feed the per-kill resource
                     # multiplier, even if no gear selector needs an edit.
                     money = standard_money.plan(s,guard) if quantity>1 and blue else ()
@@ -624,12 +687,14 @@ class GearPools:
                     _check(live.authority(s) == player)
                     count = live.party_size(s,player)
                     target = live.group_multiplier(quantity,count)
-                if not changes and not money:
+                if not changes and not money and not launchers:
                     return "Nessuna tabella compatibile. Bottino invariato."
                 with live._session(steam["folder"], change=True) as s:
                     _check(owner == _process(s) and player == live.authority(s)
                            and live.party_size(s,player) == count)
-                    _layout(s)
+                    cls = _layout(s)
+                    if launchers:
+                        enemy_loot._layout(s,cls)
                     _check(guard.verify(s,player[2]) is guard)
                     self._guard = guard
                     self._folder, self._owner, self._player = steam["folder"],owner,player
@@ -645,6 +710,10 @@ class GearPools:
                         change.switch(s, owned=self._changed, player=player)
                     for change in mix:
                         change.switch(s,owned=self._mix,player=player)
+                    for change in launchers:
+                        change.pool.verify(s,guard,change.original)
+                        _check(s._uint(player[2]+0x420)==guard.level)
+                        change.switch(s,owned=self._launchers,player=player)
                     if links:
                         enemy_loot._layout(s,_layout(s))
                         self._apply_links(s,links,player)
@@ -729,7 +798,7 @@ class GearPools:
                             link.switch(s,undo=True)
                         except (KeyError,*live._ERRORS):
                             status = _RESTART
-                    for change in reversed(self._mix):
+                    for change in reversed(self._mix+self._launchers):
                         try:
                             change.switch(s,True)
                         except (KeyError,*live._ERRORS):
