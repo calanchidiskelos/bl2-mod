@@ -66,7 +66,7 @@ class Fixture:
         finally:
             del self.handles[pid]
 
-    def launch(self, steam):
+    def launch(self, steam, *, window=None):
         assert self.locked and self.handles == {100: _STEAM}
         assert steam == _STEAM and not self.games
         self.starts += 1
@@ -102,9 +102,9 @@ class MonitorTests(unittest.TestCase):
         self.assertIn(_EXE, self.win.handles.values())
         self.calls.append(("ended",))
 
-    def watch(self):
+    def watch(self, **options):
         result = sw.watch(_EXE, self.win, self.messages.append,
-                          on_started=self.started, on_ended=self.ended)
+                          on_started=self.started, on_ended=self.ended, **options)
         self.assertFalse(self.win.locked)
         self.assertFalse(self.win.handles)
         return result
@@ -117,6 +117,25 @@ class MonitorTests(unittest.TestCase):
         self.assertIn("normalmente", self.messages[-1])
         self.assertEqual(self.calls, [("started", 101), ("ended",)])
         self.assertEqual(self.win.waits, [1, 1])
+
+    def test_window_size_survives_crash_restart(self):
+        self.win.exits = [_CRASH, 0]
+        self.assertTrue(self.watch(window=(1280, 720)))
+        self.assertEqual(self.launch.call_count, 2)
+        for step in self.launch.call_args_list:
+            self.assertEqual(step.args, (_STEAM,))
+            self.assertEqual(step.kwargs, {"window": (1280, 720)})
+        self.assertEqual(self.calls, [("started", 101), ("ended",), ("started", 102), ("ended",)])
+
+    def test_refuse_invalid_window_before_steam_lookup(self):
+        for window in ((1920, 1080), (1280, 540), (960, 540.0), [800, 600], False, (),
+                       (1280,), (1280, 720, 0), ("1280 -NoSound", 720)):
+            with self.subTest(window=window):
+                self.assertFalse(self.watch(window=window))
+                self.assertIn("Risoluzione", self.messages[-1])
+        self.steam.assert_not_called()
+        self.launch.assert_not_called()
+        self.assertFalse(self.calls)
 
     def test_only_confirmed_crashes_get_a_fresh_pid_and_callbacks(self):
         self.win.exits = [_CRASH, 0xE06D7363, 0]
@@ -262,6 +281,21 @@ class LocalChecks(unittest.TestCase):
                          ([str(_STEAM), "-applaunch", "49520", "-NoLauncher", "-NoStartupMovies"],))
         self.assertFalse(start.call_args.kwargs.get("shell"))
         self.assertEqual(start.call_args.kwargs["cwd"], _STEAM.parent)
+
+    def test_windowed_steam_arguments_are_limited_to_supported_sizes(self):
+        with patch.object(sw.subprocess, "Popen") as start, \
+                patch.object(sw.subprocess, "CREATE_NO_WINDOW", 0x08000000, create=True):
+            for width, height in ((1280, 720), (960, 540), (800, 600)):
+                with self.subTest(width=width, height=height):
+                    sw._launch(_STEAM, window=(width, height))
+                    self.assertEqual(start.call_args.args, ([
+                        str(_STEAM), "-applaunch", "49520", "-NoLauncher", "-NoStartupMovies",
+                        "-Windowed", f"-ResX={width}", f"-ResY={height}", "-NoSplash"],))
+                    self.assertFalse(start.call_args.kwargs.get("shell"))
+                    self.assertEqual(start.call_args.kwargs["cwd"], _STEAM.parent)
+            with self.assertRaises(sw._Refused):
+                sw._launch(_STEAM, window=("1280 -NoSound", 720))
+            self.assertEqual(start.call_count, 3)
 
     def test_handle_image_and_same_windows_session_required(self):
         win = object.__new__(sw._Windows)

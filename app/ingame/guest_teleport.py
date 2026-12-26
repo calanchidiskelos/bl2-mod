@@ -10,7 +10,7 @@ from . import lobby
 from .coop import guest_pawn, valid_size
 
 
-_COMMAND = re.compile(r"!tp(?: (lista(?: [1-9])?|[1-9][0-9]?))?",re.ASCII|re.I)
+_COMMAND = re.compile(r"!tp(?: (lista(?: [1-9])?|alleati|[1-9][0-9]?))?",re.ASCII|re.I)
 _TTL = 35.
 _PAGE = 4
 _REPLIES = {
@@ -22,9 +22,14 @@ _REPLIES = {
     "selection":"Selezione non valida o scaduta. Scrivi !tp lista.",
     "changed":"Destinazione cambiata. Scrivi !tp lista.",
     "empty":"Nessun arrivo verificato. Riprova a piedi con !tp lista.",
+    "alone":"Nessun compagno disponibile. Riprova con !tp alleati quando è fermo a piedi.",
+    "stale":"Il compagno si è mosso o non è più disponibile. Scrivi !tp alleati.",
+    "near":"Sei già vicino a questo compagno.",
+    "joined":"Teletrasporto eseguito vicino al compagno.",
     "scan":"Verifica delle destinazioni non riuscita. Riprova.",
     "collision":"Arrivo occupato o non raggiungibile.",
     "done":"Teletrasporto eseguito.",
+    "adjusted":"Teletrasporto eseguito in un punto libero vicino all’arrivo.",
     "error":"Operazione non confermata. Controlla la partita prima di riprovare.",
 }
 _NOTES = {
@@ -35,11 +40,20 @@ _NOTES = {
     "session":"Sessione o giocatore cambiato.",
     "failed":"Risposta privata non inviata.",
     "list":"Elenco inviato al giocatore.",
+    "refused":"BL2 ha rifiutato il punto di arrivo.",
+    "unknown":"Esito di SetLocation non riconosciuto. Nessun altro tentativo.",
 }
 
 
 class _Moving(Exception):
     pass
+
+
+@dataclass(frozen=True)
+class _Ally:
+    identity: tuple
+    position: tuple
+    size: tuple
 
 
 @dataclass(frozen=True)
@@ -50,7 +64,7 @@ class Request:
     guest: tuple
     origin: tuple
     action: str
-    selected: tuple = ()
+    selected: tuple | _Ally = ()
 
 
 def _xyz(vector):
@@ -88,6 +102,168 @@ def _check(pc,owner,session):
 
 def _token(point):
     return point.key,tuple(point.position),tuple(point.landing)
+
+
+def _walking(pawn):
+    physics = pawn.Physics
+    physics = getattr(physics,"value",physics)
+    if (isinstance(physics,bool) or physics!=1 or getattr(pawn,"DrivenVehicle",None) is not None
+            or not dist(_xyz(pawn.Velocity),(0,0,0))<8):
+        return
+    height,radius = pawn.GetCollisionHeight(),pawn.GetCollisionRadius()
+    if 35<=height<=140 and 20<=radius<=70:
+        return height,radius
+
+
+def _ally(pc,owner,pri):
+    """No SDK objects, player names or list indexes survive as authorization."""
+    try:
+        target = pri.Owner
+        if (pri==owner.PlayerReplicationInfo or target==owner or pri.Class.Name!="WillowPlayerReplicationInfo"
+                or not pri.bSaveGameLoaded or pri.bIsSaving or pri.bGFxMenuOpen
+                or pri.InjuredState or pri.InjuredDeadState or target.bReturningToMenu
+                or target.TradeManager is not None or target.PlayerReplicationInfo!=pri
+                or target.Class.Name!="WillowPlayerController" or target.WorldInfo!=pc.WorldInfo
+                or target.bDeleteMe or (target==pc)!=(pri==pc.PlayerReplicationInfo)):
+            return
+        pawn = target.Pawn
+        if (pawn is None or pawn==owner.Pawn or pawn.Class.Name!="WillowPlayerPawn" or pawn.bDeleteMe
+                or pawn.Controller!=target or pawn.PlayerReplicationInfo!=pri
+                or pawn.WorldInfo!=pc.WorldInfo or pawn.InjuredState or not pawn.GetHealth()>0):
+            return
+        identity = tuple(map(lobby._addr,(pri,target,pawn)))
+        position,size = _xyz(pawn.Location),_walking(pawn)
+        if all(identity) and size and teleport._vector(position):
+            return _Ally(identity,position,size)
+    except Exception:
+        # A departing or partially loaded teammate must not hide map destinations.
+        return
+
+
+def _allies(pc,owner):
+    # Keep the nine pages of map destinations (1-36) independent of the roster.
+    number = 91
+    for pri in lobby._members(pc):
+        if pri==owner.PlayerReplicationInfo:
+            continue
+        host = pri==pc.PlayerReplicationInfo
+        if not host:
+            number += 1
+        token = _ally(pc,owner,pri)
+        if token is None:
+            continue
+        name = getattr(pri,"PlayerName","")
+        clean = "".join(c for c in name[:64] if c.isalnum() or c in " ._-").strip()[:16] if type(name) is str else ""
+        yield (91 if host else number), ("Host "+clean if host else clean or "Alleato").strip(), token
+
+
+def _resolve(pc,owner,selected):
+    for pri in lobby._members(pc):
+        if lobby._addr(pri)==selected.identity[0]:
+            live = _ally(pc,owner,pri)
+            if (live and live.identity==selected.identity and live.size==selected.size
+                    and dist(live.position,selected.position)<16):
+                return live
+
+
+def _ground(pawn,start,depth):
+    """World-only trace. A passing actor is not a landing surface."""
+    end = copy(start)
+    end.Z -= depth
+    hit = pawn.Trace(copy(start),copy(start),end,start,False)
+    if (isinstance(hit,tuple) and len(hit)>=3 and hit[0] is not None and .9<=hit[2].Z<=1.01
+            and dist(_xyz(hit[1])[:2],_xyz(start)[:2])<2 and end.Z<=hit[1].Z<=start.Z):
+        return hit[1].Z
+
+
+def _beside(pc,pawn,target,size):
+    """Find one walkable berth beside the ally. Never attempt speculative moves."""
+    height,radius = size
+    tall,wide = target.size
+    center = copy(pawn.Location)
+    center.X,center.Y,center.Z = target.position
+    extent = copy(center)
+    extent.X,extent.Y,extent.Z = radius,radius,height
+    gap = radius+wide+44.
+    floor = center.Z-tall
+    for dx,dy in ((1,0),(-1,0),(0,1),(0,-1),(.707,.707),(-.707,-.707),(-.707,.707),(.707,-.707)):
+        probe = copy(center)
+        probe.X,probe.Y,probe.Z = center.X+dx*gap,center.Y+dy*gap,floor+height+32
+        z = _ground(pawn,probe,height+64)
+        if z is None or abs(z-floor)>24:
+            continue
+        probe.Z = z+height+10
+        expected = _xyz(probe)
+        result = pawn.FindSpot(extent,probe)
+        if not isinstance(result,tuple) or len(result)!=2 or type(result[0]) is not bool:
+            return
+        if not result[0]:
+            continue
+        spot = result[1]
+        pos = _xyz(spot)
+        if (not teleport._vector(pos) or dist(pos,expected)>12
+                or pawn.FastTrace(spot,center) is not True):
+            continue
+        # Avoid other party members even if FindSpot only checks world geometry.
+        bodies = (getattr(pri.Owner,"Pawn",None) for pri in lobby._members(pc)
+                  if lobby._addr(pri)!=target.identity[0])
+        if any(p is not None and p!=pawn and dist(_xyz(p.Location)[:2],pos[:2])<radius+76 for p in bodies):
+            continue
+        # Check the footprint as well as the center to avoid ledges and drops.
+        for x,y in ((0,0),(radius,0),(-radius,0),(0,radius),(0,-radius)):
+            edge = copy(spot)
+            edge.X,edge.Y = spot.X+x,spot.Y+y
+            surface = _ground(pawn,edge,height+32)
+            if surface is None or not height-2<=spot.Z-surface<=height+28:
+                break
+        else:
+            return spot
+
+
+def _nearby(pawn,point):
+    """Ask UE3 for nearby clearance without moving anyone or changing collision."""
+    if not callable(getattr(pawn,"FindSpot",None)):
+        return
+    height,radius = pawn.GetCollisionHeight(),pawn.GetCollisionRadius()
+    if not (35<=height<=140 and 20<=radius<=70):
+        return
+    extent = copy(pawn.Location)
+    extent.X,extent.Y,extent.Z = radius,radius,height
+    anchor = copy(pawn.Location)
+    anchor.X,anchor.Y,anchor.Z = point.landing
+    # A marker may sit just below the available headroom for the guest's
+    # cylinder. Probe at most twice. Neither probe performs a teleport.
+    for lift in (0.,24.):
+        probe = copy(anchor)
+        probe.Z += lift
+        result = pawn.FindSpot(extent,probe)
+        if not isinstance(result,tuple) or len(result)!=2 or type(result[0]) is not bool:
+            return
+        if not result[0]:
+            continue
+        spot = result[1]
+        pos = _xyz(spot)
+        if not teleport._vector(pos):
+            return
+        if dist(pos,point.landing)<1:
+            continue
+        # Never shift a reviewed mission route sideways. Only a station can
+        # use a nearby berth, still within the bounds of its pedestrian exit.
+        if point.category in ("fast","exit"):
+            if not (100<=dist(pos,point.position)<=700 and abs(pos[2]-point.position[2])<=300):
+                return
+        elif pos[:2]!=point.landing[:2] or pos[2]<point.landing[2]:
+            return
+        if (dist(pos,point.landing)>min(120,2*radius+20) or abs(pos[2]-point.landing[2])>48
+                or (point.radius and dist(pos,point.position)>point.radius)
+                or pawn.FastTrace(spot,anchor) is not True):
+            return
+        # FindSpot checks free space. Also require walkable world geometry
+        # below the proposal, not a pawn or an unsupported drop.
+        floor = _ground(pawn,spot,height+130)
+        if floor is not None and height-2<=pos[2]-floor<=height+125:
+            return spot
+        return
 
 
 class Guests:
@@ -211,6 +387,8 @@ class Guests:
                 return self._reply(pc,owner,"moving")
             if points is None:
                 return self._reply(pc,owner,"scan")
+            if isinstance(job.selected,_Ally):
+                return self._join(pc,owner,pawn,job,snapshot)
             ready = [p for p in points if type(p) is teleport.Point and p.allowed and not p.notice
                      and p.kind!="Passaggio di Tannis" and teleport._vector(p.landing)]
             if job.selected:
@@ -227,14 +405,36 @@ class Guests:
             # Normal UE3 collision handling can reject the move. No raw writes.
             dest = copy(pawn.Location)
             dest.X,dest.Y,dest.Z = ready[0].landing
-            if pawn.SetLocation(dest) is not True:
-                return self._reply(pc,owner,"collision")
+            moved = pawn.SetLocation(dest)
+            alternate = None
+            if moved is False:
+                self.note("refused")
+                # Never repeat after even a partial move or a stale session.
+                if self._session is not job.session or guest_pawn(pc,job.guest)!=pawn:
+                    self.note("session")
+                    return
+                if _check(pc,owner,job.session)!=snapshot:
+                    return self._reply(pc,owner,"error")
+                spot = _nearby(pawn,ready[0])
+                if spot is None:
+                    return self._reply(pc,owner,"collision")
+                if (self._session is not job.session or not 0<=monotonic()-job.when<6.
+                        or _check(pc,owner,job.session)!=snapshot):
+                    return self._reply(pc,owner,"blocked")
+                alternate = _xyz(spot)
+                moved = pawn.SetLocation(spot)
+            if moved is not True:
+                if moved is False and _xyz(pawn.Location)==snapshot[2]:
+                    return self._reply(pc,owner,"collision")
+                self.note("unknown")
+                return self._reply(pc,owner,"error")
             if guest_pawn(pc,job.guest)!=pawn:
                 self.note("session")
                 return
-            if dist(_xyz(pawn.Location),ready[0].landing)<150:
+            if (dist(_xyz(pawn.Location),ready[0].landing)<150
+                    and (alternate is None or dist(_xyz(pawn.Location),alternate)<5)):
                 owner.ClientSetLocation(pawn.Location,owner.Rotation)
-                return self._reply(pc,owner,"done")
+                return self._reply(pc,owner,"adjusted" if alternate else "done")
             self._reply(pc,owner,"error")
         except _Moving:
             self._reply(pc,owner,"moving")
@@ -245,21 +445,65 @@ class Guests:
             else:
                 self._reply(pc,owner,"error")
 
+    def _join(self,pc,owner,pawn,job,snapshot):
+        target = _resolve(pc,owner,job.selected)
+        if target is None:
+            return self._reply(pc,owner,"stale")
+        if dist(snapshot[2],target.position)<256:
+            return self._reply(pc,owner,"near")
+        size = _walking(pawn)
+        if not size:
+            return self._reply(pc,owner,"blocked")
+        spot = _beside(pc,pawn,target,size)
+        if self._session is not job.session or guest_pawn(pc,job.guest)!=pawn:
+            self.note("session")
+            return
+        if spot is None:
+            return self._reply(pc,owner,"collision")
+        if (_check(pc,owner,job.session)!=snapshot or _walking(pawn)!=size
+                or not 0<=monotonic()-job.when<6.):
+            return self._reply(pc,owner,"blocked")
+        if _resolve(pc,owner,job.selected)!=target:
+            return self._reply(pc,owner,"stale")
+        expected = _xyz(spot)
+        moved = pawn.SetLocation(spot)
+        if guest_pawn(pc,job.guest)!=pawn:
+            self.note("session")
+            return
+        if moved is False and _xyz(pawn.Location)==snapshot[2]:
+            return self._reply(pc,owner,"collision")
+        if moved is not True or not dist(_xyz(pawn.Location),expected)<5:
+            return self._reply(pc,owner,"error")
+        owner.ClientSetLocation(pawn.Location,owner.Rotation)
+        self._reply(pc,owner,"joined")
+
     def _offer(self,pc,owner,job,points):
         page = int(job.action[-1]) if job.action.startswith("lista ") else 1
         start = (page-1)*_PAGE
-        shown = points[start:start+_PAGE]
-        if not shown:
-            return self._reply(pc,owner,"empty")
+        only = job.action=="alleati"
+        shown = [] if only else points[start:start+_PAGE]
+        allies = sorted(_allies(pc,owner)) if page==1 else []
+        if not shown and not allies:
+            if page>1 and points:
+                return self._tell(pc,owner,"Pagina vuota. Torna alla prima con !tp lista.")
+            return self._reply(pc,owner,"alone" if only else "empty")
         text = "Scrivi !tp N entro 35 s."
-        if start+_PAGE<len(points) and page<9:
+        if not only and start+_PAGE<len(points) and page<9:
             text += f" Altre mete con !tp lista {page+1}."
+        if not only:
+            text += " Compagni fermi con !tp alleati."
         if not self._tell(pc,owner,text):
             return
+        options = {}
         for i,p in enumerate(shown,start+1):
             label = "".join(c for c in p.label if c.isalnum() or c in " .,-'()")[:63]
             if not self._tell(pc,owner,f"{i} - {label} ({p.distance} unita)"):
                 return
-        self._lists[job.guest] = (monotonic()+_TTL,job.host,
-                                  {i:_token(p) for i,p in enumerate(shown,start+1)})
+            options[i] = _token(p)
+        if allies:
+            text = "Compagni | "+" | ".join(f"{i} - {label}" for i,label,_ in allies)
+            if not self._tell(pc,owner,text):
+                return
+            options.update((i,token) for i,_,token in allies)
+        self._lists[job.guest] = (monotonic()+_TTL,job.host,options)
         self.note("list")

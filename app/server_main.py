@@ -13,6 +13,7 @@ from tkinter.scrolledtext import ScrolledText
 
 from controls import VERSION
 import game_install
+import game_panel
 import server_link
 import server_watch
 import performance_panel
@@ -43,7 +44,7 @@ def _reason(info):
     return ""
 
 
-def _run(job, previous, stop, link, events):
+def _run(job, previous, stop, link, events, window=None):
     """Run file checks and supervision without touching Tk on a worker thread."""
     def log(text):
         events.put(("log", text))
@@ -74,7 +75,7 @@ def _run(job, previous, stop, link, events):
             info = game_install.inspect()
         elif job == "watch" and info["state"] == "current" and not stop.is_set():
             exe = Path(info["path"]) / "Binaries/Win32/Borderlands2.exe"
-            server_watch.watch(exe, stop, log, on_started=started, on_ended=ended)
+            server_watch.watch(exe, stop, log, on_started=started, on_ended=ended, window=window)
             info = game_install.inspect()
     except Exception as exc:
         text = str(exc) if isinstance(exc, ValueError) else _INVALID
@@ -102,7 +103,10 @@ class Server:
         root.title(f"BL2 Mod Server  ·  {VERSION}")
         root.configure(bg=BG)
         root.protocol("WM_DELETE_WINDOW", self.close)
+        self.window = game_panel.resolution(root.winfo_screenwidth(), root.winfo_screenheight())
+        self.in_game = False
         self.layout()
+        self.dock = game_panel.Dock(self.view, self.write) if self.window else None
         self.start("check")
         root.after(100, self.receive)
 
@@ -135,8 +139,10 @@ class Server:
             item.pack(side=side)
             return item
 
-        tk.Frame(root, bg=GOLD, height=px(3), width=px(960)).pack(fill="x")
-        main = row(root, BG, pad=24)
+        self.dashboard = tk.Frame(root, bg=BG)
+        self.dashboard.pack(fill="both", expand=True)
+        tk.Frame(self.dashboard, bg=GOLD, height=px(3), width=px(960)).pack(fill="x")
+        main = row(self.dashboard, BG, pad=24)
         header = row(main, BG)
         label(header, "BL2 MOD", 23, GOLD, True, side="left")
         label(header, f"    /    SERVER    {VERSION}", 15, DIM, True, side="left")
@@ -181,6 +187,10 @@ class Server:
         self.alerts_button = button(activity, "Telegram", self.telegram_panel.show)
         tk.Frame(activity, bg=BG, width=px(10)).pack(side="right")
         button(activity, "Prestazioni", self.performance_panel.show)
+        if self.window:
+            tk.Frame(activity, bg=BG, width=px(10)).pack(side="right")
+            self.game_button = button(activity, "Gioco", lambda: self.page(True))
+            self.game_layout()
         self.telegram_badge = None
         self.log = ScrolledText(main, height=5, width=1, bg=CARD, fg=TEXT, wrap="word",
                                 state="disabled", bd=0, padx=px(13), pady=px(9),
@@ -190,7 +200,58 @@ class Server:
               "Per disattivare le mod usa F8 sul server.", 15, gap=12, width=900)
         root.resizable(False, False)
 
+    def game_layout(self):
+        # Keep the game surface at native resolution, independent of Tk font scaling.
+        w, h = self.window
+        self.game = tk.Frame(self.root, bg=BG)
+        tk.Frame(self.game, height=3, bg=GOLD).pack(fill="x")
+        head = tk.Frame(self.game, bg=BG, height=48)
+        head.pack(fill="x", padx=12)
+        head.pack_propagate(False)
+
+        def caption(parent, text, color, size=14, weight="normal"):
+            return tk.Label(parent, text=text, bg=BG, fg=color, anchor="w",
+                            font=("Segoe UI", -size, weight), padx=0, pady=0)
+
+        caption(head, "BL2 MOD", GOLD, 20, "bold").pack(side="left")
+        caption(head, "    /    GIOCO", TEXT, 15, "bold").pack(side="left")
+        caption(head, f"      {w} × {h}", DIM).pack(side="left")
+        tk.Button(head, text="←  Torna al Monitor", command=lambda: self.page(False),
+                  bg=SOFT, fg=TEXT, activebackground=GOLD, activeforeground=BG,
+                  font=("Segoe UI", -14, "bold"), relief="flat", borderwidth=0,
+                  padx=14, pady=6, cursor="hand2").pack(side="right")
+
+        self.view = tk.Frame(self.game, width=w, height=h, bg=CARD, bd=0, highlightthickness=0)
+        self.view.pack(padx=12)
+        # The same frame and native handle survive all page switches.
+        tk.Label(self.view, text="In attesa della finestra di Borderlands 2…",
+                 bg=CARD, fg=DIM, font=("Segoe UI", -17)).place(relx=.5, rely=.5, anchor="center")
+
+        foot = tk.Frame(self.game, bg=BG, height=48)
+        foot.pack(fill="x", padx=12)
+        foot.pack_propagate(False)
+        self.game_status = caption(foot, "", GREEN, 14, "bold")
+        self.game_status.pack(fill="x", pady=(4, 0))
+        caption(foot, "Clic nel gioco per controllare l’host      ·      F8 o Ins per le mod"
+                      "      ·      Alt+Tab o tasto Windows per liberare il mouse", DIM, 13).pack(fill="x")
+
+    def page(self, game):
+        if game == self.in_game or not self.window:
+            return
+        if game and (self.job != "watch" or self.stop.is_set()):
+            return
+        self.in_game = game
+        hidden, shown = (self.dashboard, self.game) if game else (self.game, self.dashboard)
+        hidden.pack_forget()
+        shown.pack(fill="both", expand=True)
+        self.root.update_idletasks()
+        x = max(0, (self.root.winfo_screenwidth() - shown.winfo_reqwidth() - 16) // 2)
+        y = max(0, (self.root.winfo_screenheight() - shown.winfo_reqheight() - 80) // 2)
+        self.root.geometry(f"+{x}+{y}")
+
     def write(self, text):
+        if self.in_game:
+            self.game_status.configure(text=" ".join(text.split()))
         self.log.configure(state="normal")
         self.log.insert("end", strftime("%H:%M:%S") + "    " + text + "\n")
         if int(self.log.index("end-1c").split(".")[0]) > 200:
@@ -234,6 +295,11 @@ class Server:
         self.primary.configure(text=action, state="normal" if active else "disabled",
                                bg=GOLD if active else SOFT, fg=BG if active else TEXT)
         self.verify.configure(state="normal" if idle else "disabled")
+        if self.window:
+            available = watching and active
+            self.game_button.configure(state="normal" if available else "disabled",
+                                       fg=GOLD if available else DIM)
+            self.game_status.configure(text=detail or title)
         if self.bound:
             self.character.configure(text="Personaggio abbinato")
             self.guide.configure(text="Scegli Solo amici online o Pubblica online.\n"
@@ -257,7 +323,13 @@ class Server:
             return
         self.job, self.stop = job, Event()
         self.render()
-        Thread(target=_run, args=(job, self.info, self.stop, self.link, self.events), daemon=False).start()
+        if job == "watch":
+            if self.window:
+                self.page(True)
+            else:
+                self.write("Spazio insufficiente per la scheda Gioco. BL2 si apre in una finestra separata.")
+        Thread(target=_run, args=(job, self.info, self.stop, self.link, self.events, self.window),
+               daemon=False).start()
 
     def poll(self, *, refresh=True):
         self.next_poll = monotonic() + 1
@@ -302,10 +374,18 @@ class Server:
                 self.write(value)
             elif kind == "session":
                 self.pid = value
+                if self.dock:
+                    if value and not self.stop.is_set() and not self.closing:
+                        self.dock.start(value)
+                    else:
+                        self.dock.stop()
                 self.poll()
             elif kind == "done":
                 if self.job == "watch":
                     self.telegram.observe("stop")
+                    if self.dock:
+                        self.dock.stop()
+                    self.page(False)
                 self.info, self.job, self.pid = value, "", None
                 if self.closing:
                     self.root.destroy()
@@ -313,6 +393,8 @@ class Server:
                 self.poll()
         if self.job == "watch" and monotonic() >= self.next_poll:
             self.poll(refresh=False)
+        if self.dock:
+            self.dock.poll()
         self.root.after(100, self.receive)
 
     def confirm(self, title, text):
@@ -322,6 +404,8 @@ class Server:
         if self.job == "watch":
             self.telegram.observe("stop")
             self.stop.set()
+            if self.dock:
+                self.dock.stop()
             self.render()
         elif not self.job and self.need_vc:
             self.request_vc = True
@@ -363,6 +447,8 @@ class Server:
         self.poll()
 
     def close(self):
+        if self.dock:
+            self.dock.stop()
         if self.job:
             self.closing = True
             self.stop.set()

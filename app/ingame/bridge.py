@@ -1,6 +1,7 @@
 """BL2 canvas and key events. SDK objects never leave the game thread."""
 from html import escape
 from time import monotonic, monotonic_ns
+from types import SimpleNamespace
 
 from . import map_target, system_pointer
 from .menu import Page, travel_notice
@@ -13,6 +14,7 @@ from .revive import Revive
 _VIEW = "WillowGame.WillowGameViewportClient:"
 _DEATH = "WillowGame.WillowPawn:DropLootOnDeath"
 _PICKUP = "WillowGame.WillowPlayerController:PickupPickupable"
+_CLONE = "WillowGame.WillowPlayerController:CloneAndGiveToCoopPawns"
 _TRAVEL = "WillowGame.WillowGameInfo:"
 _DROP_RANKS = ("Comune","Élite o Badass","Super Badass","Ultimate Badass")
 
@@ -110,6 +112,7 @@ class Bridge:
         self.seq = 0
         self.errors = set()
         self._chat_seen = set()
+        self._sharing_calls = []
         self.drop_depth = 0
         self.logged_drops = set()
         self.server = None
@@ -118,7 +121,7 @@ class Bridge:
 
     def _bind(self,name,call,*,post=False,required=True):
         phase = self.hooks.Type.POST if post else self.hooks.Type.PRE
-        if (name in (_DEATH,_PICKUP) or name.startswith(_TRAVEL)) and post:
+        if (name in (_DEATH,_PICKUP,_CLONE) or name.startswith(_TRAVEL)) and post:
             phase = self.hooks.Type.POST_UNCONDITIONAL
         ident = "bl2_mod."+call.__name__
         def guarded(obj,args,ret,func):
@@ -177,8 +180,10 @@ class Bridge:
             self._bind(_DEATH,self._before_drop,required=False)
         if self._bind(_PICKUP,self._after_pickup,post=True,required=False):
             self._bind(_PICKUP,self._before_pickup,required=False)
-        self._bind("WillowGame.WillowPlayerController:CloneAndGiveToCoopPawns",
-                   self._sharing,required=False)
+        if self._bind(_CLONE,self._end_sharing,post=True,required=False):
+            if self._bind(_CLONE,self._begin_sharing,required=False):
+                self._bind("WillowGame.WillowPlayerController:GetCoopPawns",
+                           self._sharing,post=True,required=False)
         if not self.commands.has_command("bl2"):
             self.registered = self.commands.add_command("bl2",self._command)
         try:
@@ -297,8 +302,28 @@ class Bridge:
     def _after_pickup(self,player,args):
         self.runtime.end_pickup()
 
+    def _begin_sharing(self,player,args):
+        # CoopPawns in CloneAndGiveToCoopPawns is a local, still empty at entry.
+        # Keep the pickup only for the duration of this synchronous call.
+        self._sharing_calls.append(None)
+        try:
+            self._sharing_calls[-1] = (player,args.Pickup)
+        except Exception:
+            pass
+
+    def _end_sharing(self,player,args):
+        if self._sharing_calls:
+            self._sharing_calls.pop()
+
     def _sharing(self,player,args):
-        note = self.runtime.sharing_note(self._pc,player,args)
+        if not self._sharing_calls or self._sharing_calls[-1] is None:
+            return
+        source,pickup = self._sharing_calls[-1]
+        if source!=player:
+            return
+        # This is the actual OUT array returned by GetCoopPawns.
+        data = SimpleNamespace(Pickup=pickup,CoopPawns=getattr(args,"CoopPawns",None))
+        note = self.runtime.sharing_note(self._pc,player,data)
         if isinstance(note,str) and note:
             self.log.info("BL2 Mod | "+note)
 

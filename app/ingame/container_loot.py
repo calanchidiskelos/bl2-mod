@@ -15,6 +15,18 @@ _MAX_ATTEMPTS = 3
 _RADIUS = 512.
 _SHARE_RANGE = 262144.
 _AMMO = frozenset(path for path in auto_collect._ALLOWED if path.startswith("gd_ammodrops."))
+# BL2's drop names differ from the pool names. Normal and boss packs credit
+# the same resource, regardless of the weapon currently in the player's hand.
+_AMMO_POOLS = {
+    path: "d_resourcepools.ammopools.ammo_"+pool+"_pool"
+    for drop,pool in (
+        ("assault_rifle_bullets","combat_rifle"), ("grenade_protean","grenade_protean"),
+        ("patrol_smg_clip","patrol_smg"), ("repeater_pistol_clip","repeater_pistol"),
+        ("shotgun_shells","combat_shotgun"), ("rocket_launcher","rocket_launcher"),
+        ("sniper_rifle_cartridges","sniper_rifle"))
+    for path in _AMMO if path.endswith("_"+drop)
+}
+_POOL_PATHS = frozenset(_AMMO_POOLS.values())
 _RESERVE_LIMIT = 64
 _LIFETIME = 120.
 _RESERVED = "Riserva munizioni · primo pacco in attesa di un nuovo controllo."
@@ -184,7 +196,61 @@ def _resource(pc,pickup):
         return path,item,base
 
 
-def _eligible(pc,pickup,radius,*,host=None,waiting=None):
+def _full_pools(pc):
+    """Read only the player's live pools. Unknown layouts retain native checks."""
+    full = set()
+    try:
+        pools = pc.ResourcePoolManager.ResourcePools
+        if len(pools)>64:
+            return full
+        for pool in pools:
+            try:
+                if pool is None or pool.Class.Name not in ("AmmoResourcePool","ResourcePool"):
+                    continue
+                name = pool.Definition._path_name().casefold()
+                if name not in _POOL_PATHS:
+                    continue
+                # The SDK may expose MaxValue as an attribute wrapper. In
+                # that case ask for the effective limit including modifiers.
+                try:
+                    value,limit = pool.CurrentValue,pool.MaxValue
+                except (AttributeError,TypeError,RuntimeError):
+                    value = limit = None
+                if type(value) not in (float,int):
+                    value = pool.GetCurrentValue()
+                if type(limit) not in (float,int):
+                    limit = pool.GetMaxValue(False)
+                if (type(value) in (float,int) and type(limit) in (float,int)
+                        and isfinite(value) and isfinite(limit) and value>=limit>0):
+                    full.add(name)
+            except Exception:
+                continue
+    except Exception:
+        pass
+    return full
+
+
+def _permission(pc,pickup,path,capacity):
+    """Check capacity before asking BL2 to process a pickup denial."""
+    pool = _AMMO_POOLS.get(path)
+    if pool:
+        # HasRoomInInventoryFor may allow a pack even when its ammo is full.
+        # Retrying that request repeatedly sends "Ammo full" to the client.
+        if capacity is None:
+            capacity = {}
+        key = pc._get_address()
+        if key not in capacity:
+            capacity[key] = _full_pools(pc)
+        if pool in capacity[key]:
+            return False
+    room = pc.HasRoomInInventoryFor(pickup)
+    if room is not True:
+        return False if room is False else None
+    denied = pickup.DenyPickupAttempt(pc)
+    return not denied if type(denied) is bool else None
+
+
+def _eligible(pc,pickup,radius,*,host=None,waiting=None,capacity=None):
     source = _resource(pc,pickup)
     if not source:
         return False
@@ -209,15 +275,14 @@ def _eligible(pc,pickup,radius,*,host=None,waiting=None):
         if waiting is not None:
             waiting.append((path,item))
         return False
-    denied = pickup.DenyPickupAttempt(pc)
-    room = pc.HasRoomInInventoryFor(pickup)
-    if waiting is not None and type(room) is bool and type(denied) is bool:
+    allowed = _permission(pc,pickup,path,capacity)
+    if waiting is not None and allowed is not None:
         # A permitted ammo request can fail silently. For other resources only
         # try a teammate on rejection, and respect private currency definitions.
-        if path in _AMMO or ((denied or not room) and (
+        if path in _AMMO or (not allowed and (
                 path in _HEALING or getattr(item.DefinitionData.ItemDefinition,"bUseCoopRange",None) is True)):
             waiting.append((path,item))
-    return denied is False and room is True
+    return allowed is True
 
 
 def _rotate(players,previous):
@@ -228,7 +293,7 @@ def _rotate(players,previous):
     return players
 
 
-def _beneficiary(sample,nearby,pickup,path,previous=None,owner=None):
+def _beneficiary(sample,nearby,pickup,path,previous=None,owner=None,capacity=None):
     """A full player reached the pack. Try a teammate who can use it."""
     host = sample[0][0][0]
     gri = getattr(host.WorldInfo,"GRI",None)
@@ -246,8 +311,7 @@ def _beneficiary(sample,nearby,pickup,path,previous=None,owner=None):
                 continue
             if path in _HEALING and pawn.GetHealth()>=pawn.GetMaxHealth():
                 continue
-            if (pickup.DenyPickupAttempt(player) is False
-                    and player.HasRoomInInventoryFor(pickup) is True):
+            if _permission(player,pickup,path,capacity):
                 return player,guest
         except Exception:
             continue
@@ -480,6 +544,7 @@ class ContainerLoot:
             start = self._offset%size
             batch = tuple(live[(start+i)%size] for i in range(min(size,_SCAN)))
             sample = _sample(pc)
+            capacity = {}
             attempts = 0
             unreadable = checked = held = redeemed = ammo = False
             for i,pickup in enumerate(batch):
@@ -528,7 +593,8 @@ class ContainerLoot:
                     for player,guest in _rotate(nearby,previous):
                         waiting = []
                         try:
-                            allowed = _eligible(player,pickup,min(limit,_RADIUS),host=pc,waiting=waiting)
+                            allowed = _eligible(player,pickup,min(limit,_RADIUS),host=pc,
+                                                waiting=waiting,capacity=capacity)
                             if waiting and deferred is None:
                                 deferred = player,guest,*waiting[0]
                             if allowed:
@@ -541,7 +607,7 @@ class ContainerLoot:
                         if not deferred and not pending:
                             continue
                         owner,path = pending or (None,deferred[2])
-                        alternate = _beneficiary(sample,nearby,pickup,path,previous,owner)
+                        alternate = _beneficiary(sample,nearby,pickup,path,previous,owner,capacity)
                         if alternate is None:
                             if deferred and path in _AMMO:
                                 ammo = True
@@ -592,6 +658,7 @@ class ContainerLoot:
                     self._next = now+.08
                     break
                 sample = _sample(pc)
+                capacity.clear()
             if self._left<=0:
                 for key in self._unseen:
                     self._reserve.pop(key,None)

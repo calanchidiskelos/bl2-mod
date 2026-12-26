@@ -1,4 +1,5 @@
 """Simulate ordinary unmodified BL2 clients. No real chat messages."""
+from dataclasses import replace
 from itertools import count
 from pathlib import Path
 import sys
@@ -257,6 +258,107 @@ class GuestTravelTests(unittest.TestCase):
         self.assertIn("occupato",self.last_text())
         self.guest.ClientSetLocation.assert_not_called()
 
+    def rejected(self):
+        pawn = self.guest.Pawn
+        pawn.GetCollisionHeight = Mock(return_value=80.)
+        pawn.GetCollisionRadius = Mock(return_value=40.)
+        pawn.FindSpot = Mock(side_effect=lambda extent,probe:(True,probe))
+        pawn.FastTrace = Mock(return_value=True)
+        pawn.Trace = Mock(side_effect=lambda a,b,end,start,actors:(
+            self.world, Record(X=start.X,Y=start.Y,Z=start.Z-96.), Record(Z=1.)))
+        def move(dest):
+            if pawn.SetLocation.call_count==1:
+                return False
+            pawn.Location = dest
+            return True
+        pawn.SetLocation.side_effect = move
+        return pawn
+
+    def test_rejected_anchor_uses_only_one_verified_native_retry(self):
+        pawn = self.rejected()
+        self.send("!tp")
+        self.finish(point(800))
+        self.assertEqual(pawn.SetLocation.call_count,2)
+        self.assertEqual(pawn.FindSpot.call_count,2)
+        self.assertEqual(tp._xyz(pawn.FindSpot.call_args.args[0]),(40,40,80))
+        self.assertEqual(tp._xyz(pawn.Location),(800,10,44))
+        self.assertIs(pawn.Trace.call_args.args[4],False)
+        self.assertIn("punto libero",self.last_text())
+        self.guest.ClientSetLocation.assert_called_once_with(pawn.Location,self.guest.Rotation)
+        self.host.Pawn.SetLocation.assert_not_called()
+        self.other.Pawn.SetLocation.assert_not_called()
+
+    def test_station_native_berth_permitted_only_for_selected_pedestrian_exit(self):
+        pawn = self.rejected()
+        station = replace(point(800,"exit"),position=(600,10,20))
+        pawn.FindSpot.side_effect = lambda *_:(True,Record(X=890,Y=10,Z=20))
+        self.send("!tp lista")
+        self.finish(station)
+        self.send("!tp 1")
+        self.finish(station)
+        self.assertEqual(tp._xyz(pawn.Location),(890,10,20))
+        self.assertEqual(pawn.SetLocation.call_count,2)
+        self.guest.ClientSetLocation.assert_called_once()
+
+    def test_no_retry_after_unknown_result_or_false_with_partial_movement(self):
+        pawn = self.rejected()
+        for result in (None,0,1,(True,),False):
+            with self.subTest(result=result):
+                def ambiguous(_):
+                    if result is False:
+                        pawn.Location.X += 1
+                    return result
+                pawn.SetLocation.reset_mock()
+                pawn.SetLocation.side_effect = ambiguous
+                self.send("!tp")
+                self.finish(point(800))
+                pawn.SetLocation.assert_called_once()
+                self.assertIn("non confermata",self.last_text())
+        pawn.FindSpot.assert_not_called()
+        self.guest.ClientSetLocation.assert_not_called()
+
+    def test_reject_changed_mission_route_drop_wall_and_stale_guest(self):
+        pawn = self.rejected()
+        for failure in ("lateral","far","invalid","outside","wall","drop","steep","duel","late"):
+            with self.subTest(failure=failure):
+                pawn.SetLocation.reset_mock()
+                target = point(800)
+                if failure=="outside":
+                    target = replace(target,radius=20)
+                def find(extent,probe):
+                    if failure=="lateral":
+                        probe.X += 8
+                    if failure=="far":
+                        probe.Z += 100
+                    if failure=="invalid":
+                        return (1,probe)
+                    if failure=="duel":
+                        self.world.GRI.ActiveDuels = [True]
+                    if failure=="late":
+                        self.now += 7.
+                    return True,probe
+                pawn.FindSpot.side_effect = find
+                pawn.FastTrace.return_value = failure!="wall"
+                pawn.Trace.side_effect = lambda *args: (
+                    None if failure=="drop" else self.world,Record(X=800,Y=10,Z=-54),
+                    Record(Z=.7 if failure=="steep" else 1.))
+                self.send("!tp")
+                self.finish(target)
+                self.world.GRI.ActiveDuels = []
+                pawn.SetLocation.assert_called_once()
+                self.guest.ClientSetLocation.assert_not_called()
+
+    def test_never_attempt_third_move_or_sync_unconfirmed_spot(self):
+        pawn = self.rejected()
+        for outcome in (False,None,True):
+            with self.subTest(outcome=outcome):
+                pawn.SetLocation.reset_mock()
+                pawn.SetLocation.side_effect = [False,outcome]
+                self.send("!tp")
+                self.finish(point(800))
+                self.assertEqual(pawn.SetLocation.call_count,2)
+                self.guest.ClientSetLocation.assert_not_called()
+
     def test_throttle_and_session_binding(self):
         self.send("!tp")
         self.now -= 1.8
@@ -266,3 +368,181 @@ class GuestTravelTests(unittest.TestCase):
         self.send("!tp")
         self.finish(point(1))
         self.guest.Pawn.SetLocation.assert_not_called()
+
+    def walking_party(self):
+        for owner,x,name in ((self.host,1800,"HostName"),(self.guest,40,"Sender"),
+                             (self.other,3200,"<Ally>!_\n")):
+            owner.PlayerReplicationInfo.PlayerName = name
+            body = owner.Pawn
+            body.Physics,body.DrivenVehicle = 1,None
+            body.Location = Record(X=x,Y=1.,Z=80.)
+            body.GetCollisionHeight = lambda:80.
+            body.GetCollisionRadius = lambda:40.
+        pawn = self.guest.Pawn
+        pawn.FindSpot = Mock(side_effect=lambda size,probe:(True,probe))
+        pawn.FastTrace = Mock(return_value=True)
+        pawn.Trace = Mock(side_effect=lambda a,b,end,start,actors:(
+            self.world,Record(X=start.X,Y=start.Y,Z=0.),Record(Z=1.)))
+        return pawn
+
+    def test_first_page_adds_private_allies_without_changing_map_ids(self):
+        self.walking_party()
+        self.tp.log = Mock()
+        self.send("!tp lista")
+        self.finish(*(point(i) for i in range(1,7)))
+        text = [args[1] for args,_ in self.guest.TeamMessage.call_args_list]
+        self.assertIn("!tp lista 2",text[1])
+        self.assertIn("!tp alleati",text[1])
+        self.assertIn("4 - Mappa 4",text[-2])
+        self.assertIn("91 - Host HostName",text[-1])
+        self.assertIn("92 - Ally_",text[-1])
+        for name in ("Sender","!","<",">","\n"):
+            self.assertNotIn(name,text[-1])
+        for name in ("HostName","Sender","Ally"):
+            self.assertNotIn(name,str(self.tp.log.info.call_args_list))
+        self.host.TeamMessage.assert_not_called()
+        self.other.TeamMessage.assert_not_called()
+        self.send("!tp 4")
+        self.finish(point(4))
+        self.assertEqual(tp._xyz(self.guest.Pawn.Location),(4,10,20))
+
+    def test_join_host_or_guest_without_objectives_uses_one_open_verified_spot(self):
+        for command,n,target in (("!tp lista",91,self.host),("!tp ALLEATI",92,self.other)):
+            with self.subTest(n=n):
+                pawn = self.walking_party()
+                pawn.SetLocation.reset_mock()
+                self.guest.ClientSetLocation.reset_mock()
+                self.send(command)
+                self.finish()
+                self.assertIn(str(n),self.last_text())
+                self.send(f"!tp {n}")
+                self.finish()
+                pawn.SetLocation.assert_called_once()
+                self.assertEqual(tp._xyz(pawn.Location),(target.Pawn.Location.X+124,1.,90.))
+                self.assertEqual(tp._xyz(pawn.FindSpot.call_args.args[0]),(40,40,80))
+                self.assertEqual(pawn.Trace.call_count,6)
+                self.guest.ClientSetLocation.assert_called_once_with(pawn.Location,self.guest.Rotation)
+                self.host.Pawn.SetLocation.assert_not_called()
+                self.other.Pawn.SetLocation.assert_not_called()
+                self.assertIn("vicino al compagno",self.last_text())
+
+    def test_no_ally_by_guess_name_or_another_guests_list(self):
+        pawn = self.walking_party()
+        self.assertFalse(self.send("!tp HostName"))
+        self.assertFalse(self.send("!tp alleati 91"))
+        self.send("!tp 91")
+        self.assertFalse(self.queue)
+        self.send("!tp alleati")
+        self.finish(point(100))
+        self.assertNotIn("Mappa",self.last_text())
+        self.send("!tp 91",self.other)
+        self.assertFalse(self.queue)
+        self.send("!tp 1")
+        self.assertFalse(self.queue)
+        self.send("!tp 91")
+        self.assertFalse(self.queue)
+        self.send("!tp alleati")
+        self.finish()
+        self.now += 36
+        self.send("!tp 92")
+        self.assertFalse(self.queue)
+        pawn.SetLocation.assert_not_called()
+
+    def test_stationary_target_required_at_list_and_again_on_selection(self):
+        pawn = self.walking_party()
+        target = self.other
+        body,pri = target.Pawn,target.PlayerReplicationInfo
+        for obj,key,value in ((body,"Physics",2),(body,"DrivenVehicle",object()),
+                              (body,"InjuredState",1),(body,"WorldInfo",object()),
+                              (body,"GetHealth",lambda:0),(body.Velocity,"X",9),
+                              (pri,"bSaveGameLoaded",False),(pri,"bIsSaving",True),
+                              (pri,"bGFxMenuOpen",1),(target,"TradeManager",object()),
+                              (target,"bReturningToMenu",True)):
+            with self.subTest(key=key):
+                with patch.object(obj,key,value):
+                    self.send("!tp alleati")
+                    self.finish()
+                    self.assertNotIn("92 -",self.last_text())
+                self.send("!tp alleati")
+                self.finish()
+                self.send("!tp 92")
+                with patch.object(obj,key,value):
+                    self.finish()
+                    self.assertIn("non è più disponibile",self.last_text())
+        pawn.SetLocation.assert_not_called()
+
+    def test_never_follow_moved_replaced_or_departing_target(self):
+        pawn = self.walking_party()
+        for mode in ("moved","changed","duel","scan","during"):
+            with self.subTest(mode=mode):
+                self.send("!tp alleati")
+                self.finish()
+                self.send("!tp 92")
+                if mode=="moved":
+                    self.other.Pawn.Location.X += 1000
+                if mode=="changed":
+                    self.other.Pawn.id += 100
+                if mode=="duel":
+                    self.world.GRI.ActiveDuels = [True]
+                if mode=="during":
+                    def change(size,probe):
+                        self.other.Pawn.Location.X += 2
+                        return True,probe
+                    pawn.FindSpot.side_effect = change
+                self.tp.finish(self.get_pc,self.queue.pop(0),None if mode=="scan" else ())
+                self.world.GRI.ActiveDuels = []
+                pawn.SetLocation.assert_not_called()
+                self.guest.ClientSetLocation.assert_not_called()
+
+    def test_ally_avoids_blocked_spot_and_never_stacks_on_other_players(self):
+        pawn = self.walking_party()
+        self.other.Pawn.Location.X = self.host.Pawn.Location.X+124
+        pawn.FastTrace.side_effect = [True,False,True]
+        self.send("!tp alleati")
+        self.finish()
+        self.send("!tp 91")
+        self.finish()
+        self.assertEqual(tp._xyz(pawn.Location),(1800,125.,90.))
+        self.assertEqual(pawn.FindSpot.call_count,3)
+        pawn.SetLocation.assert_called_once()
+
+    def test_no_ally_move_over_ledge_wall_unsafe_floor_or_failed_probe(self):
+        for reason in ("wall","drop","steep","edge","occupied","mismatch","near"):
+            with self.subTest(reason=reason):
+                pawn = self.walking_party()
+                if reason=="wall":
+                    pawn.FastTrace.return_value = False
+                if reason=="near":
+                    pawn.Location.X = self.host.Pawn.Location.X-150
+                if reason=="occupied":
+                    pawn.FindSpot.side_effect = lambda size,probe:(False,probe)
+                if reason=="mismatch":
+                    pawn.FindSpot.side_effect = lambda size,probe:(True,self.host.Pawn.Location)
+                if reason in ("drop","steep","edge"):
+                    def trace(a,b,end,start,actors):
+                        bad = reason=="drop" or (reason=="edge" and start.Z<100)
+                        return (None if bad else self.world,Record(X=start.X,Y=start.Y,Z=0.),
+                                Record(Z=.5 if reason=="steep" else 1.))
+                    pawn.Trace.side_effect = trace
+                self.send("!tp lista")
+                self.finish()
+                self.send("!tp 91")
+                self.finish()
+                self.assertLessEqual(pawn.FindSpot.call_count,8)
+                pawn.SetLocation.assert_not_called()
+                self.guest.ClientSetLocation.assert_not_called()
+
+    def test_no_second_ally_move_or_client_sync_on_rejection_or_unknown_outcome(self):
+        pawn = self.walking_party()
+        for result in (False,None,True,RuntimeError("private")):
+            with self.subTest(result=result):
+                pawn.SetLocation.reset_mock()
+                pawn.SetLocation.side_effect = [result]
+                self.send("!tp alleati")
+                self.finish()
+                self.send("!tp 91")
+                self.finish()
+                pawn.SetLocation.assert_called_once()
+                self.guest.ClientSetLocation.assert_not_called()
+                self.send("!tp 91")
+                self.assertFalse(self.queue)

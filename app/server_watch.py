@@ -18,6 +18,7 @@ _STEAM = "steam.exe"
 _HASH = "1231b384aea791bc51286664627d03e27d6a77ffd4ec3bb5001186c136504c17"
 _START_TIMEOUT = 120
 _BACKOFF = (15, 45, 120)
+WINDOW_SIZES = ((1280, 720), (960, 540), (800, 600))
 # Specific fatal exceptions. In particular, do not interpret End Task, logoff,
 # a Steam error, or every nonzero exit as permission to relaunch the game.
 _CRASHES = frozenset({
@@ -177,10 +178,22 @@ class _Windows:
         return code.value
 
 
-def _launch(steam):
+def _check_window(window):
+    if window is not None:
+        _require(type(window) is tuple and len(window) == 2
+                 and all(type(value) is int for value in window) and window in WINDOW_SIZES,
+                 "Risoluzione della finestra di gioco non supportata.")
+
+
+def _launch(steam, *, window=None):
     # Steam owns the game process. This short-lived client just dispatches the request.
     # Skip only the pre-menu reels on monitored launches. -NoMovies would affect story scenes.
-    return subprocess.Popen([str(steam), "-applaunch", "49520", "-NoLauncher", "-NoStartupMovies"],
+    args = [str(steam), "-applaunch", "49520", "-NoLauncher", "-NoStartupMovies"]
+    if window is not None:
+        _check_window(window)
+        width, height = window
+        args.extend(("-Windowed", f"-ResX={width}", f"-ResY={height}", "-NoSplash"))
+    return subprocess.Popen(args,
                             cwd=steam.parent, stdin=subprocess.DEVNULL,
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                             creationflags=subprocess.CREATE_NO_WINDOW)
@@ -225,7 +238,7 @@ def _observe(win, game, pid, stop, log, on_started, on_ended):
         _notify(on_ended)
 
 
-def _run(win, exe, stop, log, on_started, on_ended):
+def _run(win, exe, stop, log, on_started, on_ended, *, window=None):
     games, clients = win.processes()
     _require(not games, _GAME_OPEN)
     _require(len(clients) == 1, _NO_STEAM)
@@ -240,7 +253,7 @@ def _run(win, exe, stop, log, on_started, on_ended):
                      and _steam_exe() == steam, _NO_STEAM)
             if stop.is_set():
                 break
-            request = _launch(steam)
+            request = _launch(steam) if window is None else _launch(steam, window=window)
             log("Avvio di Borderlands 2 richiesto a Steam.")
             pid = _wait_for_game(win, stop, client, request)
             if pid is None or stop.is_set():
@@ -264,20 +277,23 @@ def _run(win, exe, stop, log, on_started, on_ended):
     log(_STOPPED)
 
 
-def watch(exe, stop, log, *, on_started=None, on_ended=None):
+def watch(exe, stop, log, *, on_started=None, on_ended=None, window=None):
     """Run on a worker thread. Return True on stop/clean exit, False on refusal.
 
     stop is a threading.Event. log(text), on_started(pid), on_ended() run on
     this thread. on_ended runs even if on_started fails. Returning False from
     either lifecycle callback prevents any restart. No credentials are needed.
+    Pass a (width, height) pair from WINDOW_SIZES for a windowed host, including
+    any crash restarts. The default leaves the game's video settings alone.
     """
     try:
         if stop.is_set():
             log(_STOPPED)
             return True
+        _check_window(window)
         win = _Windows()
         with win.lock():
-            _run(win, Path(exe), stop, log, on_started, on_ended)
+            _run(win, Path(exe), stop, log, on_started, on_ended, window=window)
         return True
     except _Refused as exc:
         log(str(exc))

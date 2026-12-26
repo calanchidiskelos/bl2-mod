@@ -509,6 +509,135 @@ class ContainerLootTests(unittest.TestCase):
         self.take.assert_called_once()
         self.assertIn("0/64",self.collector.summary(self.identity))
 
+    def test_explicit_full_inventory_never_asks_bl2_to_process_a_denial(self):
+        guest, = self.team()
+        self.pc.HasRoomInInventoryFor.return_value = False
+        pack = self._hold_ammo(guest)
+        for _ in range(4):
+            self.step(2.1)
+        pack.DenyPickupAttempt.assert_not_called()
+        self.take.assert_not_called()
+        guest.PickupPickupable.assert_not_called()
+        guest.HasRoomInInventoryFor.return_value = True
+        self.step()
+        pack.DenyPickupAttempt.assert_called_once_with(guest)
+        guest.PickupPickupable.assert_called_once_with(pack,False)
+
+    def pool(self,player,name="Repeater_Pistol",value=720.,limit=720.):
+        path = f"D_Resourcepools.AmmoPools.Ammo_{name}_Pool"
+        definition = Actor("ResourcePoolDefinition",_path_name=Mock(return_value=path))
+        pool = Actor("ResourcePool" if name=="Grenade_Protean" else "AmmoResourcePool",
+                     Definition=definition,CurrentValue=value,MaxValue=limit)
+        if not hasattr(player,"ResourcePoolManager"):
+            player.ResourcePoolManager = Record(ResourcePools=[None])
+        player.ResourcePoolManager.ResourcePools.append(pool)
+        return pool
+
+    def test_each_ammo_and_boss_pack_uses_the_corresponding_live_pool(self):
+        self.assertEqual(loot._AMMO_POOLS.keys(),loot._AMMO)
+        for drop,pool in (("Assault_Rifle_Bullets","Combat_Rifle"),("Grenade_Protean","Grenade_Protean"),
+                          ("Patrol_SMG_Clip","Patrol_SMG"),("Repeater_Pistol_Clip","Repeater_Pistol"),
+                          ("Shotgun_Shells","Combat_Shotgun"),("Rocket_Launcher","Rocket_Launcher"),
+                          ("Sniper_Rifle_Cartridges","Sniper_Rifle")):
+            current = self.pool(self.pc,pool)
+            for prefix in ("Pickups.AmmoDrop_","Pickups_BossOnly.AmmoDropBoss_"):
+                with self.subTest(drop=drop,prefix=prefix):
+                    pack = self.ground("GD_Ammodrops."+prefix+drop)
+                    self.assertFalse(loot._eligible(self.pc,pack,350.))
+                    pack.DenyPickupAttempt.assert_not_called()
+                    current.CurrentValue -= 1.
+                    self.assertTrue(loot._eligible(self.pc,pack,350.))
+                    current.CurrentValue += 1.
+
+    def test_switching_weapons_while_full_never_submits_even_for_distant_reserve(self):
+        guest, = self.team()
+        self.collector = loot.ContainerLoot(weakref.ref)
+        self.pool(self.pc)
+        pistol = self.pool(guest)
+        self.pool(guest,"Patrol_SMG",261.)
+        pack = self.ground(AMMO,1500)
+        self.step()
+        self._move_away(guest)
+        for _ in range(4):
+            guest.Pawn.Weapon = Actor("WillowWeapon")
+            self.step(2.1)
+        self.assertIn("1/64",self.collector.summary(self.identity))
+        pack.DenyPickupAttempt.assert_not_called()
+        self.pc.HasRoomInInventoryFor.assert_not_called()
+        guest.HasRoomInInventoryFor.assert_not_called()
+        guest.PickupPickupable.assert_not_called()
+        self.take.assert_not_called()
+        pistol.CurrentValue -= 1.
+        self.step()
+        guest.PickupPickupable.assert_called_once_with(pack,False)
+        self.take.assert_not_called()
+
+    def test_full_player_yields_to_distant_teammate_then_rechecks_after_pickup(self):
+        guest, = self.team()
+        self.pool(guest)
+        host = self.pool(self.pc,value=719.)
+        self.collector = loot.ContainerLoot(weakref.ref)
+        first = self.ground(AMMO,1500)
+        second = self.ground(AMMO,1500)
+        self.take.side_effect = lambda *_: setattr(host,"CurrentValue",720.)
+        self.step()
+        self.take.assert_called_once_with(first,False)
+        guest.PickupPickupable.assert_not_called()
+        second.DenyPickupAttempt.assert_not_called()
+
+    def test_rocket_pack_waits_for_one_free_slot_on_guest_only(self):
+        guest, = self.team()
+        self.collector = loot.ContainerLoot(weakref.ref)
+        self.pool(self.pc,"Rocket_Launcher",18.,18.)
+        rockets = self.pool(guest,"Rocket_Launcher",18.,18.)
+        self.pool(guest,"Patrol_SMG",261.,720.)
+        pack = self.ground("GD_Ammodrops.Pickups.AmmoDrop_Rocket_Launcher",1500)
+        self.step()
+        self._move_away(guest)
+        self.step(2.1)
+        self.assertIn("1/64",self.collector.summary(self.identity))
+        pack.DenyPickupAttempt.assert_not_called()
+        guest.PickupPickupable.assert_not_called()
+        rockets.CurrentValue = 17.
+        self.step()
+        self.step()
+        guest.PickupPickupable.assert_called_once_with(pack,False)
+        self.take.assert_not_called()
+
+    def test_multiple_full_packs_sample_the_pool_once_per_pass(self):
+        pool = self.pool(self.pc)
+        for _ in range(8):
+            self.ground(AMMO)
+        self.step()
+        self.take.assert_not_called()
+        pool.Definition._path_name.assert_called_once()
+        self.step()
+        self.assertEqual(pool.Definition._path_name.call_count,2)
+
+    def test_wrapped_attribute_uses_effective_native_limit_and_current_value(self):
+        pool = self.pool(self.pc,value=Record(),limit=Record())
+        pool.GetMaxValue = Mock(return_value=720.)
+        pool.GetCurrentValue = Mock(return_value=720.)
+        pack = self.ground(AMMO)
+        self.step()
+        self.take.assert_not_called()
+        pool.GetMaxValue.assert_called_once_with(False)
+        pool.GetCurrentValue.assert_called_once_with()
+        pool.GetCurrentValue.return_value = 719.
+        self.step()
+        self.take.assert_called_once_with(pack,False)
+
+    def test_invalid_values_and_unrelated_full_pools_fall_back_to_native_checks(self):
+        self.pool(self.pc,"Patrol_SMG")
+        self.pool(self.pc,limit=0.)
+        self.pool(self.pc,value=float("inf"))
+        self.pool(self.pc,limit=float("nan"))
+        self.pool(self.pc).Definition._path_name.side_effect = ReferenceError
+        pack = self.ground(AMMO)
+        self.step()
+        self.take.assert_called_once_with(pack,False)
+        pack.DenyPickupAttempt.assert_called_once_with(self.pc)
+
     def test_full_guest_redeems_after_moving_far_from_both_host_and_pack(self):
         guest, = self.team()
         self.pc.HasRoomInInventoryFor.return_value = False
