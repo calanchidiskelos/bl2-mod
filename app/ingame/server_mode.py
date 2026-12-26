@@ -72,7 +72,7 @@ def connect(runtime, bind):
         # A first launch can race the monitor's process check.
         folder = None
     session = Session(runtime, bind, server_link.Client(folder) if folder else None)
-    if session.client and session.client.connected():
+    if session.client and session._connected():
         session.observe()
     return session
 
@@ -161,6 +161,7 @@ class Session:
         self.front = server_frontend.Frontend()
         self.title = server_frontend.TitleScreen()
         self.until, self.poll = monotonic()+45, 0.
+        self._read_conflicts = 0
         self.started = self.attempted = False
         self.paired = self.expected = self.stable = self.problem = ""
         self.manual = False
@@ -182,6 +183,20 @@ class Session:
         self.deadline = 0.
         self.distance, self.next_distance = "", 0.
         self.next_network = 0.
+
+    def _connected(self):
+        """None suspends this poll until the same monitor can be verified again."""
+        try:
+            connected = self.client.connected()
+        except PermissionError:
+            self._read_conflicts += 1
+            if self._read_conflicts > server_link.MAX_BUSY_POLLS:
+                raise
+            self.stable = ""
+            self.title.since = self.candidate = self.partial = None
+            return None
+        self._read_conflicts = 0
+        return connected is True
 
     def observe(self):
         self.started = True
@@ -504,7 +519,10 @@ class Session:
                 return True
             except (OSError, ValueError):
                 return False
-        if not self.client.connected():
+        connected = self._connected()
+        if connected is None:
+            return True
+        if not connected:
             return not self.started
         if not self.started:
             self.observe()

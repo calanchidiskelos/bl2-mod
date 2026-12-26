@@ -847,6 +847,56 @@ class ContainerLootTests(unittest.TestCase):
         self.assertEqual(guest.CoopRange,10000.)
         self.assertIs(definition.bUseCoopRange,False)
 
+    def test_full_host_can_share_healing_across_the_shortlist_boundary(self):
+        guest, = self.team()
+        guest.Pawn.GetHealth.return_value = 20.
+        guest.ShouldUseCoopRange.return_value = False
+        for distance in (250.,400.,510.,513.,1500.):
+            with self.subTest(distance=distance):
+                self.pickups.clear()
+                guest.PickupPickupable.reset_mock()
+                pack = self.ground(HEALTH,30.)
+                pack.Inventory.DefinitionData.ItemDefinition.bUseCoopRange = False
+                guest.Pawn.Location = pos(130+distance,100)
+                guest.Pawn.GetPawnViewLocation.return_value = pos(130+distance,100,75)
+                self.step()
+                guest.PickupPickupable.assert_called_once_with(pack,False)
+                self.take.assert_not_called()
+
+    def test_shortlisted_ally_does_not_establish_contact_or_bypass_duels(self):
+        guest, = self.team()
+        guest.Pawn.GetHealth.return_value = 20.
+        guest.ShouldUseCoopRange.return_value = False
+        pack = self.ground(HEALTH,30.)
+        guest.Pawn.Location = pos(530,100)
+        guest.Pawn.GetPawnViewLocation.return_value = pos(530,100,75)
+        self.pawn.FastTrace.return_value = False
+        self.step()
+        self.pawn.FastTrace.return_value = True
+        self.world.GRI.ActiveDuels = [True]
+        self.step()
+        guest.PickupPickupable.assert_not_called()
+        self.take.assert_not_called()
+        self.world.GRI.ActiveDuels = []
+        pack.DenyPickupAttempt.return_value = True
+        self.step()
+        guest.PickupPickupable.assert_not_called()
+        pack.DenyPickupAttempt.assert_called_once_with(guest)
+
+    def test_reserved_guest_at_400_units_can_redeem_even_near_a_full_host(self):
+        guest, = self.team()
+        self.pc.HasRoomInInventoryFor.return_value = False
+        pack = self._hold_ammo(guest)
+        guest.HasRoomInInventoryFor.return_value = True
+        guest.ShouldUseCoopRange.return_value = False
+        guest.Pawn.Location = pos(pack.Location.X+400,100)
+        guest.Pawn.GetPawnViewLocation.return_value = pos(pack.Location.X+400,100,75)
+        self.pawn.Location = pos(pack.Location.X,100)
+        self.pc.CalcViewActorLocation = pos(pack.Location.X,100,75)
+        self.step()
+        guest.PickupPickupable.assert_called_once_with(pack,False)
+        self.take.assert_not_called()
+
     def test_each_allowed_definition_shares_one_pickup_and_restores_every_active_controller(self):
         guest,other,unavailable = self.team(4)
         self.pc.CoopRange,guest.CoopRange,other.CoopRange = 4000.,5000.,6000.
@@ -999,6 +1049,52 @@ class ContainerLootTests(unittest.TestCase):
         self.assertFalse(party.stack)
         self.take.assert_not_called()
         guest.PickupPickupable.assert_called_once_with(pack,False)
+
+    def test_failed_restore_retries_only_owned_fields_even_after_disable(self):
+        class RejectRestore(Actor):
+            def __setattr__(self,name,value):
+                if name=="CoopRange" and value==10000. and self.reject:
+                    raise RuntimeError
+                super().__setattr__(name,value)
+        guest,other = self.team(3)
+        for player in (guest,other):
+            player.__class__ = RejectRestore
+            player.reject = True
+        self.collector = loot.ContainerLoot(weakref.ref)
+        party = self.collector.party
+        pack = self.ground(AMMO)
+        pack.Inventory.DefinitionData.ItemDefinition.bUseCoopRange = False
+        party.begin(self.get_pc,self.identity,self.pc,pack)
+        with self.assertRaises(ValueError):
+            party.end()
+        self.assertFalse(party.stack)
+        self.assertEqual(self.pc.CoopRange,10000.)
+        self.assertFalse(pack.Inventory.DefinitionData.ItemDefinition.bUseCoopRange)
+        self.assertEqual(self.step(),loot._RESTORE)
+        self.take.assert_not_called()
+        other.CoopRange = 8000.
+        guest.reject = other.reject = False
+        self.collector.update(self.get_pc,None)
+        self.assertEqual((guest.CoopRange,other.CoopRange),(10000.,8000.))
+        self.assertFalse(party._pending)
+
+    def test_single_restore_error_retries_in_place_without_weak_pointers(self):
+        class RejectOnce(Actor):
+            def __setattr__(self,name,value):
+                if name=="CoopRange" and value==10000. and self.reject:
+                    self.reject = False
+                    raise RuntimeError
+                super().__setattr__(name,value)
+        guest, = self.team()
+        guest.__class__ = RejectOnce
+        guest.reject = True
+        pack = self.ground(AMMO)
+        pack.Inventory.DefinitionData.ItemDefinition.bUseCoopRange = True
+        self.step()
+        self.take.assert_called_once_with(pack,False)
+        self.assertFalse(guest.reject)
+        self.assertEqual(guest.CoopRange,10000.)
+        self.assertTrue(self.collector.party.recover())
 
     def test_guest_inventory_callback_cannot_redirect_pickup_or_take_claimed_pack(self):
         guest, = self.team()

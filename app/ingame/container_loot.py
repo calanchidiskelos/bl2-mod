@@ -36,6 +36,7 @@ _HEALING = frozenset(path for path in auto_collect._ALLOWED
                      if path.startswith("gd_buffdrinks."))
 _ATTEMPT = "Risorse vicine · richiesta di raccolta inviata a BL2."
 _ERROR = "Risorse vicine · raccolta non verificabile in questo momento."
+_RESTORE = "Condivisione sospesa · ripristino non confermato. Se persiste, riavvia BL2."
 
 
 def _distance2(a,b):
@@ -263,7 +264,9 @@ def _eligible(pc,pickup,radius,*,host=None,waiting=None,capacity=None):
             and (remote or _distance2(pawn.Location,pc.CalcViewActorLocation)<=200**2)):
         return False
     if distance2>radius**2 and not _shared_reach(pc,pickup,distance2,host if remote else pc):
-        return False
+        # Outside direct reach, just like a player beyond the 512-unit shortlist.
+        # Only another verified contact or a live reserve can supply this ally.
+        return None
     # A remote controller has no local viewport on the listen server.
     eye = pawn.GetPawnViewLocation() if remote else getattr(pc,"CalcViewLocation",pc.CalcViewActorLocation)
     if not _distance2(pawn.Location,eye)<=200**2:
@@ -293,14 +296,15 @@ def _rotate(players,previous):
     return players
 
 
-def _beneficiary(sample,nearby,pickup,path,previous=None,owner=None,capacity=None):
+def _beneficiary(sample,checked,pickup,path,previous=None,owner=None,capacity=None):
     """A full player reached the pack. Try a teammate who can use it."""
     host = sample[0][0][0]
     gri = getattr(host.WorldInfo,"GRI",None)
-    candidates = [owner] if owner and owner not in nearby else []
-    if (_roster(host) and not any(getattr(gri,"PotentialDuels",()))
-            and not any(getattr(gri,"ActiveDuels",()))):
-        candidates.extend(pair for pair in sample[0] if pair not in nearby and pair!=owner)
+    if any(getattr(gri,"PotentialDuels",())) or any(getattr(gri,"ActiveDuels",())):
+        return
+    candidates = [owner] if owner and owner not in checked else []
+    if _roster(host):
+        candidates.extend(pair for pair in sample[0] if pair not in checked and pair!=owner)
     for player,guest in _rotate(candidates,previous):
         try:
             pawn = player.Pawn
@@ -319,8 +323,11 @@ def _beneficiary(sample,nearby,pickup,path,previous=None,owner=None,capacity=Non
 
 class PartyPickup:
     """Let one native pickup share with the party. Restore before leaving the call."""
-    def __init__(self):
+    def __init__(self,weak=None):
         self.stack = []
+        self._weak = weak
+        self._pending = []
+        self._suspended = False
 
     @staticmethod
     def _set(changes,obj,attr,old,value):
@@ -350,7 +357,7 @@ class PartyPickup:
     def begin(self,get_pc,identity,player,pickup):
         changes = []
         self.stack.append(changes)
-        if identity is None or pickup is None:
+        if self._pending or self._suspended or identity is None or pickup is None:
             return
         try:
             host = get_pc()
@@ -394,8 +401,36 @@ class PartyPickup:
             self._restore(changes)
 
     def end(self):
-        if self.stack and not self._restore(self.stack.pop()):
-            raise ValueError("Ripristino della condivisione non confermato.")
+        if not self.stack:
+            return
+        changes = self.stack.pop()
+        # A setter can throw once, including just after successfully writing.
+        for _ in range(2):
+            if self._restore(changes):
+                return
+        # Never retain a borrowed SDK object after the hook. Pause further
+        # extensions until the exact unresolved fields are released.
+        for obj,attr,old,value in changes:
+            try:
+                ref = self._weak(obj)
+                if not callable(ref) or ref()!=obj:
+                    raise ValueError
+                self._pending.append((ref,attr,old,value))
+            except Exception:
+                self._suspended = True
+        raise ValueError(_RESTORE)
+
+    def recover(self):
+        if not self.stack:
+            for index in reversed(range(len(self._pending))):
+                ref,attr,old,value = self._pending[index]
+                try:
+                    obj = ref()
+                    if obj is None or self._restore([(obj,attr,old,value)]):
+                        del self._pending[index]
+                except Exception:
+                    continue
+        return not self._pending and not self._suspended
 
     def take(self,get_pc,identity,player,pickup,expected=None,slot=None):
         # SDK-initiated calls may not fire hooks. Nested guards are idempotent.
@@ -430,7 +465,7 @@ class ContainerLoot:
     """Only weak SDK references survive a tick. Never create ammo or write to inventories."""
     def __init__(self,weak=None):
         self._weak = weak
-        self.party = PartyPickup()
+        self.party = PartyPickup(weak)
         self._reset(None)
 
     def _reset(self,identity):
@@ -513,12 +548,16 @@ class ContainerLoot:
     def update(self,get_pc,identity):
         if identity!=self._identity:
             self._reset(identity)
-        if identity is None:
+        if identity is None and not self.party._pending:
             return
         now = monotonic()
         if now<self._next:
             return
         self._next = now+_INTERVAL
+        if not self.party.recover():
+            return self._once(_RESTORE)
+        if identity is None:
+            return
         try:
             pc = get_pc()
             if not _current(pc,identity):
@@ -590,11 +629,14 @@ class ContainerLoot:
                     if previous and previous[0]<=now:
                         previous = None
                     deferred = None
+                    checked_players = []
                     for player,guest in _rotate(nearby,previous):
                         waiting = []
                         try:
                             allowed = _eligible(player,pickup,min(limit,_RADIUS),host=pc,
                                                 waiting=waiting,capacity=capacity)
+                            if allowed is None:
+                                continue
                             if waiting and deferred is None:
                                 deferred = player,guest,*waiting[0]
                             if allowed:
@@ -603,11 +645,12 @@ class ContainerLoot:
                             unreadable = True
                             if not _current(get_pc(),identity):
                                 return self._once(_ERROR)
+                        checked_players.append((player,guest))
                     else:
                         if not deferred and not pending:
                             continue
                         owner,path = pending or (None,deferred[2])
-                        alternate = _beneficiary(sample,nearby,pickup,path,previous,owner,capacity)
+                        alternate = _beneficiary(sample,checked_players,pickup,path,previous,owner,capacity)
                         if alternate is None:
                             if deferred and path in _AMMO:
                                 ammo = True

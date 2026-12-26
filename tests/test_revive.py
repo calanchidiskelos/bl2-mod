@@ -124,6 +124,46 @@ class ReviveTests(unittest.TestCase):
         self.mod.on_injured(pawn)
         pawn.UnCrouch.assert_not_called()
 
+    def test_two_injuries_between_definition_polls_rearm_only_after_recovery(self):
+        self.update()
+        pawn = self.player()
+        self.mod.on_injured(pawn)
+        self.update(elapsed=.2)
+        self.mod.on_injured(pawn)
+        pawn.UnCrouch.assert_called_once()
+        pawn.InjuredState = 0
+        self.update(elapsed=.5)
+        pawn.InjuredState = 1
+        self.mod.on_injured(pawn)
+        self.mod.on_injured(pawn)
+        self.assertEqual(pawn.UnCrouch.call_count,2)
+        self.sdk.find_object.assert_called_once_with(revive._CLASS,revive._PATH)
+
+    def test_unloaded_definition_rechecks_a_stock_replacement_at_the_same_address(self):
+        self.update()
+        replacement = Definition(self.obj.address)
+        self.sdk.find_object.return_value = replacement
+        self.update(elapsed=3.)
+        self.assertFalse(replacement.writes)
+        del self.obj
+        self.assertIsNone(self.mod._weak())
+        self.update(elapsed=3.)
+        self.assertEqual(replacement.values(),(2.5,False,True,440.))
+        self.update(False)
+        self.assertEqual(replacement.values(),(5.,True,False,150.))
+
+    def test_unloaded_definition_never_adopts_foreign_values(self):
+        self.update()
+        replacement = Definition(200)
+        replacement.InjuredMovementSpeed = 300.
+        replacement.writes.clear()
+        self.sdk.find_object.return_value = replacement
+        del self.obj
+        self.assertIsNone(self.mod._weak())
+        self.assertEqual(self.update(elapsed=3.),revive._OTHER)
+        self.update(False)
+        self.assertFalse(replacement.writes)
+
     def test_foreign_speed_or_definition_or_disabled_patch_never_changes_posture(self):
         pawn = self.player()
         self.mod.on_injured(pawn)

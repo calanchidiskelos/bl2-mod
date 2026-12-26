@@ -62,12 +62,16 @@ def _roll(row,pool,chance):
     return result
 
 
+def _eligible_actor(pawn,world):
+    return pawn.Class.Name=="WillowAIPawn" and not pawn.bDeleteMe and pawn.WorldInfo==world
+
+
 def _roster(pawn,pc,identity,count):
     """Check the current multiplier and keep identities across the native drop."""
     world = pc.WorldInfo
     if (world is None or world.NetMode not in (0,2) or type(count) is not int or not 3<=count<=7
             or pc.bDeleteMe or pc.Pawn is None or pc.Pawn.bDeleteMe or pc.Pawn.WorldInfo!=world
-            or pawn.Class.Name!="WillowAIPawn" or pawn.bDeleteMe or pawn.WorldInfo!=world
+            or not _eligible_actor(pawn,world)
             or not world.CommittedPersistentLevel or len(world.PreparingLevelNames)
             or identity!=tuple(map(_address,(pc,pc.Pawn,world,world.CommittedPersistentLevel)))):
         return None
@@ -135,7 +139,17 @@ def _matches_stock(row,original,name,blocked):
             and 0<current[4]<=5 and 0<stock_row[4]<=5)
 
 
-def _health_sample(pawn,balance,rows,name,blocked,*,strong=False):
+def _vitals(pawn):
+    try:
+        stage = pawn.GetGameStageForSpawnedInventory()
+        health = pawn.GetMaxHealth()
+        if type(stage) is int and 1<=stage<=100 and _positive_hp(health):
+            return stage,float(health)
+    except _ERRORS:
+        return None
+
+
+def _health_sample(vitals,balance,rows,name,blocked,*,strong=False):
     """Badass tables were checked in _strong_source. Validate standard lists here."""
     try:
         if not strong and not _common(balance):
@@ -152,11 +166,7 @@ def _health_sample(pawn,balance,rows,name,blocked,*,strong=False):
             if (len(original)!=len(expected)
                     or any(not _matches_stock(rows[i],row,expected[i],blocked) for i,row in enumerate(original))):
                 return None
-        stage = pawn.GetGameStageForSpawnedInventory()
-        health = pawn.GetMaxHealth()
-        if (type(stage) is int and 1<=stage<=100 and type(health) in (float,int)
-                and isfinite(health) and health>0):
-            return stage,float(health)
+        return vitals
     except _ERRORS:
         return None
 
@@ -228,8 +238,8 @@ def _strong_source(balance,rows,names,blocked,standard):
             family,sep,kind = path.partition(".Balance.PawnBalance_")
             family = family.removeprefix("GD_Population_")
             if not (sep and path.startswith("GD_Population_") and family and "." not in family
-                    and kind.startswith(family) and "." not in kind and kind.casefold().endswith("badass")
-                    and balance.Champion):
+                    and kind.startswith(family) and "." not in kind
+                    and type(balance.Champion) in (bool,int) and balance.Champion==1):
                 return None
         lists = balance.DefaultItemPoolIncludedLists
         if len(lists)!=1:
@@ -477,13 +487,14 @@ def _multiply(pawn,pc,sdk,previous,resources,count,blocked,tier):
     return len(grades),placed,target,tier
 
 
-class _BossDraw(NamedTuple):
+class _GearDraw(NamedTuple):
     stage: int
     health: float
     baseline: float
     label: str
     rules: tuple
     roster: frozenset
+    boss: bool
 
 
 def _is_boss(pawn):
@@ -501,15 +512,11 @@ def _positive_hp(value):
     return type(value) in (float,int) and isfinite(value) and value>0
 
 
-def _boss_draw(pawn,pc,history,rules,roster):
-    balance = pawn.BalanceDefinitionState.BalanceDefinition
-    if (balance is None or balance.Class.Name!="AIPawnBalanceDefinition"
-            or _address(balance) in rules[3] or pawn.IsEnemy(pc.Pawn) is not True):
+def _equipment_draw(pawn,pc,history,rules,roster,vitals,boss):
+    """A hostile pawn can qualify even when its own loot is entirely scripted."""
+    if not vitals:
         return
-    stage = pawn.GetGameStageForSpawnedInventory()
-    health = pawn.GetMaxHealth()
-    if type(stage) is not int or not 1<=stage<=100 or not _positive_hp(health):
-        return
+    stage,health = vitals
     baseline = _median_health(history,stage)
     if baseline is None:
         # A separate arena often has no same-stage ordinary enemies.
@@ -517,8 +524,27 @@ def _boss_draw(pawn,pc,history,rules,roster):
             baseline = pc.Pawn.GetMaxHealth()
         except _ERRORS:
             baseline = None
-    label = balance._path_name().rsplit(".",1)[-1][:96]
-    return _BossDraw(stage,health,baseline if _positive_hp(baseline) else 0.,label,rules,roster)
+    if not _positive_hp(baseline):
+        baseline = 0.
+    if not boss and (not baseline or health<2*baseline):
+        return
+    try:
+        if pawn.IsEnemy(pc.Pawn) is not True:
+            return
+        balance = getattr(getattr(pawn,"BalanceDefinitionState",None),"BalanceDefinition",None)
+        if boss and (balance is None or balance.Class.Name!="AIPawnBalanceDefinition"
+                     or _address(balance) in rules[3]):
+            return
+    except _ERRORS:
+        return
+    label = "WillowAIPawn"
+    try:
+        asset = balance._path_name().rsplit(".",1)[-1]
+        if asset.isascii() and asset.replace("_","").isalnum():
+            label = asset[:96]
+    except _ERRORS:
+        pass
+    return _GearDraw(stage,health,baseline,label,rules,roster,boss)
 
 
 def _boss_children(name):
@@ -575,10 +601,11 @@ def _boss_gear(item,world,blocked):
     return deny() is False if callable(deny) else item.Class.Name=="WillowWeapon"
 
 
-def _boss_bonus(pawn,pc,sdk,draw):
+def _equipment_bonus(pawn,pc,sdk,draw,resources=None):
     blocked = draw.rules[3]
     ratio = draw.health/draw.baseline if draw.baseline else 0.
-    target = 1+int(ratio>=5)+int(ratio>=10)
+    target = 1+int(ratio>=5)+int(ratio>=10) if draw.boss else 1
+    purple = not draw.boss and ratio>=3
     placed = 0
     # Never use any native drop as a template. Guard against accidental
     # reuse of a live inventory object, including the just-dropped quest item.
@@ -586,7 +613,7 @@ def _boss_bonus(pawn,pc,sdk,draw):
     api = sdk.find_class("WillowGame.ItemPool").ClassDefaultObject
     for slot in range(target):
         try:
-            pool = _boss_pool(sdk,_VERY_RARE if slot else _RARE,blocked)
+            pool = _boss_pool(sdk,_VERY_RARE if slot or purple else _RARE,blocked)
             if pool is None and slot:
                 pool = _boss_pool(sdk,_RARE,blocked)
             if pool is None:
@@ -612,8 +639,13 @@ def _boss_bonus(pawn,pc,sdk,draw):
         except _ERRORS:
             # An uncertain roll must never trigger a retry of the same slot.
             continue
-    return (f"Boss {draw.label} · salute massima {draw.health:.0f} · riferimento "
+    kind = "Boss" if draw.boss else "Resistente · tiro "+("viola" if purple else "blu")
+    note = (f"{kind} {draw.label} · salute massima {draw.health:.0f} · riferimento "
             f"{draw.baseline:.0f} · equipaggiamenti extra confermati {placed}/{target}")
+    if resources:
+        base,added,total,_ = resources
+        note += f" · risorse normali {base} · aggiunte {added}/{total}"
+    return note
 
 
 class EnemyDrops:
@@ -621,13 +653,17 @@ class EnemyDrops:
         self._active = {}
         self._session = None
         self._health = {}
-        self._bosses = {}
+        self._awards = {}
 
     def before(self,pawn,pc,sdk,rules):
         if not rules or pc is None or pawn is None:
             return
         identity,count,names,blocked = rules
         roster = _roster(pawn,pc,identity,count)
+        # DropLootOnDeath also fires for players and actors being removed.
+        # They provide no evidence of a change of map, host or party.
+        if roster is None and not _eligible_actor(pawn,pc.WorldInfo):
+            return
         session = (identity,roster) if roster is not None else None
         if session!=self._session:
             self._health.clear()
@@ -639,16 +675,20 @@ class EnemyDrops:
             return
         if not names:
             return
-        if _is_boss(pawn):
-            # This branch never inspects, extends or multiplies ItemPoolList.
-            if key in self._bosses and self._bosses[key]()==pawn:
+        if key in self._awards and self._awards[key]()==pawn:
+            return
+        boss = _is_boss(pawn)
+        vitals = _vitals(pawn)
+        draw = _equipment_draw(pawn,pc,self._health,rules,roster,vitals,boss)
+        if draw:
+            # One independent draw per hostile, including short, protected
+            # and empty lists. Bosses never enter the resource multiplier.
+            self._awards = {addr:ref for addr,ref in self._awards.items() if ref() is not None}
+            self._awards[key] = sdk.unreal.WeakPointer(pawn)
+            self._active[key] = draw
+            if boss:
                 return
-            draw = _boss_draw(pawn,pc,self._health,rules,roster)
-            if draw:
-                self._bosses = {addr:ref for addr,ref in self._bosses.items() if ref() is not None}
-                self._bosses[key] = sdk.unreal.WeakPointer(pawn)
-                self._active[key] = draw
-                return
+        elif boss:
             return "Boss · ostilità, livello o salute non verificati. Nessuna aggiunta."
         rows = pawn.ItemPoolList
         size = len(rows)
@@ -662,7 +702,7 @@ class EnemyDrops:
         name = standard[2] if standard else None
         sample = None
         if balance is not None and (source or standard or size==0):
-            sample = _health_sample(pawn,balance,rows,name,blocked,strong=bool(source))
+            sample = _health_sample(vitals,balance,rows,name,blocked,strong=bool(source))
         band = _health_band(self._health,sample)
         if source or not size:
             sample = None  # Only verified, populated common tables train the reference.
@@ -677,9 +717,9 @@ class EnemyDrops:
             # No bonus, even for a low-HP champion. A weak common still has
             # to train the window or the median would drift steadily upwards.
             if sample:
-                self._active[key] = size,None,None,None,rules,tier,roster,sample
+                self._active[key] = size,None,None,None,rules,tier,roster,sample,None
             return "Salute sotto la mediana · solo tiri ordinari."
-        gear = _gear_draw(gear,rows,name,names,blocked,sdk,count,tier,band)
+        gear = None if draw else _gear_draw(gear,rows,name,names,blocked,sdk,count,tier,band)
         # A minimum-only reward cannot copy native drops. Still enforce the
         # size limit in both hooks, but avoid two walks of the entire map.
         live = _pickups(pc)
@@ -709,7 +749,7 @@ class EnemyDrops:
                 if len(rows)==size+1:
                     del rows[size]
                 raise
-        self._active[key] = size,signature,previous,resources,rules,tier,roster,sample
+        self._active[key] = size,signature,previous,resources,rules,tier,roster,sample,draw
         if band is not None and signature:
             return (f"Salute massima · fascia {band} · probabilità del tiro extra "
                     f"{signature[1]*100:.2f}%.")
@@ -718,19 +758,20 @@ class EnemyDrops:
         record = self._active.pop(_address(pawn),None)
         if not record:
             return
-        if isinstance(record,_BossDraw):
+        if isinstance(record,_GearDraw):
             if (pc is not None and sdk is not None and rules==record.rules
-                    and self._bosses[_address(pawn)]()==pawn
+                    and self._awards[_address(pawn)]()==pawn
                     and _roster(pawn,pc,*rules[:2])==record.roster):
-                return _boss_bonus(pawn,pc,sdk,record)
+                return _equipment_bonus(pawn,pc,sdk,record)
             return
-        size,signature,previous,resources,original,tier,roster,sample = record
+        size,signature,previous,resources,original,tier,roster,sample,draw = record
         if signature is not None:
             rows = pawn.ItemPoolList
             if len(rows)!=size+1 or _signature(rows[size])!=signature:
                 return
             del rows[size]
-        if rules!=original or pc is None or sdk is None:
+        if (rules!=original or pc is None or sdk is None
+                or draw and self._awards[_address(pawn)]()!=pawn):
             return
         identity,count,_,blocked = rules
         if _roster(pawn,pc,identity,count)!=roster:
@@ -742,4 +783,6 @@ class EnemyDrops:
         if (result or resources is None) and sample and self._session==(identity,roster):
             stage,health = sample
             self._health[stage] = (*self._health.get(stage,())[-14:],health)
+        if draw and self._awards[_address(pawn)]()==pawn and _roster(pawn,pc,identity,count)==roster:
+            return _equipment_bonus(pawn,pc,sdk,draw,result)
         return result

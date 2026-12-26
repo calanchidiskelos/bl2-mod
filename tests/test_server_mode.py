@@ -783,6 +783,79 @@ class HostPresetTests(unittest.TestCase):
         self.assertFalse(self.tick(8))
         self.front.launch.assert_not_called()
 
+    def test_busy_first_connection_defers_observation_to_another_tick(self):
+        self.client.connected.side_effect = [PermissionError(), True]
+        with patch.object(mode.server_link, "_root", return_value=Path("local")), \
+                patch.object(mode.server_link, "Client", return_value=self.client):
+            self.mode = mode.connect(self.runtime, Mock(return_value=True))
+        self.assertFalse(self.mode.started)
+        self.client.expected.assert_not_called()
+        self.mode.front = self.front
+        self.assertTrue(self.tick())
+        self.front.bind.assert_called_once()
+        self.front.inspect.assert_called_once()
+        self.front.launch.assert_not_called()
+
+    def test_busy_connection_pauses_actions_and_requires_fresh_stable_menu(self):
+        self.tick()
+        self.client.connected.side_effect = [PermissionError(), True, True]
+        self.assertTrue(self.tick(4))
+        self.front.inspect.assert_called_once()
+        self.client.publish.assert_called_once()
+        self.assertTrue(self.tick(.1))
+        self.assertEqual(self.client.connected.call_count, 2)
+        self.assertTrue(self.tick())
+        self.front.launch.assert_not_called()
+        self.assertTrue(self.tick(4))
+        self.front.launch.assert_called_once_with(self.pc, SAVE)
+
+    def test_busy_session_read_cannot_adopt_replacement_monitor(self):
+        self.start()
+        link = mode.server_link
+        self.mode.client = client = link.Client(Path("local"))
+        client.token = "1" * 32
+        replacement = {"token":"2" * 32, "game":link.os.getpid()}
+        with patch.object(link, "_get", side_effect=[PermissionError(), replacement]), \
+                patch.object(link, "_event", return_value=True), patch.object(link, "_put") as write:
+            self.assertTrue(self.tick())
+            self.assertFalse(self.tick())
+            write.assert_not_called()
+        self.assertEqual(client.token, "1" * 32)
+        self.runtime.request.assert_not_called()
+
+    def test_connection_conflicts_are_bounded_and_other_errors_propagate(self):
+        self.client.connected.side_effect = PermissionError()
+        for _ in range(mode.server_link.MAX_BUSY_POLLS):
+            self.assertTrue(self.tick())
+        with self.assertRaises(PermissionError):
+            self.tick()
+        self.client.connected.side_effect = OSError("disk")
+        with self.assertRaises(OSError):
+            self.tick()
+        self.front.inspect.assert_not_called()
+        self.runtime.request.assert_not_called()
+
+    def test_revalidated_connection_resets_budget_and_preserves_pending_action(self):
+        self.start()
+        for _ in range(2):
+            self.client.connected.side_effect = [PermissionError()] * mode.server_link.MAX_BUSY_POLLS + [True]
+            for _ in range(mode.server_link.MAX_BUSY_POLLS + 1):
+                self.assertTrue(self.tick())
+            self.assertEqual(self.mode.pending, "hosting")
+            self.runtime.request.assert_called_once_with("hosting", True, server_session=STAMP)
+
+    def test_failed_heartbeat_never_replays_continue_or_pending_preset(self):
+        link = mode.server_link
+        self.client.publish = link.Client(Path("local")).publish
+        with patch.object(link, "_put", side_effect=[None, PermissionError(), PermissionError(), None]) as put:
+            self.start()
+            self.assertTrue(self.tick())
+            self.assertEqual(self.mode.pending, "hosting")
+            self.assertTrue(self.tick())
+            self.assertEqual(put.call_count, 4)
+        self.front.launch.assert_called_once_with(self.pc, SAVE)
+        self.runtime.request.assert_called_once_with("hosting", True, server_session=STAMP)
+
     def test_no_preset_while_saving_loading_or_in_menu(self):
         self.start()
         self.members[0].bIsSaving = True

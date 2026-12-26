@@ -13,6 +13,8 @@ import save_backup
 _INVALID = "Dati del monitor non validi. Verifica la cartella Server."
 _RECORD = "bl2-host-1"
 _ONLINE = ("Pubblica online","Solo amici online")
+# Four later 0.6 s polls fit between an ordinary heartbeat (3 s) and expiry (7 s).
+MAX_BUSY_POLLS = 4
 
 
 def _event(token, create=False):
@@ -217,6 +219,7 @@ class Client:
         self.network = ""
         self.last = None
         self.written = 0.
+        self._write_conflicts = 0
         self.metrics = None
 
     def connected(self):
@@ -238,7 +241,7 @@ class Client:
     def publish(self, message, candidate=""):
         now = monotonic()
         text = " ".join(message.split())[:360]
-        if (text, candidate) == self.last and now - self.written < 3:
+        if not self._write_conflicts and (text, candidate) == self.last and now - self.written < 3:
             return
         extra = {}
         if self.network in _ONLINE:
@@ -249,6 +252,15 @@ class Client:
                     extra["metrics"] = self.metrics
             except (TypeError,ValueError):
                 pass
-        _put(self.folder, "state.json", token=self.token, time=now,
-             message=text, candidate=candidate, **extra)
+        try:
+            _put(self.folder, "state.json", token=self.token, time=now,
+                 message=text, candidate=candidate, **extra)
+        except PermissionError:
+            # A Windows reader can briefly prevent atomic replacement. Leave the
+            # last successful heartbeat intact and publish fresh data next poll.
+            self._write_conflicts += 1
+            if self._write_conflicts > MAX_BUSY_POLLS:
+                raise
+            return
+        self._write_conflicts = 0
         self.written, self.last = now, (text, candidate)

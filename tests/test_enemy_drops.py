@@ -113,6 +113,7 @@ class EnemyDropTests(unittest.TestCase):
         self.roll = api.SpawnBalancedInventoryFromPool
         self.roll.side_effect = self.bonus
         self.rules = self.party(1)
+        self.equipment_pools()
 
     def item(self, balance):
         path = next(name for name,grade in (_CASH,_SMG,_BAR) if self.balances[grade] is balance)
@@ -130,6 +131,8 @@ class EnemyDropTests(unittest.TestCase):
         return pickup
 
     def bonus(self,pool,*args):
+        if pool.path in (d._RARE,d._VERY_RARE):
+            return True,[self.boss_weapon()]
         self.assertIn(pool.path, (_ALWAYS,stock._BIG))
         _,grade = _SMG if pool.path == _ALWAYS else _CASH
         return True, [self.item(self.balances[grade])]
@@ -202,6 +205,11 @@ class EnemyDropTests(unittest.TestCase):
         pawn.IsBoss = lambda:reported
         self.world.GRI.BossPawn = None
         pawn.GetMaxHealth = lambda:health
+        self.equipment_pools()
+        self.roll.side_effect = lambda pool,*args:(True,[self.boss_weapon()])
+        return pawn
+
+    def equipment_pools(self):
         self.sdk.unreal.WeakPointer = weakref.ref
         for name in (d._RARE,d._VERY_RARE):
             pool = self.pool(name)
@@ -212,8 +220,6 @@ class EnemyDropTests(unittest.TestCase):
                 child.bAutoReadyItems = child.bShopsHaveInfiniteQuantity = False
                 pool.BalancedItems.append(Record(InvBalanceDefinition=None,ItmPoolDefinition=child))
             self.assertEqual(len(pool.BalancedItems),5)
-        self.roll.side_effect = lambda pool,*args:(True,[self.boss_weapon()])
-        return pawn
 
     def boss_drop(self,pawn,rules=None):
         rules = rules or self.rules
@@ -578,7 +584,8 @@ class EnemyDropTests(unittest.TestCase):
         self.assertAlmostEqual(pawn.ItemPoolList[-1].PoolProbability.BaseValueConstant, .15)
         self.assertEqual(self.drops.after(pawn, self.pc, self.sdk, self.rules), (0,8,8,1))
 
-    def common_draw(self,health,*,name=_ARMED,stage=14,rules=None,configure=None,suppressed=False):
+    def common_draw(self,health,*,name=_ARMED,stage=14,rules=None,configure=None,suppressed=False,
+                    resistant=False):
         pawn,balance,table = self.hostile("Loader","GUN",name,champion=False)
         pawn.GetMaxHealth = lambda: health
         pawn.GetGameStageForSpawnedInventory = lambda: stage
@@ -595,7 +602,14 @@ class EnemyDropTests(unittest.TestCase):
             draw = gear.ItemPool.path,gear.PoolProbability.BaseValueConstant
         added = rules[1]+1
         expected = None if suppressed else (0,added,added,0)
-        self.assertEqual(self.drops.after(pawn,self.pc,self.sdk,rules),expected)
+        result = self.drops.after(pawn,self.pc,self.sdk,rules)
+        if resistant:
+            self.assertIsNone(draw)
+            self.assertIn("tiro viola",result)
+            self.assertIn("1/1",result)
+            self.assertIn(f"aggiunte {added}/{added}",result)
+        else:
+            self.assertEqual(result,expected)
         self.assertEqual(snapshot(pawn),original)
         self.assertEqual(snapshot_rows(table.ItemPools),stock_rows)
         return draw
@@ -613,7 +627,7 @@ class EnemyDropTests(unittest.TestCase):
         self.roll.reset_mock()
         self.spawn.reset_mock()
         self.drops.before(pawn,self.pc,self.sdk,rules)
-        if draw is None:
+        if draw is None or isinstance(draw,str):
             self.assertEqual(snapshot(pawn),original)
         else:
             self.assertEqual(snapshot(pawn)[:-1],original)
@@ -629,29 +643,97 @@ class EnemyDropTests(unittest.TestCase):
         result = self.drops.after(pawn,self.pc,self.sdk,rules)
         self.assertEqual(snapshot(pawn),original)
         self.assertEqual(snapshot_rows(table.ItemPools),original)
+        extra = 0
+        if isinstance(draw,str):
+            extra = int(draw!="blocked")
+            self.assertIn(f"equipaggiamenti extra confermati {extra}/1",result)
+            self.assertIn("tiro blu" if draw==d._RARE else "tiro viola",result)
+            pools = [c.args[0].path for c in self.roll.call_args_list if c.args[0].path in (d._RARE,d._VERY_RARE)]
+            self.assertEqual(pools,[draw] if extra else [])
+            if extra:
+                self.assertEqual(self.pickups[-1].Inventory.Class.Name,"WillowWeapon")
         if tier is None:
-            self.assertIsNone(result)
-            self.assertEqual(self.pickups,[native])
+            if not extra:
+                self.assertIsNone(result)
+                self.roll.assert_not_called()
+            self.assertIs(self.pickups[0],native)
+            self.assertEqual(len(self.pickups),1+extra)
             self.spawn.assert_not_called()
-            self.roll.assert_not_called()
         else:
             target = (tier+1)*(rules[1]+1)-1
-            self.assertEqual(result,(1,target,target,tier))
+            if isinstance(draw,str):
+                self.assertIn(f"risorse normali 1 · aggiunte {target}/{target}",result)
+            else:
+                self.assertEqual(result,(1,target,target,tier))
             self.assertIs(self.pickups[0],native)
-            self.assertEqual(len(self.pickups),target+1)
+            self.assertEqual(len(self.pickups),target+1+extra)
             self.spawn.assert_called_once()
             self.assertEqual(self.spawn.call_args.args[:2],(cash,rules[1]-1))
 
     def test_health_grade_thresholds_use_previous_median_and_only_one_extra_roll(self):
         self.rules = self.party(3)
         for health,draw in ((99.99,None),(100,(_GEAR,.10)),(149.99,(_GEAR,.10)),
-                            (150,(_BLUE,.15)),(199.99,(_BLUE,.15)),(200,(_BLUE,.30)),
-                            (299.99,(_BLUE,.30)),(300,(_DROP+"05_VeryRare",.45))):
+                            (150,(_BLUE,.15)),(199.99,(_BLUE,.15)),(200,d._RARE),
+                            (299.99,d._RARE),(300,d._VERY_RARE)):
             with self.subTest(health=health):
                 self.drops = d.EnemyDrops()
                 for value in (75,100,500):
                     self.common_draw(value)
                 self.health_drop("Loader","GUN",_ARMED,health,draw,None if health<100 else 0)
+
+    def test_elemental_skag_champions_keep_badass_supplies_and_one_separate_gear_roll(self):
+        self.rules = self.party(3)
+        for _ in range(3):
+            self.common_draw(100)
+        for suffix in ("Slag","Shock","Fire","Corrosive"):
+            with self.subTest(suffix=suffix):
+                self.health_drop("Skag","Badass"+suffix,_BADASS,300,d._VERY_RARE,1)
+        self.assertEqual(self.drops._health[14],(100.,)*3)
+
+    def test_resistant_quest_hostile_uses_host_reference_without_touching_custom_loot(self):
+        self.player.GetMaxHealth = lambda:100.
+        for size in (0,1,3,5,65):
+            with self.subTest(size=size):
+                pawn = self.boss(200.,reported=False)
+                balance = pawn.BalanceDefinitionState.BalanceDefinition
+                balance.path = "GD_Custom.Named.PawnBalance_QuestTarget"
+                pawn.ItemPoolList = [self.row(_MISSION) for _ in range(size)]
+                rules = (*self.rules[:3],frozenset({self.pool(_MISSION).addr}))
+                note = self.boss_drop(pawn,rules)
+                self.assertIn("Resistente · tiro blu PawnBalance_QuestTarget",note)
+                self.assertIn("salute massima 200 · riferimento 100",note)
+                self.assertIn("1/1",note)
+                self.roll.assert_called_once()
+                self.assertIs(self.roll.call_args.args[0],self.pool(d._RARE))
+                self.assertFalse(self.drops._health)
+
+    def test_resistant_custom_drop_requires_verified_hostility_health_and_stage(self):
+        self.player.GetMaxHealth = lambda:100.
+        for attr,value in (("IsEnemy",lambda _:False),("IsEnemy",lambda _:1),
+                           ("IsEnemy",Mock(side_effect=ReferenceError)),("GetMaxHealth",lambda:199.99),
+                           ("GetMaxHealth",lambda:float("inf")),("GetGameStageForSpawnedInventory",lambda:0)):
+            with self.subTest(attr=attr):
+                pawn = self.boss(300.,reported=False)
+                setattr(pawn,attr,value)
+                self.boss_drop(pawn)
+                self.roll.assert_not_called()
+                self.assertFalse(self.pickups)
+
+    def test_resistant_no_duplicate_or_stale_award_when_party_changes(self):
+        self.player.GetMaxHealth = lambda:100.
+        rules = self.party(2)
+        pawn = self.boss(300.,reported=False)
+        self.drops.before(pawn,self.pc,self.sdk,rules)
+        self.party(2)
+        self.drops.after(pawn,self.pc,self.sdk,rules)
+        self.roll.assert_not_called()
+        pawn = self.boss(300.,reported=False)
+        self.boss_drop(pawn,rules)
+        self.roll.assert_called_once()
+        self.assertIs(self.roll.call_args.args[0],self.pool(d._VERY_RARE))
+        self.boss_drop(pawn,rules)
+        self.roll.assert_not_called()
+        self.assertEqual(len(self.pickups),1)
 
     def test_below_median_strong_units_keep_only_native_draws_and_do_not_train(self):
         for _ in range(3):
@@ -688,9 +770,11 @@ class EnemyDropTests(unittest.TestCase):
                 self.drops.before(pawn,self.pc,self.sdk,self.rules)
                 self.assertFalse(pawn.ItemPoolList)
                 expected = 4*(tier+1)
-                self.assertEqual(self.drops.after(pawn,self.pc,self.sdk,self.rules),
-                                 (0,expected,expected,tier))
-                self.assertEqual(len(self.pickups),expected)
+                note = self.drops.after(pawn,self.pc,self.sdk,self.rules)
+                self.assertIn(f"risorse normali 0 · aggiunte {expected}/{expected}",note)
+                self.assertIn("tiro viola",note)
+                self.assertEqual(len(self.pickups),expected+1)
+                self.assertEqual(self.pickups[-1].Inventory.Class.Name,"WillowWeapon")
                 self.assertEqual(snapshot_rows(table.ItemPools),original)
 
     def test_strong_health_changes_gear_only_and_cannot_raise_the_common_median(self):
@@ -701,11 +785,11 @@ class EnemyDropTests(unittest.TestCase):
                 ("Loader","UltimateBadass",_ULTIMATE,3,100,(_GEAR,.10)),
                 ("Marauder","Elite",_UNARMED,1,149,None),
                 ("Marauder","Elite",_UNARMED,1,150,(_BLUE,.15)),
-                ("Marauder","Elite",_UNARMED,1,200,(_BLUE,.30)),
-                ("Loader","WAR",_ARMED,1,300,(_DROP+"05_VeryRare",.45)),
+                ("Marauder","Elite",_UNARMED,1,200,d._RARE),
+                ("Loader","WAR",_ARMED,1,300,d._VERY_RARE),
                 ("Loader","SuperBadass",_SUPER,2,150,(_BLUE,.15)),
-                ("Psycho","Badass",_BADASS,1,200,(_BLUE,.30)),
-                ("Loader","UltimateBadass",_ULTIMATE,3,200,(_BLUE,.30))):
+                ("Psycho","Badass",_BADASS,1,200,d._RARE),
+                ("Loader","UltimateBadass",_ULTIMATE,3,200,d._RARE)):
             with self.subTest(variant=variant,health=health):
                 self.health_drop(family,variant,name,health,draw,tier)
         self.assertEqual(self.common_draw(150),(_BLUE,.15))
@@ -725,15 +809,15 @@ class EnemyDropTests(unittest.TestCase):
     def test_health_bonus_respects_protected_table_and_gear_selectors(self):
         for _ in range(3):
             self.common_draw(100)
-        self.health_drop("Psycho","Badass",_BADASS,500,None,None,protect=True)
-        self.health_drop("Loader","WAR",_ARMED,500,None,None,protect=True)
+        self.health_drop("Psycho","Badass",_BADASS,500,d._VERY_RARE,None,protect=True)
+        self.health_drop("Loader","WAR",_ARMED,500,d._VERY_RARE,None,protect=True)
         blocked = (*self.rules[:3],frozenset({self.pool(_GEAR).addr}))
-        self.health_drop("Marauder","Elite",_UNARMED,500,None,1,rules=blocked)
-        self.health_drop("Loader","SuperBadass",_SUPER,500,None,2,rules=blocked)
+        self.health_drop("Marauder","Elite",_UNARMED,500,d._VERY_RARE,1,rules=blocked)
+        self.health_drop("Loader","SuperBadass",_SUPER,500,d._VERY_RARE,2,rules=blocked)
         no_selector = (*self.rules[:2],frozenset({_UNARMED}),frozenset())
-        self.health_drop("Marauder","Elite",_UNARMED,500,None,1,rules=no_selector)
+        self.health_drop("Marauder","Elite",_UNARMED,500,d._VERY_RARE,1,rules=no_selector)
         purple = (*self.rules[:3],frozenset({self.pool(_DROP+"05_VeryRare").addr}))
-        self.health_drop("Loader","WAR",_ARMED,300,(_GEAR,.45),1,rules=purple)
+        self.health_drop("Loader","WAR",_ARMED,300,"blocked",1,rules=purple)
 
     def test_resistant_common_uses_previous_median_for_one_rare_roll_without_extra_resources(self):
         rules = self.party(2)
@@ -755,6 +839,25 @@ class EnemyDropTests(unittest.TestCase):
         self.assertEqual(self.common_draw(500,stage=15),(_GEAR,.15/3))
         self.assertEqual(self.common_draw(150),(_BLUE,.15))
 
+    def test_unrelated_death_notifications_do_not_erase_the_common_median(self):
+        for value in (80,100,120):
+            self.common_draw(value)
+        for event in ("player","deleted","other_world"):
+            with self.subTest(event=event):
+                pawn = self.enemy()
+                if event=="player":
+                    pawn.Class.Name = "WillowPlayerPawn"
+                elif event=="deleted":
+                    pawn.bDeleteMe = True
+                else:
+                    pawn.WorldInfo = Object("WorldInfo")
+                original = snapshot(pawn)
+                self.drops.before(pawn,self.pc,self.sdk,self.rules)
+                self.assertIsNone(self.drops.after(pawn,self.pc,self.sdk,self.rules))
+                self.assertEqual(snapshot(pawn),original)
+                self.assertEqual(self.drops._health.get(14),(80.,100.,120.))
+        self.assertEqual(self.common_draw(150),(_BLUE,.15))
+
     def test_healthy_common_history_never_crosses_map_or_same_size_party_replacement(self):
         rules = self.party(2)
         for _ in range(3):
@@ -767,7 +870,7 @@ class EnemyDropTests(unittest.TestCase):
         identity = (*self.identity[:3],self.world.CommittedPersistentLevel.addr)
         self.assertEqual(self.common_draw(500,rules=(identity,*rules[1:])),(_GEAR,.15/4))
 
-    def test_invalid_health_unknown_balance_and_mismatched_standard_list_never_train_or_upgrade(self):
+    def test_only_verified_commons_train_but_all_verified_hostiles_are_eligible(self):
         ordinary = (_GEAR,.15/3)
         for value in (0,-1,True,float("inf"),float("nan"),None):
             self.assertEqual(self.common_draw(value),ordinary)
@@ -780,8 +883,11 @@ class EnemyDropTests(unittest.TestCase):
                      lambda p,b,t: setattr(t.ItemPools[1].PoolProbability,"BaseValueConstant",.1),
                      lambda p,b,t: setattr(b,"Champion",True),
                      lambda p,b,t: setattr(b,"path","GD_Other.Balance.Unknown"),
-                     lambda p,b,t: setattr(p,"IsEnemy",Mock(side_effect=ReferenceError)),
-                     lambda p,b,t: setattr(p.BalanceDefinitionState,"BalanceDefinition",None),
+                     lambda p,b,t: setattr(p.BalanceDefinitionState,"BalanceDefinition",None)):
+            before = self.drops._health[14]
+            self.common_draw(500,configure=edit,resistant=True)
+            self.assertEqual(self.drops._health[14],before)
+        for edit in (lambda p,b,t: setattr(p,"IsEnemy",Mock(side_effect=ReferenceError)),
                      lambda p,b,t: setattr(p,"GetMaxHealth",Mock(side_effect=ReferenceError))):
             self.assertEqual(self.common_draw(500,configure=edit),ordinary)
 

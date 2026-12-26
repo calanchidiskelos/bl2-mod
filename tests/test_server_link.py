@@ -199,6 +199,49 @@ class ServerLinkTests(unittest.TestCase):
             self.assertEqual(self.control.status(), "è" * 360)
             self.assertEqual(put.call_count, 4)
 
+    def test_reader_holding_state_does_not_lose_heartbeat_or_replay_stale_candidate(self):
+        self.start()
+        self.show()
+        previous = self.state.read_bytes()
+        self.clock.return_value += .6
+        # A normal Windows reader does not share delete access with os.replace.
+        with self.state.open("rb") as reader:
+            self.client.publish("Altro salvataggio", _B)
+            self.assertEqual(reader.read(), previous)
+        self.assertEqual(self.state.read_bytes(), previous)
+        self.assertEqual(self.client.written, 100.)
+        self.assertFalse(list(self.folder.glob("*.tmp")))
+        self.clock.return_value += .6
+        self.client.metrics = {"players":2}
+        self.show()
+        self.assertEqual(self.client.written, self.clock.return_value)
+        self.assertEqual(self.control.metrics, {"players":2})
+
+    def test_replace_conflicts_have_a_finite_budget_reset_by_a_successful_write(self):
+        self.start()
+        for digest in (_A, _B):
+            with patch.object(link.os, "replace", side_effect=PermissionError()) as replace:
+                for _ in range(link.MAX_BUSY_POLLS):
+                    self.clock.return_value += .6
+                    self.client.publish(_LABEL, digest)
+                self.assertEqual(replace.call_count, link.MAX_BUSY_POLLS)
+                if digest == _B:
+                    with self.assertRaises(PermissionError):
+                        self.client.publish(_LABEL, digest)
+            self.assertFalse(list(self.folder.glob("*.tmp")))
+            self.show(digest)
+
+    def test_unrelated_state_errors_and_pairing_conflicts_still_propagate(self):
+        self.start()
+        self.show()
+        for error in (OSError("disk"), ValueError("invalid")):
+            with patch.object(link, "_put", side_effect=error), self.assertRaises(type(error)):
+                self.client.publish(_LABEL, _B)
+        with patch.object(link.os, "replace", side_effect=PermissionError()):
+            with self.assertRaises(PermissionError):
+                self.control.pair(_A)
+        self.assertFalse(self.control.bound())
+
     def test_malformed_candidate_or_status_is_not_selectable(self):
         self.start()
         for msg, digest in ((_LABEL, None), (_LABEL, 42), (_LABEL, _A.upper()),

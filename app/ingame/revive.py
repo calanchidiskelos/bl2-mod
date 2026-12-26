@@ -98,8 +98,13 @@ class Revive:
                 if pawn is not None and not pawn.bDeleteMe and pawn.InjuredState:
                     continue
             except Exception:
-                pass
+                continue  # An unreadable pawn is not evidence of a recovery.
             del self._attempted[key]
+
+    def _release(self):
+        self._owned.clear()
+        self._address = self._weak = self._pointer = None
+        self._attempted.clear()
 
     def _restore(self,obj):
         # Leave externally changed fields alone. Keep failed restores for a later retry.
@@ -116,9 +121,7 @@ class Revive:
             except Exception:
                 continue
         if not self._owned:
-            self._address = self._weak = None
-            self._pointer = None
-            self._attempted.clear()
+            self._release()
             return True
         return False
 
@@ -133,12 +136,20 @@ class Revive:
                 self._suspended = bool(self._owned)
         if not self._owned and (not enabled or self._suspended):
             return
+        # Recovery and a second injury can both occur between definition polls.
+        if self._attempted:
+            self._forget_recovered()
         now = monotonic()
         if now<self._next:
             return
         self._next = now+_INTERVAL
-        self._forget_recovered()
         try:
+            # A map can unload the old definition. Only a cleared SDK weak
+            # pointer proves it is gone. Recheck all stock values on its successor.
+            if self._owned and self._weak is not None and self._weak() is None:
+                self._release()
+                if not enabled or self._suspended:
+                    return
             obj = sdk.find_object(_CLASS,_PATH)
             address = _identity(obj)
             if self._owned:
