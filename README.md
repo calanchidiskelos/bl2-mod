@@ -1,10 +1,10 @@
-# BL2 Mod Server 0.8.28
+# BL2 Mod Server 0.8.29
 
-Menu interno sperimentale per **Borderlands 2 su Steam, Windows, build 9218157**. Sul PC che ospita la partita usa **BL2 Mod Server 0.8.28**. Per l’installazione standard sul PC di gioco resta disponibile la **0.8.11**. Le due versioni hanno strumenti di aggiornamento separati.
+Menu interno sperimentale per **Borderlands 2 su Steam, Windows, build 9218157**. Sul PC che ospita la partita usa **BL2 Mod Server 0.8.29**. Per l’installazione standard sul PC di gioco resta disponibile la **0.8.11**. Le due versioni hanno strumenti di aggiornamento separati.
 
 ## Server su un secondo PC
 
-**BL2-Mod-Server-0.8.28.exe** installa le mod e controlla la partita. Lascia aperti Steam, la sessione Windows, il Monitor e BL2 sul server. Puoi scollegare il desktop remoto e spegnere il PC da cui giochi. Il personaggio dell’host occupa un posto e resta vulnerabile. Lascialo al sicuro.
+**BL2-Mod-Server-0.8.29.exe** installa le mod e controlla la partita. Lascia aperti Steam, la sessione Windows, il Monitor e BL2 sul server. Puoi scollegare il desktop remoto e spegnere il PC da cui giochi. Il personaggio dell’host occupa un posto e resta vulnerabile. Lascialo al sicuro.
 
 ### Avvio in background
 
@@ -79,10 +79,10 @@ Il monitor raggruppa gli avvisi ripetuti e usa testi predefiniti. La chat non co
 
 ### Aggiornare il monitor da GitHub
 
-1. Scarica [Updater-Server.exe](https://github.com/calanchidiskelos/bl2-mod/releases/download/server-v0.8.28/Updater-Server.exe) una volta sul PC host. Tienilo nella stessa cartella di **BL2-Mod-Server-0.8.28.exe** e conserva i nomi originali. Se manca il monitor, puoi scaricarlo anche da una cartella vuota con il solo updater.
+1. Scarica [Updater-Server.exe](https://github.com/calanchidiskelos/bl2-mod/releases/download/server-v0.8.29/Updater-Server.exe) una volta sul PC host. Tienilo nella stessa cartella di **BL2-Mod-Server-0.8.29.exe** e conserva i nomi originali. Se manca il monitor, puoi scaricarlo anche da una cartella vuota con il solo updater.
 2. Apri **Updater-Server.exe**. Il controllo usa il profilo GitHub CLI del PC host con accesso al repository privato. Per accedere, apri un nuovo terminale sul server e usa [gh auth login](https://cli.github.com/manual/gh_auth_login) con `gh auth login --hostname github.com --web`. In alternativa seleziona **Usa token temporaneo** e inserisci sul server un token GitHub fine-grained limitato a `calanchidiskelos/bl2-mod`, con **Contents** in sola lettura. Premi **Verifica**. L’updater tiene il token in memoria per questa operazione. Evita di condividere il token o di salvarlo nella cartella del programma.
 3. Confronta la versione locale con quella disponibile. **Aggiorna** scarica il nuovo monitor accanto al precedente, verifica dimensioni e SHA-256 e conserva gli altri file. Questo passaggio si può fare anche durante una partita. Il controllo parte solo quando apri l’updater o premi **Verifica**.
-4. Quando puoi interrompere la sessione, salva e chiudi BL2 sul server e chiudi il vecchio monitor. Premi **Apri monitor**. Se necessario, conferma **Aggiorna BL2 Mod** per aggiornare anche i file della mod in Steam. Il personaggio rimane abbinato. Quando la finestra **Server 0.8.28** indica **BL2 Mod verificato**, puoi premere **Avvia host**.
+4. Quando puoi interrompere la sessione, salva e chiudi BL2 sul server e chiudi il vecchio monitor. Premi **Apri monitor**. Se necessario, conferma **Aggiorna BL2 Mod** per aggiornare anche i file della mod in Steam. Il personaggio rimane abbinato. Quando la finestra **Server 0.8.29** indica **BL2 Mod verificato**, puoi premere **Avvia host**.
 
 Lo stesso repository privato ospita due tipi di release. Per pubblicare un aggiornamento del monitor compila con `python build_setup.py --server percorso-archivio-willow2 cartella-output` e `python build_setup.py --server-updater cartella-output`. Dopo i test crea una release stabile **senza contrassegnarla come ultima** (`--latest=false`) con tag `server-vX.Y.Z`, file `BL2-Mod-Server-X.Y.Z.exe` e `Updater-Server.exe`. L’updater sceglie la versione server stabile più alta. La release più recente per **Updater.exe** sul PC di gioco mantiene il tag `vX.Y.Z` e i suoi pacchetti separati. I singoli commit e le bozze non attivano aggiornamenti.
 
@@ -120,7 +120,7 @@ Le mod partono **OFF**. Premi il numero accanto a una voce per attivarla, disatt
 
 F8 usa la freccia di Windows quando è visibile. Quando BL2 la nasconde, muovendo il mouse compare una freccia bianca con bordo scuro nel pannello. Il pannello usa il carattere dei sottotitoli da 33 pixel ridotto alla dimensione della voce. Se manca, prova il font dell’HUD e limita l’ingrandimento dei caratteri di riserva. Le dimensioni dei sottotitoli e dell’interfaccia del gioco restano invariate.
 
-- **Nemici e bottino ×3** aumenta i nemici comuni e le varianti, aggiunge estrazioni di equipaggiamento e raccoglie le risorse compatibili. Nella 0.8.11 il filtro dal blu in su comprende le armi. Sul server 0.8.28 le armi possono essere anche bianche o verdi. Il profilo è fisso. Le vecchie preferenze del programma desktop vengono ignorate.
+- **Nemici e bottino ×3** aumenta i nemici comuni e le varianti, aggiunge estrazioni di equipaggiamento e raccoglie le risorse compatibili. Nella 0.8.11 il filtro dal blu in su comprende le armi. Sul server 0.8.29 le armi possono essere anche bianche o verdi. Il profilo è fisso. Le vecchie preferenze del programma desktop vengono ignorate.
 - **Raduno con un giocatore** si attiva con **F8 → 2** dall’host in gruppi da 2 a 4, oppure da 5 con il quinto posto attivo. Con ON basta un giocatore. Con OFF servono tutti. Se l’host o un compagno è già dentro, la mod chiede una volta a BL2 di ricontrollare l’ingresso nei punti compatibili. Se un compagno è fuori e il gioco prevede la disattivazione all’uscita, OFF fa ricontrollare anche il pulsante già abilitato. Le fasi già avviate restano attive. In pausa, riprendi entro 30 secondi. Durante la guida la ricerca dei nuovi punti si sospende. Al cambio di mappa la mod attende fino a un minuto e verifica di nuovo l’host e la zona. Se perde l’host o la sessione, si disattiva e indica il motivo nel pannello.
 - **Deathtrap** porta a ×100 salute e danni dalla prossima evocazione. La velocità rimane normale. Serve Gaige nella squadra e il file originale di Deathtrap.
 
@@ -198,13 +198,23 @@ Fermati a piedi e scrivi nella chat normale di BL2. Ogni comando riguarda solo c
 | Comando dell’ospite | Effetto |
 | --- | --- |
 | `!tp` | Se il rombo verificato è uno solo, salta subito. Negli altri casi chiedi l’elenco delle destinazioni disponibili. |
-| `!tp lista` | Mostra fino a quattro destinazioni e i compagni disponibili. Le registrazioni ECHO riconosciute, visibili e raggiungibili sono incluse tra le mete della mappa. |
+| `!tp aiuto` | Riepiloga i comandi e i filtri in tre messaggi privati. |
+| `!tp lista` | Mostra due mete della mappa per pagina. La prima riga indica la pagina corrente e il comando successivo. |
+| `!tp missioni` | Mostra solo gli obiettivi di missione. |
+| `!tp echo` | Mostra solo le registrazioni ECHO riconosciute e raggiungibili. |
+| `!tp uscite` | Mostra solo le uscite a piedi. |
+| `!tp stazioni` | Mostra solo le stazioni di viaggio rapido. |
+| `!tp veicoli` | Mostra solo i terminali dei veicoli. |
 | `!tp alleati` | Elenca solo i compagni fermi e a piedi. L’host ha il numero 91, gli altri alleati i numeri da 92 a 94. |
 | `!tp 91` | Se l’host è nell’ultimo elenco, cerca terreno libero accanto a lui. Per un altro compagno usa il numero indicato nell’elenco. |
-| `!tp lista 2` | Mostra la seconda pagina. Puoi indicare una pagina da 1 a 9. |
+| `!tp lista 2` | Mostra la seconda pagina. Puoi indicare la pagina anche dopo un filtro, per esempio `!tp echo 2` o `!tp alleati 2`. |
 | `!tp 2` | Seleziona il numero 2 nell’ultima pagina ricevuta. La scelta è personale, vale 35 secondi e si usa una volta. |
 
-Resta fermo durante il controllo. Per raggiungere un alleato attendi che sia fermo fuori dai menu sulla stessa mappa. Se si muove richiedi di nuovo l’elenco. Per una meta di mappa rifiutata da BL2, la mod può provare una sola alternativa vicina dopo aver verificato terreno e ingombro. Tieni un’arma equipaggiata per raggiungere gli alleati o cercare un arrivo alternativo. La mod usa la funzione di prova della traiettoria per controllare il terreno senza sparare.
+Ogni pagina occupa al massimo tre dei sei messaggi visibili in chat. I filtri mantengono i numeri della lista generale. Puoi selezionare solo le due mete mostrate nell’ultima pagina. Se la disponibilità cambia, richiedi un nuovo elenco. I numeri dal 91 al 94 sono riservati ai compagni.
+
+Resta fermo durante il controllo. Dopo un cambio di mappa la mod distingue gli indicatori rimasti attivi da un filmato ancora in corso. La risposta indica se BL2 segnala un menu, un duello, un caricamento o un blocco dei comandi.
+
+Per raggiungere un alleato attendi che sia fermo fuori dai menu sulla stessa mappa. Se si muove richiedi di nuovo l’elenco. Per una meta di mappa rifiutata da BL2, la mod può provare una sola alternativa vicina dopo aver verificato terreno e ingombro. Tieni un’arma equipaggiata per raggiungere gli alleati o cercare un arrivo alternativo. La mod usa la funzione di prova della traiettoria per controllare il terreno senza sparare.
 
 Il server usa il comando di teletrasporto del controller dell’ospite e controlla la posizione risultante prima di confermare l’arrivo. All’attivazione esegue una verifica locale dello spazio e del terreno senza muovere l’host. Il registro `Binaries/Win32/Plugins/unrealsdk.log` riporta l’esito con la voce `Teleport ospiti`.
 

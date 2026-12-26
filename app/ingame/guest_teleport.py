@@ -10,18 +10,29 @@ from . import lobby
 from .coop import guest_pawn, valid_size
 
 
-_COMMAND = re.compile(r"!tp(?: (lista(?: [1-9])?|alleati|[1-9][0-9]?))?",re.ASCII|re.I)
+_FILTERS = {"missioni":"objective","echo":"echo","stazioni":"fast","uscite":"exit","veicoli":"ride"}
+_COMMAND = re.compile(r"!tp(?: (aiuto|alleati(?: [12])?|(?:lista|"+"|".join(_FILTERS)
+                      +r")(?: [1-9][0-9]?)?|[1-9][0-9]{0,2}))?",re.ASCII|re.I)
 _TTL = 35.
-_PAGE = 4
+_PAGE = 2
 _REPLIES = {
     "wait":"Cerco le destinazioni. Resta fermo a piedi.",
     "busy":"Host occupato. Riprova fra qualche secondo.",
-    "blocked":"Fermati a piedi, fuori dai menu e dai duelli. Poi riprova.",
+    "blocked":"Partita o personaggio cambiato. Riprova con !tp lista.",
+    "menu":"BL2 segnala un menu aperto. Chiudilo e riprova.",
+    "movie":"Scena di gioco in corso. Attendi la fine della scena.",
+    "inputs":"BL2 ha bloccato i comandi. Riprova quando sono attivi.",
+    "duel":"Duello in corso o in attesa. Riprova alla fine.",
+    "travel":"La partita è in pausa o sta cambiando mappa. Attendi.",
+    "saving":"Salvataggio in corso. Attendi qualche secondo.",
+    "trade":"Scambio in corso. Chiudilo prima del salto.",
+    "injured":"Attendi la rianimazione o il rientro in partita.",
+    "foot":"Scendi dal veicolo e attendi di essere a terra.",
     "moving":"Ti sei mosso. Fermati a piedi e riprova.",
     "expired":"Richiesta scaduta. Riprova.",
     "selection":"Selezione non valida o scaduta. Scrivi !tp lista.",
     "changed":"Destinazione cambiata. Scrivi !tp lista.",
-    "empty":"Nessun arrivo verificato. Riprova a piedi con !tp lista.",
+    "empty":"Nessun arrivo in questa lista. Prova !tp aiuto.",
     "alone":"Nessun compagno disponibile. Riprova con !tp alleati quando è fermo a piedi.",
     "stale":"Il compagno si è mosso o non è più disponibile. Scrivi !tp alleati.",
     "near":"Sei già vicino a questo compagno.",
@@ -59,8 +70,9 @@ _NOTES = {
 }
 
 
-class _Moving(Exception):
-    pass
+class _Blocked(Exception):
+    def __init__(self,reason):
+        self.reason = reason
 
 
 @dataclass(frozen=True)
@@ -78,6 +90,7 @@ class Request:
     guest: tuple
     origin: tuple
     action: str
+    kismet: tuple
     selected: tuple | _Ally = ()
 
 
@@ -90,25 +103,35 @@ def _check(pc,owner,session):
         return
     world = pc.WorldInfo
     members = lobby._members(pc)
-    if (world.NetMode!=2 or not valid_size(pc,len(members))
-            or not world.CommittedPersistentLevel or len(world.PreparingLevelNames)
-            or pc.IsPaused() or pc.bReturningToMenu or pc.Pawn is None
+    if (world.NetMode!=2 or not valid_size(pc,len(members)) or pc.Pawn is None
             or pc.Pawn.Class.Name!="WillowPlayerPawn" or pc.Pawn.Controller!=pc
-            or pc.Pawn.bDeleteMe or pc.Pawn.WorldInfo!=world
-            or any(world.GRI.PotentialDuels) or any(world.GRI.ActiveDuels)
-            or world.Game.TravelCountdownInProcess() or world.Game.TravelPostCountdownInProcess()):
+            or pc.Pawn.bDeleteMe or pc.Pawn.WorldInfo!=world):
         return
+    if (not world.CommittedPersistentLevel or len(world.PreparingLevelNames) or pc.IsPaused()
+            or pc.bReturningToMenu or owner.bReturningToMenu or world.Game.TravelCountdownInProcess()
+            or world.Game.TravelPostCountdownInProcess()):
+        raise _Blocked("travel")
+    if any(world.GRI.PotentialDuels) or any(world.GRI.ActiveDuels):
+        raise _Blocked("duel")
     pri = owner.PlayerReplicationInfo
-    if (pri not in members or pri.Owner!=owner or not pri.bSaveGameLoaded or pri.bIsSaving
-            or pri.bGFxMenuOpen or pri.InjuredState or pri.InjuredDeadState
-            or owner.bReturningToMenu or owner.TradeManager is not None):
+    if pri not in members or pri.Owner!=owner or not pri.bSaveGameLoaded:
         return
+    if pri.bIsSaving:
+        raise _Blocked("saving")
+    if pri.InjuredState or pri.InjuredDeadState:
+        raise _Blocked("injured")
+    if owner.TradeManager is not None:
+        raise _Blocked("trade")
+    if pri.bGFxMenuOpen:
+        raise _Blocked("menu")
+    if owner.Pawn is not None and owner.Pawn.Class.Name!="WillowPlayerPawn":
+        raise _Blocked("foot")
     guest = tuple(map(lobby._addr,(pri,owner,owner.Pawn)))
     pawn = guest_pawn(pc,guest)
     if pawn is None or not all(guest) or not teleport._vector(_xyz(pawn.Location)):
         return
     if not dist(_xyz(pawn.Velocity),(0,0,0))<8:
-        raise _Moving
+        raise _Blocked("moving")
     host = tuple(map(lobby._addr,(pc,pc.Pawn,world,world.CommittedPersistentLevel,world.GRI)))
     if all(host):
         return host,guest,_xyz(pawn.Location)
@@ -118,16 +141,39 @@ def _token(point):
     return point.key,tuple(point.position),tuple(point.landing)
 
 
-def _scene(pc,owner,pawn):
-    """Exclude a real cutscene, holding cell or respawn before touching controls."""
-    return (pc.bCinematicMode or pc.bKismetEnabledCinematicMode or owner.bKismetEnabledCinematicMode
-            or pc.IsLoadingMoviePlaying() or pc.IsMissionMoviePlaying() or pc.IsAnyBinkMoviePlaying()
-            or owner.CurrentThirdPersonMovie is not None or owner.bViewingThirdPersonMenu
-            or pawn.bViewingThirdPersonMenu
-            or getattr(owner,"bIsInHolding",False)
-            or getattr(owner,"bAwaitingRespawnDontSetCinematicMode",False)
-            or getattr(pawn,"bUnderMatineeControl",False) or getattr(pawn,"bUnderMatineeAnimControl",False)
-            or getattr(pawn,"bAwaitingInjuredRespawn",False) or getattr(pawn,"bAwaitingRespawn",False))
+def _kismet(pc,owner):
+    # This flag can outlive a cutscene (e.g. Tundra Express). Never write it.
+    return pc.bKismetEnabledCinematicMode,owner.bKismetEnabledCinematicMode
+
+
+def _scene(pc,owner,pawn,job,*,after_jump=False):
+    """Exclude live scenes and changes during the request, including the native jump."""
+    if pc.IsLoadingMoviePlaying():
+        return "travel"
+    # The jump itself can end the sender's stale flag. Never tolerate a
+    # newly asserted flag or a change on the host during a guest-only move.
+    flags = _kismet(pc,owner)
+    cleared = after_jump and job.kismet[1] and flags==(job.kismet[0],False)
+    if (pc.bCinematicMode or (flags!=job.kismet and not cleared)
+            or pc.IsMissionMoviePlaying() or pc.IsAnyBinkMoviePlaying()
+            or any(getattr(body,"bUnderMatineeControl",False) or getattr(body,"bUnderMatineeAnimControl",False)
+                   for body in (pc.Pawn,pawn))):
+        return "movie"
+    if owner.CurrentThirdPersonMovie is not None or owner.bViewingThirdPersonMenu or pawn.bViewingThirdPersonMenu:
+        return "menu"
+    if (getattr(owner,"bIsInHolding",False) or getattr(owner,"bAwaitingRespawnDontSetCinematicMode",False)
+            or getattr(pawn,"bAwaitingInjuredRespawn",False) or getattr(pawn,"bAwaitingRespawn",False)):
+        return "injured"
+
+
+def _ready(pc,owner,pawn,job):
+    reason = _scene(pc,owner,pawn,job)
+    if reason:
+        raise _Blocked(reason)
+    if owner.bCinematicMode:
+        raise _Blocked("movie")
+    if not _free(owner,pawn):
+        raise _Blocked("inputs")
 
 
 def _inputs(owner):
@@ -176,7 +222,7 @@ def _ally(pc,owner,pri):
 
 
 def _allies(pc,owner):
-    # Keep the nine pages of map destinations (1-36) independent of the roster.
+    # Ally IDs 91-94 are reserved across all pages and filters.
     number = 91
     for pri in lobby._members(pc):
         if pri==owner.PlayerReplicationInfo:
@@ -334,6 +380,7 @@ class Guests:
         self.log = None
         self._last = {}
         self._lists = {}
+        self._orders = {}
         self._session = None
         self._next = 0.
         self._off_reported = False
@@ -341,8 +388,7 @@ class Guests:
         self._arrivals = {}
 
     def _move(self,pc,owner,pawn,job,spot):
-        if _scene(pc,owner,pawn) or not _free(owner,pawn):
-            return None
+        _ready(pc,owner,pawn,job)
         # An on-foot jump within the same map is not a respawn. Suppress
         # NotifyTeleported and the tunnel effect, both of which use travel state.
         try:
@@ -352,7 +398,7 @@ class Guests:
             # Never change an existing lock or act on a later, unrelated scene.
             if (self._session is job.session and guest_pawn(pc,job.guest)==pawn
                     and owner.bCinematicMode and owner.bCinematicModeHidePlayer and pawn.bHidden
-                    and _inputs(owner)==(1,1,1) and not _scene(pc,owner,pawn)):
+                    and _inputs(owner)==(1,1,1) and not _scene(pc,owner,pawn,job,after_jump=True)):
                 current = _check(pc,owner,job.session)
                 if current and current[:2]==(job.host,job.guest):
                     # BL2's script restores the pawn and synchronizes controls
@@ -363,7 +409,7 @@ class Guests:
     def _confirm(self,pc,owner,pawn,job,reply):
         if self._session is not job.session or guest_pawn(pc,job.guest)!=pawn:
             return self.note("session")
-        if not _free(owner,pawn) or _scene(pc,owner,pawn):
+        if not _free(owner,pawn) or _scene(pc,owner,pawn,job,after_jump=True):
             self.note("controls_locked")
             return self._reply(pc,owner,"error")
         owner.ClientSetLocation(pawn.Location,owner.Rotation)
@@ -469,6 +515,7 @@ class Guests:
                 self._off_reported = False
                 self._last.clear()
                 self._lists.clear()
+                self._orders.clear()
                 self._next = 0.
                 self._session = session
             now = monotonic()
@@ -489,6 +536,13 @@ class Guests:
             host,guest,origin = snapshot
             action = (match[1] or "quick").lower()
             self._lists = {k:v for k,v in self._lists.items() if v[0]>now and v[1]==host}
+            if action=="aiuto":
+                for line in ("!tp lista | !tp missioni | !tp echo",
+                             "!tp uscite | !tp stazioni | !tp veicoli",
+                             "!tp alleati | !tp lista 2 | !tp N"):
+                    if not self._tell(pc,owner,line):
+                        break
+                return True
             selected = ()
             if action.isdecimal():
                 options = self._lists.pop(guest,None)
@@ -498,10 +552,13 @@ class Guests:
                 selected = options[2][int(action)]
             else:
                 self._lists.pop(guest,None)
-            queued = submit(Request(session,now,host,guest,origin,action,selected))
-            self._reply(pc,owner,"wait" if queued else "busy")
-        except _Moving:
-            self._reply(pc,owner,"moving")
+            queued = submit(Request(session,now,host,guest,origin,action,_kismet(pc,owner),selected))
+            if not queued:
+                self._reply(pc,owner,"busy")
+            elif selected:
+                self._reply(pc,owner,"wait")
+        except _Blocked as exc:
+            self._reply(pc,owner,exc.reason)
         except Exception:
             self._reply(pc,owner,"error")
         return True
@@ -530,8 +587,7 @@ class Guests:
                 return self._reply(pc,owner,"moving")
             if points is None:
                 return self._reply(pc,owner,"scan")
-            if _scene(pc,owner,pawn) or not _free(owner,pawn):
-                return self._reply(pc,owner,"blocked")
+            _ready(pc,owner,pawn,job)
             if isinstance(job.selected,_Ally):
                 return self._join(pc,owner,pawn,job,snapshot)
             ready = [p for p in points if type(p) is teleport.Point and p.allowed and not p.notice
@@ -587,8 +643,8 @@ class Guests:
                     and (alternate is None or dist(_xyz(pawn.Location),alternate)<5)):
                 return self._confirm(pc,owner,pawn,job,"adjusted" if alternate else "done")
             self._reply(pc,owner,"error")
-        except _Moving:
-            self._reply(pc,owner,"moving")
+        except _Blocked as exc:
+            self._reply(pc,owner,exc.reason)
         except Exception:
             # Do not repeat a native call with an unknown outcome.
             if owner is None:
@@ -604,7 +660,7 @@ class Guests:
             return self._reply(pc,owner,"near")
         size = _walking(pawn)
         if not size:
-            return self._reply(pc,owner,"blocked")
+            return self._reply(pc,owner,"foot")
         if getattr(pawn,"Weapon",None) is None:
             return self._reply(pc,owner,"weapon")
         spot = _beside(pc,pawn,target,size)
@@ -630,33 +686,47 @@ class Guests:
             return self._reply(pc,owner,"error")
         self._confirm(pc,owner,pawn,job,"joined")
 
+    def _map_rows(self,job,points,kind):
+        # Keep numbers stable when a guest walks between page requests.
+        # Cache only the display order. Authorization uses this fresh scan.
+        now = monotonic()
+        self._orders = {k:v for k,v in self._orders.items() if v[0]>now and v[1]==job.host}
+        previous = self._orders.get(job.guest)
+        if previous:
+            order = previous[2]
+            points.sort(key=lambda p:order.get(p.key,len(order)))
+        self._orders[job.guest] = now+_TTL,job.host,{p.key:i for i,p in enumerate(points)}
+        category = _FILTERS.get(kind)
+        for i,p in enumerate(points,1):
+            if category and p.category!=category:
+                continue
+            number = i if i<91 else i+4  # Never use a teammate's number for a map point.
+            label = "".join(c for c in p.label if c.isalnum() or c in " .,-'()").strip() or p.kind
+            if len(label)>25:
+                label = label[:16]+"…"+label[-8:]
+            yield number,f"{label} ({p.distance} u)",_token(p)
+
     def _offer(self,pc,owner,job,points):
-        page = int(job.action[-1]) if job.action.startswith("lista ") else 1
+        # BL2 shows six chat messages. Leave room for the command and wrapping.
+        kind,_,arg = job.action.partition(" ")
+        if kind=="quick":
+            kind = "lista"
+        page = int(arg or 1)
         start = (page-1)*_PAGE
-        only = job.action=="alleati"
-        shown = [] if only else points[start:start+_PAGE]
-        allies = sorted(_allies(pc,owner)) if page==1 else []
-        if not shown and not allies:
-            if page>1 and points:
-                return self._tell(pc,owner,"Pagina vuota. Torna alla prima con !tp lista.")
-            return self._reply(pc,owner,"alone" if only else "empty")
-        text = "Scrivi !tp N entro 35 s."
-        if not only and start+_PAGE<len(points) and page<9:
-            text += f" Altre mete con !tp lista {page+1}."
-        if not only:
-            text += " Compagni fermi con !tp alleati."
-        if not self._tell(pc,owner,text):
+        rows = (sorted(_allies(pc,owner)) if kind=="alleati"
+                else list(self._map_rows(job,points,kind)))
+        if not rows:
+            return self._reply(pc,owner,"alone" if kind=="alleati" else "empty")
+        pages = (len(rows)+_PAGE-1)//_PAGE
+        if page>pages:
+            return self._tell(pc,owner,f"Pagina assente. Riparti da !tp {kind}.")
+        more = f" | !tp {kind} {page+1}" if page<pages else ""
+        if not self._tell(pc,owner,f"{page}/{pages} | !tp N (35s){more} | !tp aiuto"):
             return
         options = {}
-        for i,p in enumerate(shown,start+1):
-            label = "".join(c for c in p.label if c.isalnum() or c in " .,-'()")[:63]
-            if not self._tell(pc,owner,f"{i} - {label} ({p.distance} unita)"):
+        for number,label,token in rows[start:start+_PAGE]:
+            if not self._tell(pc,owner,f"{number} - {label}"):
                 return
-            options[i] = _token(p)
-        if allies:
-            text = "Compagni | "+" | ".join(f"{i} - {label}" for i,label,_ in allies)
-            if not self._tell(pc,owner,text):
-                return
-            options.update((i,token) for i,_,token in allies)
+            options[number] = token
         self._lists[job.guest] = (monotonic()+_TTL,job.host,options)
         self.note("list")

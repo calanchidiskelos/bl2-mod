@@ -321,8 +321,9 @@ class RuntimeTest(unittest.TestCase):
         self.host()
         self.app.guest_tp.available = True
         world = SimpleNamespace(NetMode=2)
-        self.get_pc = Mock(return_value=SimpleNamespace(WorldInfo=world))
-        self.sender = SimpleNamespace(WorldInfo=world,_get_address=lambda:70,ClientMessage=Mock())
+        self.get_pc = Mock(return_value=SimpleNamespace(WorldInfo=world,bKismetEnabledCinematicMode=False))
+        self.sender = SimpleNamespace(WorldInfo=world,_get_address=lambda:70,ClientMessage=Mock(),
+                                      bKismetEnabledCinematicMode=False)
         self.snapshot = ((10,20,30,40,50),(60,70,80),(1.,2.,3.))
         self.identity = self.enterContext(patch.object(rt.hosting,"_identity",
                                                      return_value=((10,30,50,90,110,120),True)))

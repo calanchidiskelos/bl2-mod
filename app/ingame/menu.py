@@ -265,8 +265,8 @@ class Menu:
             "Lascia BL2 aperto e l’host al sicuro. Attiva il raduno per un giocatore e i backup periodici. Danni normali.",
             "Prova sperimentale. Attiva prima degli inviti. In cinque sono possibili errori nell’interfaccia o arresti del gioco.",
             "Rileggi lo stato delle opzioni. In cinque il moltiplicatore di Nemici e bottino arriva a ×7.",
-            "Gli ospiti usano la chat del gioco. !tp per il rombo, !tp lista per le destinazioni, "
-            "!tp N per scegliere il numero N. Il profilo server lo attiva all’avvio."))
+            "In chat usa !tp lista per le mete, !tp alleati per i compagni, !tp aiuto per i filtri. "
+            "!tp N sceglie il numero N. Il profilo server lo attiva all’avvio."))
 
     def _status(self):
         s = self.state

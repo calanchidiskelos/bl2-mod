@@ -106,13 +106,208 @@ class GuestTravelTests(unittest.TestCase):
     def last_text(self):
         return self.guest.TeamMessage.call_args.args[1]
 
-    def test_private_list_ack_and_results_use_only_sender_and_host_pri(self):
+    def test_stable_kismet_flags_survive_a_list_and_guest_jump_without_control_changes(self):
+        host,guest = self.host,self.guest
+        for flags in ((True,True),(True,False),(False,True)):
+            with self.subTest(kismet=flags):
+                host.bKismetEnabledCinematicMode,guest.bKismetEnabledCinematicMode = flags
+                guest.Pawn.Location = Record(X=30,Y=1.,Z=1.)
+                guest.TeleportPlayer.reset_mock()
+                self.send("!tp lista")
+                self.assertEqual(self.queue[0].kismet,flags)
+                self.assertTrue(all(type(value) is bool for value in self.queue[0].kismet))
+                self.finish(point(800))
+                self.assertIn("Mappa 800",self.last_text())
+                self.send("!tp 1")
+                self.finish(point(800))
+                guest.TeleportPlayer.assert_called_once_with(guest.Pawn.Location,guest.Rotation,True,True)
+                self.assertIn(tp._REPLIES["done"],self.last_text())
+                self.assertEqual((host.bKismetEnabledCinematicMode,guest.bKismetEnabledCinematicMode),flags)
+                guest.SetCinematicMode.assert_not_called()
+                host.SetCinematicMode.assert_not_called()
+
+    def test_same_residual_kismet_allows_only_the_new_exact_lock_to_be_released(self):
+        guest = self.guest
+        self.walking_party()
+        self.host.bKismetEnabledCinematicMode = guest.bKismetEnabledCinematicMode = True
+        def jump(dest,rotation,flag1,flag2):
+            guest.Pawn.Location = dest
+            self.lock_player(True)
+            return True
+        guest.TeleportPlayer.side_effect = jump
+        guest.SetCinematicMode.side_effect = lambda *args:self.lock_player(False)
+        self.send("!tp alleati")
+        self.finish()
+        self.send("!tp 91")
+        self.finish()
+        guest.TeleportPlayer.assert_called_once()
+        guest.SetCinematicMode.assert_called_once_with(
+            False,True,True,True,True,True,False,False,False,False,False)
+        guest.ClientSetLocation.assert_called_once_with(guest.Pawn.Location,guest.Rotation)
+        self.assertIn(tp._REPLIES["joined"],self.last_text())
+        self.assertTrue(self.host.bKismetEnabledCinematicMode and guest.bKismetEnabledCinematicMode)
+        self.host.SetCinematicMode.assert_not_called()
+        self.other.SetCinematicMode.assert_not_called()
+
+    def test_only_the_guests_old_flag_may_clear_inside_the_native_move(self):
+        guest = self.guest
+        guest.SetCinematicMode.side_effect = lambda *args:self.lock_player(False)
+        for who in (self.host,guest):
+            for during in (False,True):
+                with self.subTest(who=who.id,during=during):
+                    self.lock_player(False)
+                    self.host.bKismetEnabledCinematicMode = guest.bKismetEnabledCinematicMode = True
+                    guest.Pawn.Location = Record(X=30,Y=1.,Z=1.)
+                    guest.TeleportPlayer.reset_mock()
+                    guest.SetCinematicMode.reset_mock()
+                    guest.ClientSetLocation.reset_mock()
+                    self.send("!tp")
+                    def jump(dest,rotation,flag1,flag2):
+                        guest.Pawn.Location = dest
+                        self.lock_player(True)
+                        who.bKismetEnabledCinematicMode = False
+                        return True
+                    guest.TeleportPlayer.side_effect = jump
+                    if not during:
+                        who.bKismetEnabledCinematicMode = False
+                    self.finish(point(800))
+                    self.assertEqual(guest.TeleportPlayer.call_count,int(during))
+                    safe = during and who is guest
+                    self.assertEqual(guest.SetCinematicMode.call_count,int(safe))
+                    self.assertEqual(guest.ClientSetLocation.call_count,int(safe))
+                    self.assertEqual(tp._REPLIES["done"] in self.last_text(),safe)
+
+    def test_residual_kismet_never_overrides_active_cinematics(self):
+        host,guest = self.host,self.guest
+        host.bKismetEnabledCinematicMode = guest.bKismetEnabledCinematicMode = True
+        for obj,key,value in ((host,"bCinematicMode",True),(guest,"bCinematicMode",True),
+                              (host,"IsLoadingMoviePlaying",lambda:True),
+                              (host,"IsMissionMoviePlaying",lambda:True),(host,"IsAnyBinkMoviePlaying",lambda:True),
+                              (guest.Pawn,"bUnderMatineeControl",True),(guest.Pawn,"bUnderMatineeAnimControl",True)):
+            with self.subTest(key=key):
+                self.send("!tp")
+                with patch.object(obj,key,value):
+                    self.finish(point(800))
+                guest.TeleportPlayer.assert_not_called()
+                guest.SetCinematicMode.assert_not_called()
+                host.SetCinematicMode.assert_not_called()
+
+    def test_real_scene_starting_within_jump_keeps_its_lock_despite_unchanged_kismet(self):
+        guest = self.guest
+        self.host.bKismetEnabledCinematicMode = guest.bKismetEnabledCinematicMode = True
+        self.send("!tp")
+        def jump(dest,rotation,flag1,flag2):
+            guest.Pawn.Location = dest
+            self.lock_player(True)
+            self.host.IsMissionMoviePlaying = lambda:True
+            return True
+        guest.TeleportPlayer.side_effect = jump
+        self.finish(point(800))
+        guest.TeleportPlayer.assert_called_once()
+        guest.SetCinematicMode.assert_not_called()
+        guest.ClientSetLocation.assert_not_called()
+        self.assertTrue(guest.bCinematicMode and guest.Pawn.bHidden)
+
+    def test_specific_private_replies_for_blockers_at_request_or_revalidation(self):
+        guest = self.guest
+        pri = guest.PlayerReplicationInfo
+        self.host.bKismetEnabledCinematicMode = guest.bKismetEnabledCinematicMode = True
+        for reason,obj,key,value in (
+                ("menu",pri,"bGFxMenuOpen",1),("menu",pri,"bGFxMenuOpen",2),
+                ("movie",self.host,"IsMissionMoviePlaying",lambda:True),
+                ("inputs",guest,"bIgnoreMoveInput",1),("inputs",guest,"bIgnoreLookInput",2),
+                ("inputs",guest,"bIgnoreButtonInput",1),
+                ("duel",self.world.GRI,"ActiveDuels",[True]),
+                ("travel",self.world.Game,"TravelCountdownInProcess",lambda:True),
+                ("saving",pri,"bIsSaving",True),("trade",guest,"TradeManager",object()),
+                ("injured",pri,"InjuredState",1)):
+            for late in (False,True):
+                with self.subTest(reason=reason,key=key,late=late):
+                    if late:
+                        self.send("!tp")
+                        self.assertEqual(len(self.queue),1)
+                    with patch.object(obj,key,value):
+                        if not late:
+                            self.send("!tp")
+                        if self.queue:
+                            self.finish(point(800))
+                        self.assertEqual(getattr(obj,key),value)
+                        self.assertEqual(self.last_text(),"BL2 Mod | "+tp._REPLIES[reason])
+                    guest.TeleportPlayer.assert_not_called()
+                    guest.SetCinematicMode.assert_not_called()
+                    self.host.TeamMessage.assert_not_called()
+                    self.other.TeamMessage.assert_not_called()
+
+    def test_filters_id_pages_and_help_fit_in_three_short_private_messages(self):
+        points = [point(i,category) for i,category in enumerate(tp._FILTERS.values(),1)]
+        for number,kind in enumerate(tp._FILTERS,1):
+            with self.subTest(kind=kind):
+                self.guest.TeamMessage.reset_mock()
+                self.assertTrue(self.send("!tp "+kind.upper()))
+                self.finish(*points)
+                self.assertEqual(self.guest.TeamMessage.call_count,2)
+                self.assertIn(f"{number} - Mappa {number}",self.last_text())
+                self.assertIn("!tp aiuto",self.guest.TeamMessage.call_args_list[0].args[1])
+        self.guest.TeamMessage.reset_mock()
+        self.send("!tp aiuto")
+        self.assertFalse(self.queue)
+        self.assertEqual(self.guest.TeamMessage.call_count,3)
+        for command in (*tp._FILTERS,"lista","alleati"):
+            self.assertIn("!tp "+command,str(self.guest.TeamMessage.call_args_list))
+        self.send("!tp 5")
+        self.finish(*points)
+        self.guest.TeleportPlayer.assert_called_once()
+        self.host.TeamMessage.assert_not_called()
+        self.other.TeamMessage.assert_not_called()
+
+    def test_deep_pages_never_reuse_ally_numbers_or_authorize_hidden_entries(self):
+        points = [replace(point(i,"echo"),label="Registrazione "*10+str(i)) for i in range(1,94)]
+        for page,expected in ((1,(1,2)),(10,(19,20)),(45,(89,90)),(46,(95,96)),(47,(97,))):
+            self.guest.TeamMessage.reset_mock()
+            self.send(f"!tp echo {page}")
+            self.finish(*points)
+            text = [args[1] for args,_ in self.guest.TeamMessage.call_args_list]
+            self.assertEqual(len(text),1+len(expected))
+            self.assertTrue(all(len(line)<=60 for line in text))
+            self.assertIn(f"{page}/47",text[0])
+            if page<47:
+                self.assertIn(f"!tp echo {page+1}",text[0])
+            for number,line in zip(expected,text[1:]):
+                self.assertIn(f" {number} - ",line)
+        self.send("!tp 96")
+        self.assertFalse(self.queue)
+        self.send("!tp echo 48")
+        self.finish(*points)
+        self.assertIn("Pagina assente",self.last_text())
+        self.send("!tp 97")
+        self.assertFalse(self.queue)
+        self.guest.TeleportPlayer.assert_not_called()
+
+    def test_ally_second_page_has_its_own_numbers_and_authorization(self):
+        self.walking_party()
+        extra = make_player(self.world,5000)
+        extra.Pawn.Physics = 1
+        extra.Pawn.GetCollisionHeight = lambda:80.
+        extra.Pawn.GetCollisionRadius = lambda:40.
+        extra.PlayerReplicationInfo.PlayerName = "Terzo"
+        self.send("!tp alleati")
+        self.finish()
+        self.assertIn("!tp alleati 2",self.guest.TeamMessage.call_args_list[0].args[1])
+        self.assertNotIn("Terzo",str(self.guest.TeamMessage.call_args_list))
+        self.send("!tp alleati 2")
+        self.finish()
+        self.assertIn("93 - Terzo",self.last_text())
+        self.send("!tp 91")
+        self.assertFalse(self.queue)
+        self.guest.TeleportPlayer.assert_not_called()
+
+    def test_private_list_uses_three_messages_only_to_sender_from_host_pri(self):
         self.tp.log = Mock()
         self.assertTrue(self.send(" \t !TP    LiStA   "))
         self.assertEqual(self.queue[0].action,"lista")
-        self.assertIn("Cerco",self.last_text())
+        self.guest.TeamMessage.assert_not_called()
         self.finish(point(1),point(2))
-        self.assertEqual(self.guest.TeamMessage.call_count,4)
+        self.assertEqual(self.guest.TeamMessage.call_count,3)
         for args,_ in self.guest.TeamMessage.call_args_list:
             self.assertIs(args[0],self.host.PlayerReplicationInfo)
             self.assertTrue(args[1].startswith("BL2 Mod | "))
@@ -130,7 +325,7 @@ class GuestTravelTests(unittest.TestCase):
         self.send("!tp lista")
         del self.guest.TeamMessage
         self.finish(point(1))
-        self.assertEqual(self.guest.ClientMessage.call_count,3)
+        self.assertEqual(self.guest.ClientMessage.call_count,2)
         text,kind,duration = self.guest.ClientMessage.call_args.args
         self.assertIn("1 - Mappa 1",text)
         self.assertEqual((kind,duration),("Event",4.))
@@ -142,7 +337,7 @@ class GuestTravelTests(unittest.TestCase):
 
     def test_failed_private_message_cannot_authorize_a_partial_list(self):
         self.tp.log = Mock()
-        self.guest.TeamMessage.side_effect = [None,None,None,RuntimeError("secret")]
+        self.guest.TeamMessage.side_effect = [None,None,RuntimeError("secret")]
         self.guest.ClientMessage.side_effect = RuntimeError("secret")
         self.send("!tp lista")
         self.finish(point(1),point(2))
@@ -205,7 +400,7 @@ class GuestTravelTests(unittest.TestCase):
         self.world.GRI.PRIArray.remove(self.guest.PlayerReplicationInfo)
         replacement = make_player(self.world,30)
         self.finish(point(1))
-        self.guest.TeamMessage.assert_called_once()
+        self.guest.TeamMessage.assert_not_called()
         replacement.TeamMessage.assert_not_called()
         self.assertFalse(self.tp._lists)
 
@@ -417,7 +612,7 @@ class GuestTravelTests(unittest.TestCase):
         self.guest.TeleportPlayer.assert_not_called()
         self.send("!tp 2")
         self.assertFalse(self.queue)
-        self.send("!tp lista 2")
+        self.send("!tp lista 3")
         choices = tuple(point(i,"fast") for i in range(1,7))
         self.finish(*choices)
         self.send("!tp 5")
@@ -710,16 +905,21 @@ class GuestTravelTests(unittest.TestCase):
             with self.subTest(key=key),patch.object(mesh,key,value):
                 self.assertIsNone(tp._ground(pawn,pawn.Location,120.))
 
-    def test_first_page_adds_private_allies_without_changing_map_ids(self):
+    def test_separate_ally_and_map_pages_preserve_private_names_and_map_ids(self):
         self.walking_party()
         self.tp.log = Mock()
         self.send("!tp lista")
         self.finish(*(point(i) for i in range(1,7)))
         text = [args[1] for args,_ in self.guest.TeamMessage.call_args_list]
-        self.assertIn("!tp lista 2",text[1])
-        self.assertIn("!tp alleati",text[1])
-        self.assertIn("4 - Mappa 4",text[-2])
-        self.assertIn("91 - Host HostName",text[-1])
+        self.assertEqual(len(text),3)
+        self.assertIn("!tp lista 2",text[0])
+        self.assertIn("2 - Mappa 2",text[2])
+        self.assertNotIn("HostName",str(text))
+        self.send("!tp alleati")
+        self.finish()
+        text = [args[1] for args,_ in self.guest.TeamMessage.call_args_list[3:]]
+        self.assertEqual(len(text),3)
+        self.assertIn("91 - Host HostName",text[-2])
         self.assertIn("92 - Ally_",text[-1])
         for name in ("Sender","!","<",">","\n"):
             self.assertNotIn(name,text[-1])
@@ -727,12 +927,15 @@ class GuestTravelTests(unittest.TestCase):
             self.assertNotIn(name,str(self.tp.log.info.call_args_list))
         self.host.TeamMessage.assert_not_called()
         self.other.TeamMessage.assert_not_called()
+        self.send("!tp lista 2")
+        self.finish(*(replace(point(i),distance=7-i) for i in range(1,7)))
+        self.assertIn("4 - Mappa 4",self.last_text())
         self.send("!tp 4")
         self.finish(point(4))
         self.assertEqual(tp._xyz(self.guest.Pawn.Location),(4,10,20))
 
     def test_join_host_or_guest_without_objectives_uses_one_open_verified_spot(self):
-        for command,n,target in (("!tp lista",91,self.host),("!tp ALLEATI",92,self.other)):
+        for command,n,target in (("!tp alleati",91,self.host),("!tp ALLEATI",92,self.other)):
             with self.subTest(n=n):
                 pawn = self.walking_party()
                 if target is self.other:
@@ -741,7 +944,7 @@ class GuestTravelTests(unittest.TestCase):
                 self.guest.ClientSetLocation.reset_mock()
                 self.send(command)
                 self.finish()
-                self.assertIn(str(n),self.last_text())
+                self.assertIn(str(n)+" -",str(self.guest.TeamMessage.call_args_list[-2:]))
                 self.send(f"!tp {n}")
                 self.finish()
                 self.guest.TeleportPlayer.assert_called_once_with(pawn.Location,self.guest.Rotation,True,True)
@@ -857,7 +1060,7 @@ class GuestTravelTests(unittest.TestCase):
                         bad = reason=="drop" or (reason=="edge" and start.Z<100)
                         return impact(None if bad else self.world,start,0.,.5 if reason=="steep" else 1.)
                     pawn.Weapon.ground.side_effect = trace
-                self.send("!tp lista")
+                self.send("!tp alleati")
                 self.finish()
                 self.send("!tp 91")
                 self.finish()
