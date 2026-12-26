@@ -179,7 +179,7 @@ class Runtime:
         if action=="repair_farm" and server_session is None:
             return False
         if server_session is not None:
-            if (action not in ("hosting","fifth","farm","repair_farm","missions","exit_key") or not value
+            if (action not in ("hosting","fifth","farm","repair_farm","missions","party_tp","exit_key") or not value
                     or type(server_session) is not tuple or len(server_session)!=4
                     or not all(type(a) is int and a>0 for a in server_session)):
                 return False
@@ -634,7 +634,7 @@ class Runtime:
             self._result = reply
 
     def _party_checkpoint(self,ready):
-        # Keep only the manual choice during Hosting.verify's bounded wait.
+        # Keep only the enabled preference during Hosting.verify's bounded wait.
         # A fresh tuple on resume revokes all pre-travel scans and list numbers.
         host = self._hosting
         if self._party_resume is not None:
@@ -859,10 +859,17 @@ class Runtime:
         if action=="repair_farm":
             _check(isinstance(value,_ServerJob) and self._hosting and not self._hosting.waiting_until,
                    "Recupero sospeso. Verifica Host permanente.")
+        party_stamp = None
         if isinstance(value,_ServerJob):
             stamp,ready = hosting._identity(data)
             _check(ready and stamp[:4]==value.identity and monotonic()-pressed<5.,
                    "Partita cambiata. Profilo del server sospeso.")
+            if action=="party_tp":
+                # Bind automatic guest access to the exact permanent host,
+                # including object slots. Never arm a replacement session.
+                _check(value.value is True and self._hosting and not self._hosting.waiting_until
+                       and self._hosting.identity==stamp,"Verifica Host permanente.")
+                party_stamp = stamp
             value = value.value
         if self._interrupt.is_set():
             if action in ("ghost","narrow"):
@@ -890,10 +897,11 @@ class Runtime:
             self._party_session = self._party_resume = None
             if value:
                 _check(self.guest_tp.available,"Chat di BL2 non disponibile.")
-                stamp,ready = hosting._identity(data)
-                _check(ready and not (self._hosting and self._hosting.waiting_until),
-                       "Attendi il caricamento della mappa.")
-                self._party_session = (stamp[:4],stamp)
+                if party_stamp is None:
+                    party_stamp,ready = hosting._identity(data)
+                    _check(ready and not (self._hosting and self._hosting.waiting_until),
+                           "Attendi il caricamento della mappa.")
+                self._party_session = (party_stamp[:4],party_stamp)
             self._emit(action,"Teleport per tutti ON · !tp in chat." if value else "Teleport per tutti OFF.")
         elif action=="hosting":
             self._emit(action,self._set_hosting(data,value))

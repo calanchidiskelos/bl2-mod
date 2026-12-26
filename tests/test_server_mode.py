@@ -114,7 +114,7 @@ class HostPresetTests(unittest.TestCase):
         self.world.Game.NumPlayers = 2
         self.members.append(Obj(bIsSaving=False))
         flags = {"gate": True}
-        for action in ("hosting", "fifth", "farm", "missions", "exit_key"):
+        for action in ("hosting", "fifth", "farm", "missions", "party_tp", "exit_key"):
             self.tick()
             self.assertEqual(self.mode.pending, action)
             flags[action] = True
@@ -271,7 +271,7 @@ class HostPresetTests(unittest.TestCase):
         self.tick()
         self.runtime.request.assert_not_called()
         flags = {"fifth": True, "gate": True}
-        for action in ("hosting", "farm", "missions", "exit_key"):
+        for action in ("hosting", "farm", "missions", "party_tp", "exit_key"):
             self.tick()
             self.runtime.request.assert_called_with(action, mode._FARM if action=="farm" else True,
                                                     server_session=STAMP)
@@ -281,14 +281,14 @@ class HostPresetTests(unittest.TestCase):
         self.assertTrue(self.client.publish.call_args.args[0].startswith("Mod ripristinate dopo il cambio mappa. "))
         self.tick(10)
         self.assertNotIn("Mod ripristinate", self.client.publish.call_args.args[0])
-        self.assertEqual(self.runtime.request.call_count, 4)
+        self.assertEqual(self.runtime.request.call_count, 5)
         self.assertIn("Mod del gruppo attive", self.client.publish.call_args.args[0])
         self.front.launch.assert_called_once()
 
     def test_manual_off_before_and_during_recovery_has_priority(self):
         flags = self.coop()
         self.mode.reply(runtime.Reply("dialog_skip", True, "", role="host", dialog_skip=True, **flags))
-        for action in ("farm", "dialog_skip", "exit_key"):
+        for action in ("farm", "dialog_skip", "party_tp", "exit_key"):
             flags[action] = False
             self.mode.reply(runtime.Reply(action, True, "", role="host", **flags))
         self.change_zone()
@@ -302,6 +302,48 @@ class HostPresetTests(unittest.TestCase):
         self.runtime.request.assert_called_once()
         self.assertIn("Nemici e bottino", self.client.publish.call_args.args[0])
         self.assertNotIn("Salta dialoghi", self.client.publish.call_args.args[0])
+
+    def test_manual_teleport_off_survives_travel_while_other_features_recover(self):
+        flags = self.coop()
+        flags["party_tp"] = False
+        self.mode.reply(runtime.Reply("party_tp",True,"",role="host",**flags))
+        self.assertNotIn("party_tp",self.mode.enabled)
+        self.change_zone()
+        self.tick()
+        flags["missions"] = flags["exit_key"] = False
+        self.mode.reply(runtime.Reply("tick",True,"",role="host",**flags))
+        for action in ("missions","exit_key"):
+            self.tick(2)
+            self.runtime.request.assert_called_with(action,True,server_session=STAMP)
+            flags[action] = True
+            self.mode.reply(runtime.Reply(action,True,"",role="host",**flags))
+        self.tick(10)
+        self.assertEqual(self.runtime.request.call_count,2)
+        self.assertFalse(self.mode.last.party_tp)
+        self.assertIn("party_tp",mode.Session(self.runtime,Mock(),self.client).todo)
+
+    def test_missing_chat_does_not_block_guest_travel_or_loop_on_new_map(self):
+        self.start()
+        self.world.NetMode = 2
+        self.world.Game.NumPlayers = 2
+        self.members.append(Obj(bIsSaving=False))
+        flags = {"gate":True}
+        for action in ("hosting","fifth","farm","missions","party_tp","exit_key"):
+            self.tick()
+            self.assertEqual(self.mode.pending,action)
+            ok = action!="party_tp"
+            flags[action] = ok
+            self.mode.reply(runtime.Reply(action,ok,"" if ok else "Chat di BL2 non disponibile.",
+                                          role="host",**flags))
+        self.tick()
+        self.assertIn("Teleport per tutti",self.client.publish.call_args.args[0])
+        self.assertNotIn("party_tp",self.mode.enabled)
+        self.assertTrue(self.mode.last.exit_key)
+        self.change_zone()
+        self.tick()
+        self.tick(3)
+        self.tick(10)
+        self.assertEqual(self.runtime.request.call_count,6)
 
     def test_manual_dialog_skip_never_becomes_a_server_preference(self):
         flags = self.coop()
@@ -767,7 +809,7 @@ class HostPresetTests(unittest.TestCase):
     def test_default_preset_leaves_robot_and_dialog_skip_off_and_delays_coop_travel(self):
         self.start()
         flags = {}
-        for action in ("hosting","fifth","farm","missions"):
+        for action in ("hosting","fifth","farm","missions","party_tp"):
             self.tick()
             self.runtime.request.assert_called_with(action, mode._FARM if action=="farm" else True,
                                                     server_session=STAMP)
@@ -775,7 +817,7 @@ class HostPresetTests(unittest.TestCase):
             flags[action] = True
             self.mode.reply(runtime.Reply(action,True,"",role="solo",**flags))
         self.tick()
-        self.assertEqual(self.runtime.request.call_count,4)
+        self.assertEqual(self.runtime.request.call_count,5)
         self.assertIn("Mod attive.", self.client.publish.call_args.args[0])
         self.world.NetMode = 2
         self.world.Game.NumPlayers = 5
@@ -787,7 +829,7 @@ class HostPresetTests(unittest.TestCase):
         self.assertIn("5 giocatori",self.client.publish.call_args.args[0])
         self.mode.reply(runtime.Reply("farm",True,"",hosting=True))
         self.tick()
-        self.assertEqual(self.runtime.request.call_count,5)
+        self.assertEqual(self.runtime.request.call_count,6)
 
     def test_busy_slot_retries_without_duplicating_jobs(self):
         self.runtime.request.side_effect = [False, True]
@@ -801,7 +843,7 @@ class HostPresetTests(unittest.TestCase):
     def test_guest_join_arms_travel_even_if_host_has_a_popup(self):
         self.start()
         flags = {}
-        for action in ("hosting","fifth","farm","missions"):
+        for action in ("hosting","fifth","farm","missions","party_tp"):
             self.tick()
             flags[action] = True
             self.mode.reply(runtime.Reply(action,True,"",role="solo",**flags))

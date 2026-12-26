@@ -254,7 +254,7 @@ class RuntimeTest(unittest.TestCase):
         self.assertTrue(self.send("status").dialog_skip)
         self.assertFalse(self.send("dialog_skip",False).dialog_skip)
 
-    def test_party_tp_requires_manual_opt_in_chat_and_a_loaded_session(self):
+    def test_party_tp_standalone_requires_manual_opt_in_chat_and_a_loaded_session(self):
         stamp = (1,2,3,4)
         pc = Mock()
         self.assertFalse(self.send("status").party_tp)
@@ -265,7 +265,7 @@ class RuntimeTest(unittest.TestCase):
             self.assertFalse(self.app.guest_command(pc,object(),"!tp lista"))
             note.assert_called_once_with("off")
         pc.assert_not_called()
-        self.assertFalse(self.app.request("party_tp",True,server_session=stamp))
+        self.assertFalse(self.app.request("party_tp",False,server_session=stamp))
         self.assertFalse(self.app.request("guest_tp"))
         with patch.object(rt.hosting,"_identity",return_value=(stamp,False)) as identity:
             self.assertFalse(self.send("party_tp",True).ok)
@@ -281,6 +281,41 @@ class RuntimeTest(unittest.TestCase):
             self.assertFalse(self.send("status").party_tp)
             self.host()
             self.assertFalse(self.send("status").party_tp)
+
+    def test_server_party_tp_requires_bound_permanent_host_and_working_chat(self):
+        self.app._next_tick = monotonic()+120.
+        stamp = (10,30,50,90,110,120)
+        identity = self.enterContext(patch.object(rt.hosting,"_identity",return_value=(stamp,True)))
+        def enable(session=stamp[:4]):
+            self.assertTrue(self.app.request("party_tp",True,server_session=session))
+            return self.wait("party_tp")
+        for value in (False,None,1,"on"):
+            self.assertFalse(self.app.request("party_tp",value,server_session=stamp[:4]))
+        for bad in ((0,2,3,4),(True,2,3,4),stamp,stamp[:3],list(stamp[:4])):
+            self.assertFalse(self.app.request("party_tp",True,server_session=bad))
+        self.app.guest_tp.available = True
+        self.assertFalse(enable().ok)
+        self.assertTrue(self.send("hosting",True).hosting)
+        self.assertFalse(enable((1,2,3,4)).ok)
+        # The address tuple could be reused between _context and dispatch.
+        identity.side_effect = [(stamp,True),((*stamp[:5],999),True)]
+        self.assertFalse(enable().ok)
+        identity.side_effect = None
+        self.app.guest_tp.available = False
+        failed = enable()
+        self.assertFalse(failed.ok or failed.party_tp)
+        self.assertIn("Chat",failed.message)
+        self.assertTrue(failed.hosting)
+        self.app.guest_tp.available = True
+        active = enable()
+        self.assertTrue(active.ok and active.party_tp)
+        self.assertEqual(active.role,"solo")
+        self.assertEqual(self.app._party_session,(stamp[:4],stamp))
+        self.host()
+        self.assertTrue(self.send("status").party_tp)
+        self.assertFalse(self.send("party_tp",False).party_tp)
+        self.assertTrue(enable().party_tp)
+        self.assertFalse(self.send("stop").party_tp)
 
     def guest_chat(self):
         self.host()

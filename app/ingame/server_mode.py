@@ -10,6 +10,7 @@ from .menu import _FARM
 # startup, map recovery and the list of missing server features.
 _PLAN = {"hosting": ("Host permanente", True), "fifth": ("Quinto posto", True),
          "farm": ("Nemici e bottino", _FARM), "missions": ("Missioni in dialogo", True),
+         "party_tp": ("Teleport per tutti", True),
          "exit_key": ("Viaggio con E", True)}
 _WRONG_SAVE = "Seleziona in BL2 il salvataggio del personaggio abbinato al server."
 _MANUAL = "Partita avviata a mano. Per l’avvio automatico torna al menu principale con Salva ed esci."

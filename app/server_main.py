@@ -105,8 +105,9 @@ class Server:
         root.protocol("WM_DELETE_WINDOW", self.close)
         self.window = game_panel.resolution(root.winfo_screenwidth(), root.winfo_screenheight())
         self.in_game = False
+        self.starting_preview = False
         self.layout()
-        self.dock = game_panel.Dock(self.view, self.write) if self.window else None
+        self.dock = game_panel.Dock(self.view, self.write, self.display_game) if self.window else None
         self.start("check")
         root.after(100, self.receive)
 
@@ -177,7 +178,7 @@ class Server:
         label(right, "Salta dialoghi OFF all’avvio · F8 → 5 → 5 per attivarlo.\n"
                      "Con ospiti si attivano Raduno e Viaggio con E.",
               gap=7, width=400)
-        label(right, "Teleport per tutti OFF · F8 → 5 → 4 → 4", 15, GOLD, True, 11, 400)
+        label(right, "Teleport per tutti all’avvio · F8 → 5 → 4 → 4", 15, GOLD, True, 11, 400)
         label(right, "Menu sul server    F8 oppure Ins", 15, TEXT, True, 5, 400)
 
         activity = row(main, BG, 17)
@@ -220,26 +221,62 @@ class Server:
                   bg=SOFT, fg=TEXT, activebackground=GOLD, activeforeground=BG,
                   font=("Segoe UI", -14, "bold"), relief="flat", borderwidth=0,
                   padx=14, pady=6, cursor="hand2").pack(side="right")
+        self.controlling = False
+        self.control_button = tk.Button(head, text="Controlla host", command=self.control_game,
+                  bg=SOFT, fg=GOLD, activebackground=GOLD, activeforeground=BG,
+                  font=("Segoe UI", -14, "bold"), relief="flat", borderwidth=0,
+                  padx=14, pady=6, cursor="hand2")
+        self.control_button.pack(side="right", padx=10)
 
         self.view = tk.Frame(self.game, width=w, height=h, bg=CARD, bd=0, highlightthickness=0)
         self.view.pack(padx=12)
         # The same frame and native handle survive all page switches.
-        tk.Label(self.view, text="In attesa della finestra di Borderlands 2…",
-                 bg=CARD, fg=DIM, font=("Segoe UI", -17)).place(relx=.5, rely=.5, anchor="center")
+        self.preview = tk.Label(self.view, text="Avvio di Borderlands 2…", padx=0, pady=0, bd=0,
+                                highlightthickness=0, bg=CARD, fg=DIM, font=("Segoe UI", -17))
+        self.preview.place(x=0, y=0, width=w, height=h)
+        self.image = None
 
         foot = tk.Frame(self.game, bg=BG, height=48)
         foot.pack(fill="x", padx=12)
         foot.pack_propagate(False)
         self.game_status = caption(foot, "", GREEN, 14, "bold")
         self.game_status.pack(fill="x", pady=(4, 0))
-        caption(foot, "Clic nel gioco per controllare l’host      ·      F8 o Ins per le mod"
-                      "      ·      Alt+Tab o tasto Windows per liberare il mouse", DIM, 13).pack(fill="x")
+        caption(foot, "Anteprima senza comandi     ·     «Controlla host» e clic nel gioco per interagire"
+                      "     ·     F8 o Ins per le mod     ·     Alt+Tab libera il mouse", DIM, 13).pack(fill="x")
+
+    def control_game(self):
+        self.starting_preview = False
+        if self.dock and self.dock.control(not self.controlling):
+            self.controlling = not self.controlling
+            self.control_button.configure(text="Solo anteprima" if self.controlling else "Controlla host")
+
+    def display_game(self, data, message):
+        if data:
+            self.starting_preview = False
+        elif message == game_panel.NO_IMAGE and self.starting_preview:
+            self.page(False)
+            self.write("Nessuna immagine da BL2. Apri Gioco per riprovare. Il monitoraggio prosegue.")
+        if self.controlling and not self.dock.worker:
+            self.controlling = False
+            self.control_button.configure(text="Controlla host")
+        if data is None and self.image is None and self.preview["text"] == message:
+            return
+        try:
+            image = tk.PhotoImage(master=self.view, data=data, format="PPM") if data else None
+        except tk.TclError:
+            return
+        self.preview.configure(image=image or "", text=message)
+        self.image = image
 
     def page(self, game):
         if game == self.in_game or not self.window:
             return
         if game and (self.job != "watch" or self.stop.is_set()):
             return
+        if not game and self.controlling:
+            self.control_game()
+        if not game:
+            self.starting_preview = False
         self.in_game = game
         hidden, shown = (self.dashboard, self.game) if game else (self.game, self.dashboard)
         hidden.pack_forget()
@@ -325,6 +362,7 @@ class Server:
         self.render()
         if job == "watch":
             if self.window:
+                self.starting_preview = True
                 self.page(True)
             else:
                 self.write("Spazio insufficiente per la scheda Gioco. BL2 si apre in una finestra separata.")

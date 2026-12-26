@@ -1,16 +1,20 @@
-# BL2 Mod Server 0.8.24
+# BL2 Mod Server 0.8.26
 
-Menu interno sperimentale per **Borderlands 2 su Steam, Windows, build 9218157**. Sul PC che ospita la partita usa **BL2 Mod Server 0.8.24**. Per l’installazione standard sul PC di gioco resta disponibile la **0.8.11**. Le due versioni hanno strumenti di aggiornamento separati.
+Menu interno sperimentale per **Borderlands 2 su Steam, Windows, build 9218157**. Sul PC che ospita la partita usa **BL2 Mod Server 0.8.26**. Per l’installazione standard sul PC di gioco resta disponibile la **0.8.11**. Le due versioni hanno strumenti di aggiornamento separati.
 
 ## Server su un secondo PC
 
-**BL2-Mod-Server-0.8.24.exe** installa le mod e controlla la partita. Lascia aperti Steam, la sessione Windows, il monitor e BL2 sul server. Puoi scollegare il desktop remoto e spegnere il PC da cui giochi. Il personaggio dell’host occupa un posto e resta vulnerabile. Lascialo al sicuro.
+**BL2-Mod-Server-0.8.26.exe** installa le mod e controlla la partita. Lascia aperti Steam, la sessione Windows, il monitor e BL2 sul server. Puoi scollegare il desktop remoto e spegnere il PC da cui giochi. Il personaggio dell’host occupa un posto e resta vulnerabile. Lascialo al sicuro.
 
 ### Scheda Gioco
 
-**Avvia host** apre **Gioco** nel Monitor. Un clic nell’area 3D passa i comandi a BL2. Per tornare alla gestione del server libera il cursore con il tasto Windows o Alt+Tab e premi **Torna al Monitor**. Il pulsante **Gioco** riapre la visuale. Il gioco prosegue quando passi al pannello di gestione.
+**Avvia host** apre **Gioco** nel Monitor. La scheda parte in anteprima per lasciare libero il mouse. Per interagire, premi **Controlla host** e fai clic nel gioco. Per rilasciare il mouse usa Alt+Tab. Premi **Solo anteprima** oppure **Torna al Monitor** per tornare alla gestione. Il pulsante **Gioco** riapre la visuale. Il gioco prosegue quando passi al pannello di gestione.
 
-Il Monitor avvia BL2 in finestra, fino a 1280 × 720. Allinea la finestra nativa al riquadro, toglie la cornice e la voce separata sulla barra delle applicazioni. Mantiene indipendenti i processi e i comandi di BL2. Durante l’avvio Steam o la finestra di BL2 possono comparire brevemente prima del collegamento. Evita di modificare la risoluzione o passare a schermo intero mentre la scheda è attiva.
+Il Monitor avvia BL2 in finestra, a **1024 × 576** sui display compatibili. Allinea la finestra nativa al riquadro, toglie la cornice e la voce separata sulla barra delle applicazioni. Mantiene indipendenti i processi e i comandi di BL2. Durante l’avvio Steam o la finestra di BL2 possono comparire brevemente prima del collegamento. Evita di modificare la risoluzione o passare a schermo intero mentre la scheda è attiva.
+
+La scheda usa un’anteprima locale della sola finestra di BL2, fino a quattro immagini al secondo. Si ferma quando nascondi la scheda o riduci a icona il Monitor. Le immagini restano in memoria. Il gioco nativo conserva il proprio limite di 60 FPS.
+
+Su un server senza display rilevato la finestra 3D può restare nera anche con la partita attiva. Se all’avvio non arrivano immagini entro 45 secondi, il Monitor torna alla gestione della partita. Puoi riaprire **Gioco** dopo aver collegato uno schermo. La scheda **Prestazioni** continua a mostrare i dati dell’host.
 
 Se lo schermo è troppo piccolo o BL2 usa una modalità video incompatibile, rimane la finestra normale. Chiudendo o fermando il Monitor con BL2 aperto, la finestra del gioco torna indipendente per mantenere accessibile la partita.
 
@@ -33,7 +37,7 @@ Se premi **Continua** a mano, il monitor può riconoscere la partita solo nella 
 
 ### Mod automatiche sul server
 
-- **Host permanente**, **quinto posto sperimentale** e **Nemici e bottino** si attivano insieme all’accettazione delle secondarie nei dialoghi dell’host. Con il primo ospite si aggiungono **Raduno con un giocatore** e **Viaggio con E**. Deathtrap resta spento. F7, teletrasporto e sblocco richiedono un’azione dell’host.
+- **Host permanente**, **quinto posto sperimentale** e **Nemici e bottino** si attivano insieme all’accettazione delle secondarie nei dialoghi dell’host. Con il primo ospite si aggiungono **Raduno con un giocatore** e **Viaggio con E**. Deathtrap resta spento. Anche **Teleport per tutti** parte in automatico, già con il solo host. F7, T e sblocco restano azioni locali.
 - **Salta dialoghi** parte disattivato a ogni avvio e il monitor lo lascia spento anche durante il recupero delle mod. Solo **F8 → 5 → 5** lo attiva per la sessione corrente. Se attivo, chiede a BL2 di terminare le battute riconosciute, comprese quelle ECHO. I filmati restano attivi. **F8 → 5 → 2 → Resoconto delle mod** mostra le richieste inviate. Le missioni in dialogo sono una funzione separata.
 - Se le voci mancano con **Salta dialoghi OFF**, controlla sul PC di gioco il volume dei dialoghi e i sottotitoli. Su Steam verifica anche **Borderlands 2 → Proprietà → Generali → Opzioni di avvio**. Il parametro `-nosound` disattiva l’audio sul PC dove viene usato. Per verificare il suo effetto sulla cooperativa, riavvia l’host senza quel parametro e confronta una nuova battuta di missione sul PC ospite.
 - **[Nemici e bottino](mods/nemici-bottino/README.md)** mantiene il moltiplicatore delle risorse sulle liste compatibili anche quando la mod non modifica alcuna tabella di equipaggiamento. Il filtro dal blu in su resta attivo per scudi, mod granata, mod di classe e reliquie nelle tabelle compatibili. Restano protetti i rilasci di missione riconosciuti.
@@ -75,10 +79,10 @@ Il monitor raggruppa gli avvisi ripetuti e usa testi predefiniti. La chat non co
 
 ### Aggiornare il monitor da GitHub
 
-1. Scarica [Updater-Server.exe](https://github.com/calanchidiskelos/bl2-mod/releases/download/server-v0.8.24/Updater-Server.exe) una volta sul PC host. Tienilo nella stessa cartella di **BL2-Mod-Server-0.8.24.exe** e conserva i nomi originali. Se manca il monitor, puoi scaricarlo anche da una cartella vuota con il solo updater.
+1. Scarica [Updater-Server.exe](https://github.com/calanchidiskelos/bl2-mod/releases/download/server-v0.8.26/Updater-Server.exe) una volta sul PC host. Tienilo nella stessa cartella di **BL2-Mod-Server-0.8.26.exe** e conserva i nomi originali. Se manca il monitor, puoi scaricarlo anche da una cartella vuota con il solo updater.
 2. Apri **Updater-Server.exe**. Il controllo usa il profilo GitHub CLI del PC host con accesso al repository privato. Per accedere, apri un nuovo terminale sul server e usa [gh auth login](https://cli.github.com/manual/gh_auth_login) con `gh auth login --hostname github.com --web`. In alternativa seleziona **Usa token temporaneo** e inserisci sul server un token GitHub fine-grained limitato a `calanchidiskelos/bl2-mod`, con **Contents** in sola lettura. Premi **Verifica**. L’updater tiene il token in memoria per questa operazione. Evita di condividere il token o di salvarlo nella cartella del programma.
 3. Confronta la versione locale con quella disponibile. **Aggiorna** scarica il nuovo monitor accanto al precedente, verifica dimensioni e SHA-256 e conserva gli altri file. Questo passaggio si può fare anche durante una partita. Il controllo parte solo quando apri l’updater o premi **Verifica**.
-4. Quando puoi interrompere la sessione, salva e chiudi BL2 sul server e chiudi il vecchio monitor. Premi **Apri monitor**. Se necessario, conferma **Aggiorna BL2 Mod** per aggiornare anche i file della mod in Steam. Il personaggio rimane abbinato. Quando la finestra **Server 0.8.24** indica **BL2 Mod verificato**, puoi premere **Avvia host**.
+4. Quando puoi interrompere la sessione, salva e chiudi BL2 sul server e chiudi il vecchio monitor. Premi **Apri monitor**. Se necessario, conferma **Aggiorna BL2 Mod** per aggiornare anche i file della mod in Steam. Il personaggio rimane abbinato. Quando la finestra **Server 0.8.26** indica **BL2 Mod verificato**, puoi premere **Avvia host**.
 
 Lo stesso repository privato ospita due tipi di release. Per pubblicare un aggiornamento del monitor compila con `python build_setup.py --server percorso-archivio-willow2 cartella-output` e `python build_setup.py --server-updater cartella-output`. Dopo i test crea una release stabile **senza contrassegnarla come ultima** (`--latest=false`) con tag `server-vX.Y.Z`, file `BL2-Mod-Server-X.Y.Z.exe` e `Updater-Server.exe`. L’updater sceglie la versione server stabile più alta. La release più recente per **Updater.exe** sul PC di gioco mantiene il tag `vX.Y.Z` e i suoi pacchetti separati. I singoli commit e le bozze non attivano aggiornamenti.
 
@@ -116,7 +120,7 @@ Le mod partono **OFF**. Premi il numero accanto a una voce per attivarla, disatt
 
 F8 usa la freccia di Windows quando è visibile. Quando BL2 la nasconde, muovendo il mouse compare una freccia bianca con bordo scuro nel pannello. Il pannello usa il carattere dei sottotitoli da 33 pixel ridotto alla dimensione della voce. Se manca, prova il font dell’HUD e limita l’ingrandimento dei caratteri di riserva. Le dimensioni dei sottotitoli e dell’interfaccia del gioco restano invariate.
 
-- **Nemici e bottino ×3** aumenta i nemici comuni e le varianti, aggiunge estrazioni di equipaggiamento e raccoglie le risorse compatibili. Nella 0.8.11 il filtro dal blu in su comprende le armi. Sul server 0.8.24 le armi possono essere anche bianche o verdi. Il profilo è fisso. Le vecchie preferenze del programma desktop vengono ignorate.
+- **Nemici e bottino ×3** aumenta i nemici comuni e le varianti, aggiunge estrazioni di equipaggiamento e raccoglie le risorse compatibili. Nella 0.8.11 il filtro dal blu in su comprende le armi. Sul server 0.8.26 le armi possono essere anche bianche o verdi. Il profilo è fisso. Le vecchie preferenze del programma desktop vengono ignorate.
 - **Raduno con un giocatore** si attiva con **F8 → 2** dall’host in gruppi da 2 a 4, oppure da 5 con il quinto posto attivo. Con ON basta un giocatore. Con OFF servono tutti. Se l’host o un compagno è già dentro, la mod chiede una volta a BL2 di ricontrollare l’ingresso nei punti compatibili. Se un compagno è fuori e il gioco prevede la disattivazione all’uscita, OFF fa ricontrollare anche il pulsante già abilitato. Le fasi già avviate restano attive. In pausa, riprendi entro 30 secondi. Durante la guida la ricerca dei nuovi punti si sospende. Al cambio di mappa la mod attende fino a un minuto e verifica di nuovo l’host e la zona. Se perde l’host o la sessione, si disattiva e indica il motivo nel pannello.
 - **Deathtrap** porta a ×100 salute e danni dalla prossima evocazione. La velocità rimane normale. Serve Gaige nella squadra e il file originale di Deathtrap.
 
@@ -187,7 +191,7 @@ Le tabelle condivise modificate dall’host si applicano anche se il colpo final
 
 ### Teleport per tutti, senza installazione sugli ospiti
 
-L’host può abilitare **F8 → 5 → 4 → 4 → Teleport per tutti**. L’opzione parte **OFF**, si azzera al riavvio e si spegne con **Disattiva tutto**. Quando è attiva vale anche per gli ospiti senza mod, compresi quelli di una partita pubblica. F7 e T restano comandi locali dell’host. Durante un caricamento, **Host permanente** può conservare la scelta fino a 60 secondi. I comandi riprendono dopo la verifica della stessa sessione. Richiedi un nuovo elenco dopo il cambio di mappa.
+Sul server **Avvia host** attiva **Teleport per tutti** dopo la verifica del personaggio e di **Host permanente**, sia in **Solo amici online** sia in **Pubblica online**. Gli ospiti possono usare la chat senza installare mod. **F8 → 5 → 4 → 4** permette di spegnerlo. Il cambio mappa rispetta questa scelta. La scelta resta valida fino al prossimo avvio del profilo. Anche **Disattiva tutto** lo spegne. Se avvii il gioco senza profilo server, l’opzione parte disattivata. F7 e T restano comandi locali dell’host. Durante un caricamento, **Host permanente** può conservare la scelta fino a 60 secondi. I comandi riprendono dopo la verifica della stessa sessione. Richiedi un nuovo elenco dopo il cambio di mappa.
 
 Fermati a piedi e scrivi nella chat normale di BL2. Ogni comando riguarda solo chi lo invia. La mod indirizza la risposta a quel giocatore. Se manca, cerca `Teleport ospiti` nel registro di UnrealSDK dell’host. La diagnostica della mod riporta il canale rilevato o il motivo di un rifiuto, senza copiare il testo della chat.
 

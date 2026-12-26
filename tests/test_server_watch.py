@@ -285,7 +285,7 @@ class LocalChecks(unittest.TestCase):
     def test_windowed_steam_arguments_are_limited_to_supported_sizes(self):
         with patch.object(sw.subprocess, "Popen") as start, \
                 patch.object(sw.subprocess, "CREATE_NO_WINDOW", 0x08000000, create=True):
-            for width, height in ((1280, 720), (960, 540), (800, 600)):
+            for width, height in ((1280, 720), (1024, 576), (960, 540), (800, 600)):
                 with self.subTest(width=width, height=height):
                     sw._launch(_STEAM, window=(width, height))
                     self.assertEqual(start.call_args.args, ([
@@ -295,7 +295,7 @@ class LocalChecks(unittest.TestCase):
                     self.assertEqual(start.call_args.kwargs["cwd"], _STEAM.parent)
             with self.assertRaises(sw._Refused):
                 sw._launch(_STEAM, window=("1280 -NoSound", 720))
-            self.assertEqual(start.call_count, 3)
+            self.assertEqual(start.call_count, 4)
 
     def test_handle_image_and_same_windows_session_required(self):
         win = object.__new__(sw._Windows)

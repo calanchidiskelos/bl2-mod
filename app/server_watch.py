@@ -18,7 +18,7 @@ _STEAM = "steam.exe"
 _HASH = "1231b384aea791bc51286664627d03e27d6a77ffd4ec3bb5001186c136504c17"
 _START_TIMEOUT = 120
 _BACKOFF = (15, 45, 120)
-WINDOW_SIZES = ((1280, 720), (960, 540), (800, 600))
+WINDOW_SIZES = ((1280, 720), (1024, 576), (960, 540), (800, 600))
 # Specific fatal exceptions. In particular, do not interpret End Task, logoff,
 # a Steam error, or every nonzero exit as permission to relaunch the game.
 _CRASHES = frozenset({

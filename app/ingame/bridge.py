@@ -709,7 +709,10 @@ class Bridge:
         for reply in self.runtime.drain():
             if self.server is not None:
                 self.server.reply(reply)
-            if reply.action=="assist_exit":
+            if reply.action=="party_tp":
+                status = ("ON" if reply.party_tp else "OFF") if reply.ok else "non confermato"
+                self.log.info("BL2 Mod | Teleport per tutti | "+status)
+            elif reply.action=="assist_exit":
                 self.log.info("BL2 Mod | Viaggio con E | "+reply.message)
             elif reply.action=="station_exit":
                 self.log.info("BL2 Mod | Viaggio rapido | "+reply.message)

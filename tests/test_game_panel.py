@@ -1,4 +1,6 @@
 """The game tab uses only simulated Tk, subprocess and desktop objects here."""
+from collections import deque
+from io import BytesIO
 from pathlib import Path
 import sys
 import unittest
@@ -6,6 +8,7 @@ from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
 import game_panel as gp
+import game_preview
 
 
 MONITOR, PID = 100, 200
@@ -25,9 +28,10 @@ class DockTests(unittest.TestCase):
         self.enterContext(patch.object(gp.subprocess, "CREATE_NO_WINDOW", 0x8000000, create=True))
         self.spawn = self.enterContext(patch.object(gp.subprocess, "Popen"))
 
-    def test_largest_supported_surface_with_chrome_and_taskbar_allowance(self):
-        for screen, size in (((1920, 1080), SIZE), ((1330, 905), SIZE),
-                             ((1329, 905), (960, 540)), ((1366, 768), (960, 540)),
+    def test_compact_surface_with_chrome_and_taskbar_allowance(self):
+        for screen, size in (((1920, 1080), (1024, 576)), ((1330, 905), (1024, 576)),
+                             ((1329, 905), (1024, 576)), ((1366, 768), (1024, 576)),
+                             ((1074, 761), (1024, 576)), ((1024, 768), (960, 540)),
                              ((850, 785), (800, 600)), ((850, 784), None),
                              ((849, 1080), None), ((1920, 724), None)):
             with self.subTest(screen=screen):
@@ -38,6 +42,19 @@ class DockTests(unittest.TestCase):
             self.dock.start(pid)
         self.spawn.assert_not_called()
         self.assertIsNone(self.dock.worker)
+
+    def test_control_is_explicit_and_pipe_scoped(self):
+        self.assertFalse(self.dock.control(True))
+        self.dock.start(PID)
+        child = self.spawn.return_value
+        child.poll.return_value = None
+        child.stdin.write.assert_not_called()
+        self.assertTrue(self.dock.control(True))
+        child.stdin.write.assert_called_with(b"1")
+        self.assertTrue(self.dock.control(False))
+        child.stdin.write.assert_called_with(b"0")
+        child.stdin.write.side_effect = BrokenPipeError()
+        self.assertFalse(self.dock.control(True))
 
     def test_stop_closes_pipe_without_killing_slow_restoration(self):
         self.dock.start(PID)
@@ -94,6 +111,11 @@ class Desktop(gp._Desktop):
         self.rects = {BL2: ORIGINAL, VIEW: TARGET}
         self.client = SIZE
         self.calls = []
+        self.clip = Mock()
+
+    def origin(self, hwnd):
+        left, top, width, height = self.rect(hwnd)
+        return (left+3, top+26) if self.get(hwnd, gp._STYLE) & gp._FRAME else (left, top)
 
     def class_name(self, hwnd, buffer, count):
         buffer.value = self.name
@@ -123,6 +145,82 @@ class Desktop(gp._Desktop):
         old = self.rects[hwnd]
         self.rects[hwnd] = ((old if flags & gp._NOMOVE else rect)[:2] +
                              (old if flags & gp._NOSIZE else rect)[2:])
+
+
+class PreviewTargetTests(unittest.TestCase):
+    def setUp(self):
+        self.api = Desktop()
+        self.api.client = (960, 540)
+        self.api.rects[BL2] = self.api.rects[VIEW] = (112, 135, 960, 540)
+        self.api.props[BL2, gp._STYLE] = gp._VISIBLE | gp._POPUP
+        self.api.props[BL2, gp._EXT] = gp._TOOL | 0x100
+
+    def target(self):
+        return gp._preview_target(self.api, VIEW, ROOT, PID, (960, 540))
+
+    def test_exact_docked_game_only_and_recheck_reused_handle(self):
+        self.assertEqual(self.target(), BL2)
+        self.api.owners[BL2] = PID + 1
+        self.assertIsNone(self.target())
+        self.api.owners[BL2] = PID
+        self.api.name = "OtherGame"
+        self.assertIsNone(self.target())
+        self.assertFalse(self.api.calls)
+
+    def test_reject_undocked_and_conflicting_styles(self):
+        for index, value in ((gp._EXT, 0), (gp._EXT, gp._TOOL | gp._APP),
+                             (gp._EXT, gp._TOOL | gp._TOPMOST),
+                             (gp._STYLE, gp._VISIBLE | gp._POPUP | gp._FRAME)):
+            with self.subTest(index=index, value=value), patch.dict(self.api.props, {(BL2, index): value}):
+                self.assertIsNone(self.target())
+
+    def test_stop_preview_while_hidden_or_minimized(self):
+        for hwnd in (VIEW, BL2):
+            with patch.dict(self.api.props, {(hwnd, gp._STYLE): self.api.get(hwnd, gp._STYLE) & ~gp._VISIBLE}):
+                self.assertIsNone(self.target())
+        for hwnd in (ROOT, BL2):
+            self.api.u.IsIconic.side_effect = lambda h: h == hwnd
+            self.assertIsNone(self.target())
+
+    def test_reject_shifted_or_resized_game_and_temporary_view_geometry(self):
+        for hwnd, rect in ((BL2, (113, 135, 960, 540)), (BL2, (112, 135, 959, 540)),
+                           (VIEW, (112, 135, 1, 1))):
+            with self.subTest(hwnd=hwnd, rect=rect), patch.dict(self.api.rects, {hwnd: rect}):
+                self.assertIsNone(self.target())
+        self.api.client = (960, 539)
+        self.assertIsNone(self.target())
+
+
+class PreviewFrameTests(unittest.TestCase):
+    def test_keep_latest_complete_frame_and_close_stream(self):
+        for raw in (b"abcd1234", b"abcd1234xyz"):
+            with self.subTest(raw=raw):
+                stream, frames = BytesIO(raw), deque(maxlen=1)
+                gp._read_frames(stream, frames, 4)
+                self.assertEqual(list(frames), [b"1234"])
+                self.assertTrue(stream.closed)
+
+    def test_eof_before_first_complete_frame_leaves_queue_empty(self):
+        for raw in (b"", b"abc"):
+            stream, frames = BytesIO(raw), deque(maxlen=1)
+            gp._read_frames(stream, frames, 4)
+            self.assertFalse(frames)
+            self.assertTrue(stream.closed)
+
+    def test_ppm_bgra_to_rgb_preserves_rows_and_discards_alpha_and_padding(self):
+        pixels = bytes((3, 2, 1, 0, 6, 5, 4, 255, 99, 99, 99, 99,
+                        9, 8, 7, 55, 12, 11, 10, 88, 77, 77, 77, 77))
+        self.assertEqual(game_preview._ppm(pixels, 2, 2, 12),
+                         b"P6\n2 2\n255\n" + bytes(range(1, 13)))
+
+    def test_ppm_black_pixels_with_nonzero_alpha_or_padding_are_not_a_frame(self):
+        for pitch, row in ((4, b"\0\0\0\xff"), (8, b"\0\0\0\xff\x01\x02\x03\x04")):
+            with self.subTest(pitch=pitch):
+                self.assertIsNone(game_preview._ppm(row * 2, 1, 2, pitch))
+
+    def test_ppm_invalid_pitch_or_truncated_pixels(self):
+        self.assertIsNone(game_preview._ppm(b"\xff" * 16, 2, 2, 7))
+        self.assertIsNone(game_preview._ppm(b"\xff" * 15, 2, 2, 8))
 
 
 class SurfaceTests(unittest.TestCase):
@@ -197,6 +295,42 @@ class SurfaceTests(unittest.TestCase):
                 self.assertEqual(api.rect(BL2), api.rect(VIEW))
         surface.restore()
         self.assert_restored()
+
+    def test_game_restores_its_own_caption_after_show(self):
+        surface = self.attached()
+        api = self.api
+        api.props[BL2, gp._STYLE] = STYLE
+        api.rects[BL2] = (112, 135, SIZE[0]+6, SIZE[1]+29)
+        surface.update(VIEW, ROOT)
+        self.assertEqual(api.origin(BL2), TARGET[:2])
+        self.assertEqual(gp._preview_target(api, VIEW, ROOT, PID, SIZE), BL2)
+        surface.update(VIEW, ROOT)
+        api.clip.assert_called_once_with(BL2, (3, 26, 1283, 746))
+        api.rects[VIEW] = (200, 205, *SIZE)
+        surface.update(VIEW, ROOT)
+        self.assertEqual(api.origin(BL2), (200, 205))
+        surface.restore()
+        api.clip.assert_called_with(BL2, None)
+        self.assert_restored()
+
+    def test_preview_keeps_native_game_behind_monitor_and_releases_focus(self):
+        surface = self.attached()
+        api = self.api
+        api.u.GetForegroundWindow.return_value = BL2
+        api.calls.clear()
+        surface.update(VIEW, ROOT, False)
+        api.u.ShowWindowAsync.assert_called_once_with(BL2, 0)
+        self.assertFalse(api.calls)
+        api.props[BL2, gp._STYLE] &= ~gp._VISIBLE
+        api.u.GetForegroundWindow.return_value = ROOT
+        surface.update(VIEW, ROOT, False)
+        self.assertTrue(api.calls[-1][2] & gp._SHOW)
+        self.assertEqual(api.calls[-1][-1], ROOT)
+        api.u.GetForegroundWindow.return_value = ROOT
+        api.u.GetWindow.return_value = ROOT
+        api.calls.clear()
+        surface.update(VIEW, ROOT, False)
+        self.assertEqual(api.calls, [])
 
     def test_game_stays_below_other_apps_and_out_of_topmost_band(self):
         self.api.u.GetWindow.return_value = OTHER

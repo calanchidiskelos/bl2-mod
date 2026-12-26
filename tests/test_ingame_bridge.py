@@ -199,6 +199,12 @@ class BridgeTests(unittest.TestCase):
         self.now += .1
         self.fire("PlayerTick")
 
+    def test_teleport_log_reports_verified_switch_without_chat(self):
+        for ok, active, status in ((True, True, "ON"), (True, False, "OFF"), (False, False, "non confermato")):
+            self.tick(Record(action="party_tp", ok=ok, party_tp=active, message="private"))
+            self.log.info.assert_any_call("BL2 Mod | Teleport per tutti | "+status)
+        self.assertNotIn("private", str(self.log.info.call_args_list))
+
     def test_dialog_skip_runs_on_game_tick_outside_panel_and_map_preview(self):
         service = self.runtime.service_dialog_skip
         self.press("F8")

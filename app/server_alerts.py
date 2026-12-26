@@ -10,7 +10,7 @@ _SOLO = "Mod attive. Raduno e viaggio con E in attesa di ospiti."
 _GROUP = "Mod del gruppo attive."
 _CHECK = "Controlla in F8 • "
 _MODS = ("Host permanente", "Quinto posto", "Nemici e bottino", "Missioni in dialogo", "Salta dialoghi",
-         "Viaggio con E", "Raduno", "Nemici e bottino (parziale)", "Nemici e bottino (in attesa)",
+         "Teleport per tutti", "Viaggio con E", "Raduno", "Nemici e bottino (parziale)", "Nemici e bottino (in attesa)",
          "Gruppi di nemici", "Bottino extra", "Rilascio standard", "Raccolta automatica")
 
 # Only these exact startup prompts can generate an alert. In particular, keep the

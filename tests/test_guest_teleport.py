@@ -1,4 +1,5 @@
 """Simulate ordinary unmodified BL2 clients. No real chat messages."""
+from ctypes import Structure, c_float
 from dataclasses import replace
 from itertools import count
 from pathlib import Path
@@ -299,6 +300,46 @@ class GuestTravelTests(unittest.TestCase):
         self.assertEqual(tp._xyz(pawn.Location),(890,10,20))
         self.assertEqual(pawn.SetLocation.call_count,2)
         self.guest.ClientSetLocation.assert_called_once()
+
+    def test_native_float_anchor_keeps_mission_xy_without_allowing_lateral_drift(self):
+        class Vector(Structure):
+            _fields_ = [(axis,c_float) for axis in "XYZ"]
+        pawn = self.rejected()
+        pawn.Location = Vector(30,1,1)
+        target = replace(point(800),landing=(800.1,10.3,20.))
+        self.send("!tp")
+        self.finish(target)
+        expected = tp._xyz(Vector(*target.landing))
+        self.assertNotEqual(expected[:2],target.landing[:2])
+        self.assertEqual(tp._xyz(pawn.Location),(*expected[:2],44.))
+        self.assertEqual(pawn.SetLocation.call_count,2)
+        self.guest.ClientSetLocation.assert_called_once()
+
+    def test_invalid_first_clearance_does_not_prevent_safe_vertical_probe(self):
+        pawn = self.rejected()
+        pawn.FindSpot.side_effect = [(True,Record(X=801,Y=10,Z=20)),(True,Record(X=800,Y=10,Z=44))]
+        self.send("!tp")
+        self.finish(point(800))
+        self.assertEqual([args[1].Z for args,_ in pawn.FindSpot.call_args_list],[20,44])
+        self.assertEqual([tp._xyz(args[0]) for args,_ in pawn.SetLocation.call_args_list],
+                         [(800,10,20),(800,10,44)])
+        self.guest.ClientSetLocation.assert_called_once()
+
+    def test_failed_probe_and_rejected_retry_have_distinct_private_diagnostics(self):
+        pawn = self.rejected()
+        self.tp.log = Mock()
+        pawn.FastTrace.return_value = False
+        self.send("!tp")
+        self.finish(point(800))
+        self.assertIn("Nessun punto alternativo",str(self.tp.log.info.call_args_list))
+        pawn.SetLocation.assert_called_once()
+        pawn.FastTrace.return_value = True
+        pawn.SetLocation.side_effect = [False,False]
+        self.send("!tp")
+        self.finish(point(800))
+        self.assertIn("rifiutato anche il punto alternativo",str(self.tp.log.info.call_args_list))
+        self.assertNotIn("800",str(self.tp.log.info.call_args_list))
+        self.guest.ClientSetLocation.assert_not_called()
 
     def test_no_retry_after_unknown_result_or_false_with_partial_movement(self):
         pawn = self.rejected()

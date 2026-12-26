@@ -152,7 +152,7 @@ class NativeMenuTests(unittest.TestCase):
                 self.display(self.m.select(4))
                 coop = self.display(self.m.select(3))
                 self.assertEqual(coop.buttons[2:],("Aggiorna stato","Teleport per tutti  ·  OFF"))
-                for text in ("chat","!tp ","!tp lista","!tp N","riavvio"):
+                for text in ("chat","!tp ","!tp lista","!tp N","profilo server lo attiva all’avvio"):
                     self.assertIn(text,coop.tips[3])
                 self.request.assert_not_called()
                 self.m.select(3)

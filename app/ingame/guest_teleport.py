@@ -41,6 +41,8 @@ _NOTES = {
     "failed":"Risposta privata non inviata.",
     "list":"Elenco inviato al giocatore.",
     "refused":"BL2 ha rifiutato il punto di arrivo.",
+    "no_spot":"Nessun punto alternativo verificato.",
+    "alt_refused":"BL2 ha rifiutato anche il punto alternativo.",
     "unknown":"Esito di SetLocation non riconosciuto. Nessun altro tentativo.",
 }
 
@@ -231,6 +233,9 @@ def _nearby(pawn,point):
     extent.X,extent.Y,extent.Z = radius,radius,height
     anchor = copy(pawn.Location)
     anchor.X,anchor.Y,anchor.Z = point.landing
+    # UE3 stores a Vector as three floats. Compare proposals to that exact
+    # anchor, not to the higher-precision navmesh centroid used by the scan.
+    native = _xyz(anchor)
     # A marker may sit just below the available headroom for the guest's
     # cylinder. Probe at most twice. Neither probe performs a teleport.
     for lift in (0.,24.):
@@ -245,25 +250,24 @@ def _nearby(pawn,point):
         pos = _xyz(spot)
         if not teleport._vector(pos):
             return
-        if dist(pos,point.landing)<1:
+        if dist(pos,native)<1:
             continue
         # Never shift a reviewed mission route sideways. Only a station can
         # use a nearby berth, still within the bounds of its pedestrian exit.
         if point.category in ("fast","exit"):
             if not (100<=dist(pos,point.position)<=700 and abs(pos[2]-point.position[2])<=300):
-                return
-        elif pos[:2]!=point.landing[:2] or pos[2]<point.landing[2]:
-            return
-        if (dist(pos,point.landing)>min(120,2*radius+20) or abs(pos[2]-point.landing[2])>48
+                continue
+        elif pos[:2]!=native[:2] or pos[2]<native[2]:
+            continue
+        if (dist(pos,native)>min(120,2*radius+20) or abs(pos[2]-native[2])>48
                 or (point.radius and dist(pos,point.position)>point.radius)
                 or pawn.FastTrace(spot,anchor) is not True):
-            return
+            continue
         # FindSpot checks free space. Also require walkable world geometry
         # below the proposal, not a pawn or an unsupported drop.
         floor = _ground(pawn,spot,height+130)
         if floor is not None and height-2<=pos[2]-floor<=height+125:
             return spot
-        return
 
 
 class Guests:
@@ -417,6 +421,7 @@ class Guests:
                     return self._reply(pc,owner,"error")
                 spot = _nearby(pawn,ready[0])
                 if spot is None:
+                    self.note("no_spot")
                     return self._reply(pc,owner,"collision")
                 if (self._session is not job.session or not 0<=monotonic()-job.when<6.
                         or _check(pc,owner,job.session)!=snapshot):
@@ -425,6 +430,7 @@ class Guests:
                 moved = pawn.SetLocation(spot)
             if moved is not True:
                 if moved is False and _xyz(pawn.Location)==snapshot[2]:
+                    self.note("alt_refused")
                     return self._reply(pc,owner,"collision")
                 self.note("unknown")
                 return self._reply(pc,owner,"error")
