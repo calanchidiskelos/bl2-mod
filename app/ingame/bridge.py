@@ -7,10 +7,12 @@ from .menu import Page, travel_notice
 from .version import VERSION
 from .panel import Panel
 from .panel_input import PRESS, RELEASE, PanelInput
+from .revive import Revive
 
 
 _VIEW = "WillowGame.WillowGameViewportClient:"
 _DEATH = "WillowGame.WillowPawn:DropLootOnDeath"
+_PICKUP = "WillowGame.WillowPlayerController:PickupPickupable"
 _TRAVEL = "WillowGame.WillowGameInfo:"
 _DROP_RANKS = ("Comune","Élite o Badass","Super Badass","Ultimate Badass")
 
@@ -111,10 +113,11 @@ class Bridge:
         self.logged_drops = set()
         self.server = None
         self._frames = _HostFrames()
+        self.revive = Revive()
 
     def _bind(self,name,call,*,post=False,required=True):
         phase = self.hooks.Type.POST if post else self.hooks.Type.PRE
-        if (name==_DEATH or name.startswith(_TRAVEL)) and post:
+        if (name in (_DEATH,_PICKUP) or name.startswith(_TRAVEL)) and post:
             phase = self.hooks.Type.POST_UNCONDITIONAL
         ident = "bl2_mod."+call.__name__
         def guarded(obj,args,ret,func):
@@ -151,6 +154,9 @@ class Bridge:
         self._bind("WillowGame.StatusMenuExGFxMovie:HandleMapInputKey",self._map_key,required=False)
         self._bind("WillowGame.FastTravelStationGFxMovie:extActivate",self._station,required=False)
         self._bind("Engine.PlayerController:PlayerTick",self._tick,post=True)
+        say = self._bind("Engine.PlayerController:ServerSay",self._guest_chat,required=False)
+        team = self._bind("Engine.PlayerController:ServerTeamSay",self._guest_chat,required=False)
+        self.runtime.guest_tp.available = say or team
         for event in ("CheckMapChangeConditions","InitiateTravel","TravelCountdown"):
             self._travel_hooks(event)
         early = self._bind("WillowGame.WillowPlayerController:ServerInitClientFlags",
@@ -160,6 +166,8 @@ class Bridge:
         self.runtime.lobby.available = early or late
         if self._bind(_DEATH,self._after_drop,post=True,required=False):
             self._bind(_DEATH,self._before_drop,required=False)
+        if self._bind(_PICKUP,self._after_pickup,post=True,required=False):
+            self._bind(_PICKUP,self._before_pickup,required=False)
         if not self.commands.has_command("bl2"):
             self.registered = self.commands.add_command("bl2",self._command)
         try:
@@ -182,6 +190,8 @@ class Bridge:
         if self.stopped:
             return
         self.stopped = True
+        if not exiting:
+            self.revive.update(self.sdk,False)
         if self.runtime.lobby.active is True:
             try:
                 # At interpreter exit BL2 may already have torn down its world.
@@ -214,6 +224,23 @@ class Bridge:
                     self.log.info("BL2 Mod | "+message)
             except Exception as exc:
                 self.log.warning("BL2 Mod | Quinto posto non confermato | "+type(exc).__name__)
+
+    def _guest_chat(self,owner,args):
+        # The RPC's controller identifies the sender. Ignore all ordinary chat.
+        try:
+            message = getattr(args,"msg",None)
+            if message is None:
+                message = getattr(args,"Msg",None)
+            if self.runtime.guest_command(self._pc,owner,message) is True:
+                return self.hooks.Block
+        except Exception:
+            return
+
+    def _before_pickup(self,player,args):
+        self.runtime.begin_pickup(self._pc,player,args)
+
+    def _after_pickup(self,player,args):
+        self.runtime.end_pickup()
 
     def _before_drop(self,pawn,args):
         self.drop_depth += 1
@@ -570,6 +597,7 @@ class Bridge:
             return
         self.last_poll = now
         started = monotonic_ns() if self._frames.start is not None else None
+        self.runtime.service_guests(self._pc)
         lobby_note = self.runtime.service_lobby(self._pc)
         if isinstance(lobby_note,str) and lobby_note:
             self.log.info("BL2 Mod | Lobby | "+lobby_note)
@@ -610,6 +638,11 @@ class Bridge:
                 continue
             elif not self.menu.visible and not self.controls.opened and reply.action not in ("status","tick"):
                 self._notice(reply.message)
+        state = self.menu.state
+        enabled = bool(state and state.hosting is True and state.role in ("solo","host"))
+        note = self.revive.update(self.sdk,enabled)
+        if note:
+            self.log.info("BL2 Mod | "+note)
         if self.server is not None:
             try:
                 idle = not (self.pending or self.menu.visible or self.controls.opened

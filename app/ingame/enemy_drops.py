@@ -1,6 +1,7 @@
 """Multiply actual ordinary resource drops, keeping gear and quest items separate."""
 from copy import copy
 from math import cos, isfinite, sin
+from random import random
 
 import auto_collect
 import mob_observer
@@ -9,7 +10,12 @@ from .coop import valid_size
 
 
 _ALWAYS = stock._RES+"Ammo_All_DropAlways"
+_ROCKET = stock._RES+"AmmoDropAlways_RocketLauncher"
+_HEAL = stock._RES+"Health_Instant"
+_STICK = stock._RES+"Eridium_Stick"
 _GEAR = stock._BASE+"GeneralItemPools.Pool_GunsAndGear"
+_RARE = stock._BASE+"EnemyDropPools.Pool_GunsAndGear_04_Rare"
+_VERY_RARE = stock._BASE+"EnemyDropPools.Pool_GunsAndGear_05_VeryRare"
 _RESOURCES = frozenset((stock._MONEY,stock._BIG,stock._HEALTH,*stock._AMMO,_ALWAYS,
                         stock._RES+"Eridium_Bar",stock._RES+"Eridium_Stick"))
 _BADASS_LISTS = {
@@ -29,6 +35,7 @@ _HEAVY = {
 _CONSTRUCTOR = "GD_Population_Constructor.Balance.PawnBalance_Constructor"
 _GEAR_BONUS = (0.,.15,.30,.45)
 _SPECIAL = ("boss","mission","quest","unique","named","script","tutorial")
+_EXCLUDED = object()
 
 
 def _address(obj):
@@ -74,16 +81,100 @@ def _roster(pawn,pc,identity,count):
     return roster if len(roster)==size and 0 not in roster else None
 
 
-def _empty_enemy(pawn,pc):
-    """Without a stock list only a known hostile common pawn can get supplies."""
+def _hostile_balance(pawn,pc,blocked):
+    """Explicit exclusions veto a standard list. Missing metadata cannot promote it."""
     try:
-        balance = pawn.BalanceDefinitionState.BalanceDefinition
-        return (balance is not None and balance.Class.Name=="AIPawnBalanceDefinition"
-                and not balance.Champion and balance._path_name().casefold() in mob_observer._COMMON
-                and pawn.MissionObjectiveToUpdateOnDeath is None and pawn.MissionDirectives is None
-                and pawn.IsEnemy(pc.Pawn))
+        if (getattr(pawn,"MissionObjectiveToUpdateOnDeath",None) is not None
+                or getattr(pawn,"MissionDirectives",None) is not None):
+            return _EXCLUDED
+        balance = getattr(getattr(pawn,"BalanceDefinitionState",None),"BalanceDefinition",None)
+        if balance is not None:
+            if _address(balance) in blocked:
+                return _EXCLUDED
+            name = balance._path_name().rsplit(".",1)[-1].casefold()
+            if any(word in name for word in _SPECIAL):
+                return _EXCLUDED
+            tables = getattr(balance,"DefaultItemPoolIncludedLists",())
+            if len(tables)>64 or any(_address(t) in blocked for t in tables):
+                return _EXCLUDED
+        hostile = pawn.IsEnemy(pc.Pawn)
+        if hostile is False or type(hostile) is int and hostile==0:
+            return _EXCLUDED
+        if (hostile is not True or balance is None or balance.Class.Name!="AIPawnBalanceDefinition"
+                or pawn.MissionObjectiveToUpdateOnDeath is not None or pawn.MissionDirectives is not None):
+            return None
+        return balance
+    except _ERRORS:
+        return None
+
+
+def _common(balance):
+    try:
+        return (type(balance.Champion) in (bool,int) and not balance.Champion
+                and balance._path_name().casefold() in mob_observer._COMMON)
     except _ERRORS:
         return False
+
+
+def _matches_stock(row,original,name,blocked):
+    # A pawn spawned before activation can still reference the old cash pool
+    # or the original cash and need-based ammo weights.
+    if _address(original.ItemPool) in blocked or _address(row.ItemPool) in blocked:
+        return False
+    current,stock_row = _signature(row),_signature(original)
+    if current==stock_row:
+        return True
+    if current[1:4]!=stock_row[1:4]:
+        return False
+    if name==stock._MONEY:
+        return (original.ItemPool.Class.Name=="ItemPoolDefinition"
+                and original.ItemPool._path_name() in (stock._MONEY,stock._BIG)
+                and current[4] in (1.,4.) and stock_row[4] in (1.,4.))
+    return (name in stock._AMMO and current[0]==stock_row[0]
+            and 0<current[4]<=5 and 0<stock_row[4]<=5)
+
+
+def _health_sample(pawn,balance,rows,name,blocked):
+    """Only learn from known common enemies still using their own verified list."""
+    try:
+        if not _common(balance):
+            return None
+        tables = balance.DefaultItemPoolIncludedLists
+        if len(tables)!=1:
+            return None
+        table = tables[0]
+        if table.Class.Name!="ItemPoolListDefinition" or table._path_name()!=name:
+            return None
+        original = table.ItemPools
+        expected = stock._LISTS[name][1]
+        if (len(original)!=len(expected)
+                or any(not _matches_stock(rows[i],row,expected[i],blocked) for i,row in enumerate(original))):
+            return None
+        stage = pawn.GetGameStageForSpawnedInventory()
+        health = pawn.GetMaxHealth()
+        if (type(stage) is int and 1<=stage<=100 and type(health) in (float,int)
+                and isfinite(health) and health>0):
+            return stage,float(health)
+    except _ERRORS:
+        return None
+
+
+def _resistant(history,sample):
+    if not sample:
+        return False
+    stage,health = sample
+    values = sorted(history.get(stage,()))
+    n = len(values)
+    if n<3:
+        return False
+    median = (values[(n-1)//2]+values[n//2])/2.
+    return health>=1.5*median
+
+
+def _bonus(row,general,chance,sdk,blocked,tier=1):
+    """Replace just the optional draw, keeping BL2's regular and dedicated drops."""
+    pool = _pool(sdk,_VERY_RARE if tier==3 else _RARE,blocked)
+    return _roll(row,general if pool is None else pool,chance)
 
 
 def _source(rows,names,blocked):
@@ -117,12 +208,9 @@ def _source(rows,names,blocked):
     return (resources,gear,source) if resources else None
 
 
-def _strong_source(pawn,pc,sdk,rows,names,blocked,standard):
+def _strong_source(balance,sdk,rows,names,blocked,standard):
     """Verify the enemy and its own included list, never patch shared Badass pools."""
     try:
-        balance = pawn.BalanceDefinitionState.BalanceDefinition
-        if balance is None or balance.Class.Name!="AIPawnBalanceDefinition":
-            return None
         path = balance._path_name()
         heavy = _HEAVY.get(path)
         if not heavy and path!=_CONSTRUCTOR:
@@ -130,11 +218,8 @@ def _strong_source(pawn,pc,sdk,rows,names,blocked,standard):
             family = family.removeprefix("GD_Population_")
             if not (sep and path.startswith("GD_Population_") and family and "." not in family
                     and kind.startswith(family) and "." not in kind and kind.casefold().endswith("badass")
-                    and not any(word in kind.casefold() for word in _SPECIAL) and balance.Champion):
+                    and balance.Champion):
                 return None
-        if (pawn.MissionObjectiveToUpdateOnDeath is not None or pawn.MissionDirectives is not None
-                or not pawn.IsEnemy(pc.Pawn)):
-            return None
         lists = balance.DefaultItemPoolIncludedLists
         if len(lists)!=1:
             return None
@@ -155,9 +240,9 @@ def _strong_source(pawn,pc,sdk,rows,names,blocked,standard):
                 if pool is not None:
                     # This list lacks the regular 15% general gear roll.
                     # Combine both chances in one row, leaving its special drops alone.
-                    gear = _roll(rows[0],pool,1.-(1.-.15)*(1.-_GEAR_BONUS[1]))
+                    gear = _bonus(rows[0],pool,1.-(1.-.15)*(1.-_GEAR_BONUS[1]),sdk,blocked)
             elif gear is not None:
-                gear = _roll(gear,gear.ItemPool,_GEAR_BONUS[1])
+                gear = _bonus(gear,gear.ItemPool,_GEAR_BONUS[1],sdk,blocked)
             return resources,gear,1
 
         if name not in _BADASS_LISTS or standard:
@@ -185,7 +270,7 @@ def _strong_source(pawn,pc,sdk,rows,names,blocked,standard):
             if key in _RESOURCES:
                 resources.add(key)
             elif key==_GEAR:
-                gear = _roll(row,pool,_GEAR_BONUS[tier])
+                gear = _bonus(row,pool,_GEAR_BONUS[tier],sdk,blocked,tier)
         return (resources,gear,tier) if resources else None
     except _ERRORS:
         return None
@@ -301,6 +386,18 @@ def _scatter(pawn,items,blocked,offset,known):
     return placed
 
 
+def _bonus_sources(first):
+    """One choice per bonus slot. Limit the extra eridium roll to once per kill."""
+    draw = random()
+    if draw<.20:
+        return _ROCKET,_ALWAYS,stock._BIG
+    if draw<.40:
+        return _HEAL,_ALWAYS,stock._BIG
+    if first and draw<.45:
+        return _STICK,_ALWAYS,stock._BIG
+    return _ALWAYS,stock._BIG
+
+
 def _multiply(pawn,pc,sdk,previous,resources,count,blocked,tier):
     # Snapshot before creating anything. Our own bonus must never feed back
     # into the multiplier, even if the native list changes on every DropFrom.
@@ -321,19 +418,24 @@ def _multiply(pawn,pc,sdk,previous,resources,count,blocked,tier):
     api = sdk.find_class("WillowGame.ItemPool").ClassDefaultObject
     placed = 0
     for grade in grades:
-        ok,items = api.SpawnBalancedInventoryFromInventoryBalanceDefinition(grade,count-1,stage,0,pc,[])
+        copies = count-1
+        # Keep the original cash. Occasionally exchange half of its extra
+        # copies for supplies within the very same budget.
+        if _GRADES[grade._path_name()]==stock._MONEY and random()<.5:
+            copies -= copies//2
+        ok,items = api.SpawnBalancedInventoryFromInventoryBalanceDefinition(grade,copies,stage,0,pc,[])
         if ok:
             placed += _scatter(pawn,tuple(items),blocked,placed,known)
     # A kill with no normal resources gets a minimum batch. The last pickup
     # is the independent bonus, even when the ordinary roll already succeeded.
-    # One additional batch per rank, independent of the original rolls. Only
-    # ordinary ammo/cash fills this bonus, never extra copies of rare drops.
+    # One additional batch per rank, independent of the original rolls.
     target = max(1,len(grades))*count + 1 - len(grades) + tier*(count+1)
     # Resolve the fallback only if ammo fails. Never reuse SDK objects across kills.
     pools = {}
+    first = True
     while placed<target:
         start = placed
-        for name in (_ALWAYS,stock._BIG):
+        for name in _bonus_sources(first):
             if name not in pools:
                 pools[name] = _pool(sdk,name,blocked)
             pool = pools[name]
@@ -341,23 +443,30 @@ def _multiply(pawn,pc,sdk,previous,resources,count,blocked,tier):
                 continue
             ok,items = api.SpawnBalancedInventoryFromPool(pool,stage,0,pc,[],None,1.,False)
             if ok:
-                placed += _scatter(pawn,tuple(items),blocked,placed,known)
+                placed += _scatter(pawn,tuple(items)[:1],blocked,placed,known)
             if placed>start:
                 break
         if placed==start:
             break
+        first = False
     return len(grades),placed,target,tier
 
 
 class EnemyDrops:
     def __init__(self):
         self._active = {}
+        self._session = None
+        self._health = {}
 
     def before(self,pawn,pc,sdk,rules):
         if not rules or pc is None or pawn is None:
             return
         identity,count,names,blocked = rules
         roster = _roster(pawn,pc,identity,count)
+        session = (identity,roster) if roster is not None else None
+        if session!=self._session:
+            self._health.clear()
+            self._session = session
         if roster is None:
             return
         key = _address(pawn)
@@ -367,15 +476,29 @@ class EnemyDrops:
         size = len(rows)
         if not names or not (size==0 or 5<=size<=64):
             return
+        balance = _hostile_balance(pawn,pc,blocked)
+        if balance is _EXCLUDED:
+            return
+        sample = None
         standard = _source(rows,names,blocked) if size else None
-        source = _strong_source(pawn,pc,sdk,rows,names,blocked,standard)
+        source = _strong_source(balance,sdk,rows,names,blocked,standard) if balance is not None else None
         if not source and standard:
-            resources,gear,_ = standard
-            # Standard gear selectors already apply the party multiplier.
-            if gear is not None:
+            resources,gear,name = standard
+            if balance is not None:
+                sample = _health_sample(pawn,balance,rows,name,blocked)
+            if _resistant(self._health,sample):
+                if gear is not None:
+                    gear = _bonus(gear,gear.ItemPool,.15,sdk,blocked)
+                elif name!=stock._LIST+"GunsAndGear" and stock._LIST+"GunsAndGear" in names:
+                    general = _pool(sdk,_GEAR,blocked)
+                    if general is not None:
+                        gear = _bonus(rows[0],general,.15,sdk,blocked)
+            elif gear is not None:
+                # Standard gear selectors already apply the party multiplier.
                 gear = _roll(gear,gear.ItemPool,.15/count)
+            # Health changes the one extra gear roll, never the supply multiplier.
             source = (resources,gear,0)
-        if not source and size==0 and _empty_enemy(pawn,pc):
+        if not source and size==0 and balance is not None and _common(balance):
             source = (set(),None,0)
         if not source:
             return
@@ -409,13 +532,13 @@ class EnemyDrops:
                 if len(rows)==size+1:
                     del rows[size]
                 raise
-        self._active[key] = size,signature,previous,resources,rules,tier,roster
+        self._active[key] = size,signature,previous,resources,rules,tier,roster,sample
 
     def after(self,pawn,pc=None,sdk=None,rules=None):
         record = self._active.pop(_address(pawn),None)
         if not record:
             return
-        size,signature,previous,resources,original,tier,roster = record
+        size,signature,previous,resources,original,tier,roster,sample = record
         if signature is not None:
             rows = pawn.ItemPoolList
             if len(rows)!=size+1 or _signature(rows[size])!=signature:
@@ -424,5 +547,12 @@ class EnemyDrops:
         if rules!=original or pc is None or sdk is None:
             return
         identity,count,_,blocked = rules
-        if _roster(pawn,pc,identity,count)==roster:
-            return _multiply(pawn,pc,sdk,previous,resources,count,blocked,tier)
+        if _roster(pawn,pc,identity,count)!=roster:
+            self._session = None
+            self._health.clear()
+            return
+        result = _multiply(pawn,pc,sdk,previous,resources,count,blocked,tier)
+        if result and sample and self._session==(identity,roster):
+            stage,health = sample
+            self._health[stage] = (*self._health.get(stage,())[-14:],health)
+        return result

@@ -61,7 +61,8 @@ def _reason(row):
 def _line(row):
     def val(key):
         return str(row[key]) if row.get(key) is not None else "—"
-    return (f"{row['time']} · {row['zone']} · {val('players')} giocatori · IA {val('ai')} · "
+    players = "1 giocatore" if row.get("players")==1 else f"{val('players')} giocatori"
+    return (f"{row['time']} · {row['zone']} · {players} · IA {val('ai')} · "
             f"{val('fps')} FPS · max {val('peak_ms')} ms alle {row['peak_time']} · "
             f"oltre 100 ms {val('slow')} · controlli {val('mod_ms')} ms · bottino {val('drop_ms')} ms · "
             f"background {val('worker_ms')} ms · ping {val('ping_ms')} ms · "

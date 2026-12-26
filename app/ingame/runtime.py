@@ -23,7 +23,7 @@ from .fast_travel import FastTravel, HostMenu
 from .container_loot import ContainerLoot
 from .dialog_skip import DialogSkip
 from .enemy_drops import EnemyDrops
-from . import arena_gather, hosting
+from . import arena_gather, hosting, guest_teleport
 from .hosting import Hosting
 from .lobby import Lobby
 
@@ -54,6 +54,7 @@ class Reply:
     fifth_note: str = ""
     dialog_skip: bool = False
     farm_missing: tuple[str, ...] = ()
+    party_tp: bool = False
 
 
 _PLAIN = {"status", "travel", "quick_travel", "quests", "back", "ghost", "narrow", "stop_escape",
@@ -61,7 +62,7 @@ _PLAIN = {"status", "travel", "quick_travel", "quests", "back", "ghost", "narrow
 _INPUTS = {"farm": (engine.FarmSettings,type(None)), "repair_farm": (engine.FarmSettings,),
            "robot": (deathtrap.Tuning,type(None)),
            "gate": (bool,), "missions": (bool,), "exit_key": (bool,),
-           "hosting": (bool,), "fifth": (bool,), "dialog_skip": (bool,),
+           "hosting": (bool,), "fifth": (bool,), "dialog_skip": (bool,), "party_tp": (bool,),
            "jump": (teleport.Point,), "choose": (bl2_sdk.Quest,), "confirm_exit": (str,)}
 _HOST = "Solo l’host con almeno un compagno può usare questa funzione."
 _STALE = "La selezione è cambiata. Aggiorna l’elenco e scegli di nuovo."
@@ -131,7 +132,7 @@ class _EscapeStop:
 
 class Runtime:
     """One user request at a time. Stop signals can preempt long operations."""
-    def __init__(self,probe=None,*,core=None):
+    def __init__(self,probe=None,*,core=None,weak=None):
         self._probe = probe or steam_bl2.probe
         self._core = core if core is not None else engine.Engine(remember_farm=False)
         self._queue = SimpleQueue()
@@ -149,7 +150,10 @@ class Runtime:
         self.lobby = Lobby()
         self._fast_travel = FastTravel()
         self._host_menu = HostMenu()
-        self._containers = ContainerLoot()
+        self.guest_tp = guest_teleport.Guests()
+        self._party_session = None
+        self._guest_result = None
+        self._containers = ContainerLoot(weak)
         self._enemy_drops = EnemyDrops()
         self._drop_rules = None
         self._entry = None
@@ -190,6 +194,9 @@ class Runtime:
             if action=="stop":
                 self._stopping = True
                 self._interrupt.set()
+            elif self._busy=="guest_tp" and action=="party_tp" and value is False:
+                # Invalidate the pending jump before the worker finishes its scan.
+                self._party_session = None
             elif self._busy:
                 return False
             else:
@@ -199,6 +206,44 @@ class Runtime:
                 self._entry = None
             self._queue.put((action,value,monotonic()))
             return True
+
+    def guest_command(self,get_pc,owner,text):
+        if self._party_session is None or self._closing or self._stopping:
+            return False
+        def submit(job):
+            with self._lock:
+                if (self._busy or self._closing or self._stopping or self._guest_result is not None
+                        or self._party_session is not job.session or self._interrupt.is_set()):
+                    return False
+                self._busy = "guest_tp"
+                self._queue.put(("guest_tp",job,job.when))
+                return True
+        return self.guest_tp.receive(get_pc,owner,text,self._party_session,submit)
+
+    def _scan_guest(self,job):
+        points = ()
+        try:
+            if self._party_session is job.session and monotonic()-job.when<5.:
+                steam = dict(self._probe())
+                if (steam.get("status")=="running" and steam.get("pid")==os.getpid()
+                        and bl2_sdk.role(steam)=="host"):
+                    steam["role"] = "host"
+                    points = teleport.guest_points(steam,job.host,job.guest,job.origin)
+        except Exception:
+            pass
+        self._guest_result = job,points
+
+    def service_guests(self,get_pc):
+        if self._guest_result is None:
+            return
+        with self._lock:
+            if self._busy=="guest_tp":
+                return
+            result,self._guest_result = self._guest_result,None
+            if (self._closing or self._stopping or self._busy or self._interrupt.is_set()
+                    or self._party_session is not result[0].session):
+                return
+        self.guest_tp.finish(get_pc,*result)
 
     def _can_travel(self):
         return (self._exit_key and self._role=="host" and self._worker.is_alive()
@@ -394,6 +439,25 @@ class Runtime:
         if not (self._busy or self._closing or self._stopping or self._interrupt.is_set()):
             return self._containers.update(get_pc,self._collect_for)
 
+    def ammo_reserve(self):
+        return self._containers.summary(self._collect_for)
+
+    def begin_pickup(self,get_pc,player,args):
+        enabled = (not self._closing and not self._stopping and not self._interrupt.is_set()
+                   and self._role=="host" and self._busy not in ("farm","repair_farm"))
+        pickup = None
+        if enabled and self._collect_for:
+            try:
+                pickup = args.CurrentPickupable
+                if not hasattr(pickup,"Class"):
+                    pickup = getattr(pickup,"Object",None)
+            except Exception:
+                pickup = None
+        self._containers.party.begin(get_pc,self._collect_for,player,pickup)
+
+    def end_pickup(self):
+        self._containers.party.end()
+
     def _set_dialog_skip(self,enabled):
         self._dialog_skip = enabled
         if not enabled:
@@ -506,7 +570,7 @@ class Runtime:
                       c.missions_active,c.single_active,self._escape,travel,quests,self._robot,
                       ticket,notes,self._exit_key,report.gate,getattr(c,"farm_warning",""),
                       bool(self._hosting),hosting_note,self.lobby.active,self.lobby.status,self._dialog_skip,
-                      getattr(c,"farm_missing",()))
+                      getattr(c,"farm_missing",()),self._party_session is not None)
         if action=="tick":
             if reply==self._last:
                 return
@@ -546,12 +610,14 @@ class Runtime:
                     self._exit_key = False
                 self._ticket = None
             if self._role not in ("solo","host"):
+                self._party_session = None
                 self._travel = self._quests = self._robot = None
         if self._hosting:
             try:
                 self._hosting.verify(data)
             except Exception:
                 self._hosting = None
+                self._party_session = None
                 self._entry = None
                 self._exit_key = False
                 self._set_dialog_skip(False)
@@ -639,7 +705,9 @@ class Runtime:
                 action,value,pressed = item
                 self._result = None
                 try:
-                    if action=="station_exit":
+                    if action=="guest_tp":
+                        self._scan_guest(value)
+                    elif action=="station_exit":
                         self._finish_station(*value)
                     elif self._closing:
                         continue
@@ -663,6 +731,7 @@ class Runtime:
             self._stop("close")
 
     def _stop(self,action,problem=""):
+        self._party_session = None
         self._entry = None
         self._exit_key = False
         self._set_dialog_skip(False)
@@ -740,13 +809,21 @@ class Runtime:
             self._emit(action,c.single.stop())
             return
         disabling = (action=="farm" and value is None) or (
-            action in ("gate","missions","exit_key","hosting","fifth","dialog_skip") and not value)
+            action in ("gate","missions","exit_key","hosting","fifth","dialog_skip","party_tp") and not value)
         if not disabling:
             if action in ("gate","exit","confirm_exit","exit_key","assist_exit"):
                 _check(self._role=="host",_HOST)
             _check(self._role in ("solo","host"),"Entra in partita in singolo o da host.")
 
-        if action=="hosting":
+        if action=="party_tp":
+            self._party_session = None
+            if value:
+                _check(self.guest_tp.available,"Chat di BL2 non disponibile.")
+                stamp,ready = hosting._identity(data)
+                _check(ready,"Attendi il caricamento della mappa.")
+                self._party_session = (stamp[:4],object())
+            self._emit(action,"Teleport per tutti ON · !tp in chat." if value else "Teleport per tutti OFF.")
+        elif action=="hosting":
             self._emit(action,self._set_hosting(data,value))
         elif action=="fifth":
             self._emit(action,self._seat_request(value,data))

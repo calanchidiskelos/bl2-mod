@@ -216,6 +216,116 @@ class RuntimeTest(unittest.TestCase):
         self.assertTrue(self.send("status").dialog_skip)
         self.assertFalse(self.send("dialog_skip",False).dialog_skip)
 
+    def test_party_tp_requires_manual_opt_in_chat_and_a_loaded_session(self):
+        stamp = (1,2,3,4)
+        pc = Mock()
+        self.assertFalse(self.send("status").party_tp)
+        self.assertFalse(self.app.guest_command(pc,object(),"!tp"))
+        pc.assert_not_called()
+        self.assertFalse(self.app.request("party_tp",True,server_session=stamp))
+        self.assertFalse(self.app.request("guest_tp"))
+        with patch.object(rt.hosting,"_identity",return_value=(stamp,False)) as identity:
+            self.assertFalse(self.send("party_tp",True).ok)
+            identity.assert_not_called()
+            self.app.guest_tp.available = True
+            self.assertFalse(self.send("party_tp",True).ok)
+            self.assertFalse(self.send("status").party_tp)
+            identity.return_value = stamp,True
+            self.assertTrue(self.send("party_tp",True).party_tp)
+            self.host()
+            self.assertTrue(self.send("status").party_tp)
+            self.info.return_value = ("guest","Maya")
+            self.assertFalse(self.send("status").party_tp)
+            self.host()
+            self.assertFalse(self.send("status").party_tp)
+
+    def guest_chat(self):
+        self.host()
+        self.app.guest_tp.available = True
+        world = SimpleNamespace(NetMode=2)
+        self.get_pc = Mock(return_value=SimpleNamespace(WorldInfo=world))
+        self.sender = SimpleNamespace(WorldInfo=world,_get_address=lambda:70,ClientMessage=Mock())
+        self.snapshot = ((10,20,30,40,50),(60,70,80),(1.,2.,3.))
+        self.enterContext(patch.object(rt.hosting,"_identity",return_value=((10,30,50,90),True)))
+        self.enterContext(patch.object(rt.guest_teleport,"_check",return_value=self.snapshot))
+        self.guest_role = self.enterContext(patch.object(rt.bl2_sdk,"role",return_value="host"))
+        self.scan = self.enterContext(patch.object(rt.teleport,"guest_points",return_value=(object(),)))
+        self.finish = self.enterContext(patch.object(self.app.guest_tp,"finish"))
+        self.addCleanup(self.app.close,2)
+        self.assertTrue(self.send("party_tp",True).party_tp)
+
+    def guest_scan(self):
+        self.assertTrue(self.app.guest_command(self.get_pc,self.sender,"!tp lista"))
+        until = monotonic()+2
+        while monotonic()<until:
+            with self.app._lock:
+                if not self.app._busy and self.app._guest_result is not None:
+                    return self.app._guest_result
+            sleep(.002)
+        self.fail("Scansione dell’ospite non completata.")
+
+    def test_guest_chat_scans_on_worker_and_delivers_once_on_game_thread(self):
+        self.guest_chat()
+        threads = []
+        self.scan.side_effect = lambda *_: threads.append(get_ident()) or self.scan.return_value
+        self.finish.side_effect = lambda *_: threads.append(get_ident())
+        self.assertFalse(self.app.guest_command(self.get_pc,self.sender,"ciao"))
+        self.get_pc.assert_not_called()
+        job,points = self.guest_scan()
+        self.assertEqual(threads,[self.app._worker.ident])
+        self.scan.assert_called_once_with(dict(self.game,role="host"),*self.snapshot)
+        self.assertEqual(job.action,"lista")
+        self.assertIs(points,self.scan.return_value)
+        self.assertEqual(self.app.drain(),())
+        self.finish.assert_not_called()
+        self.app.service_guests(self.get_pc)
+        self.app.service_guests(self.get_pc)
+        self.finish.assert_called_once_with(self.get_pc,job,points)
+        self.assertEqual(threads,[self.app._worker.ident,get_ident()])
+        self.assertEqual(self.core.changes,[])
+
+    def test_guest_scan_rechecks_host_and_drops_pending_reply_on_role_loss(self):
+        self.guest_chat()
+        self.guest_role.return_value = "guest"
+        self.assertEqual(self.guest_scan()[1],())
+        self.scan.assert_not_called()
+        self.info.return_value = ("guest","Maya")
+        self.assertFalse(self.send("status").party_tp)
+        self.app.service_guests(self.get_pc)
+        self.finish.assert_not_called()
+
+    def test_party_tp_off_and_on_cannot_revive_a_previous_request(self):
+        self.guest_chat()
+        self.guest_scan()
+        self.assertFalse(self.send("party_tp",False).party_tp)
+        self.assertFalse(self.app.guest_command(self.get_pc,self.sender,"!tp"))
+        self.assertTrue(self.send("party_tp",True).party_tp)
+        self.app.service_guests(self.get_pc)
+        self.finish.assert_not_called()
+        job,points = self.guest_scan()
+        self.app.service_guests(self.get_pc)
+        self.finish.assert_called_once_with(self.get_pc,job,points)
+
+    def test_global_stop_discards_inflight_guest_scan(self):
+        self.guest_chat()
+        started,release = Event(),Event()
+        def blocked(*args):
+            started.set()
+            release.wait(3)
+            return self.scan.return_value
+        self.scan.side_effect = blocked
+        try:
+            self.assertTrue(self.app.guest_command(self.get_pc,self.sender,"!tp"))
+            self.assertTrue(started.wait(2))
+            self.assertTrue(self.app.request("stop"))
+            self.assertFalse(self.app.guest_command(self.get_pc,self.sender,"!tp"))
+        finally:
+            release.set()
+        self.assertFalse(self.wait("stop").party_tp)
+        self.app.service_guests(self.get_pc)
+        self.finish.assert_not_called()
+        self.scan.assert_called_once()
+
     def test_only_publish_the_collectors_live_host_or_solo_identity(self):
         pc = Mock()
         self.app._containers = Mock()
@@ -252,6 +362,7 @@ class RuntimeTest(unittest.TestCase):
     def test_only_local_build_and_typed_requests(self):
         for action,value in (("inject",None),("farm",True),("missions",1),("gate",None),
                              ("dialog_skip",1),("dialog_skip",None),("dialog_skip","on"),
+                             ("party_tp",1),("party_tp",None),("party_tp","on"),
                              ("jump",None),("robot",{}),("back","x"),("choose","quest"),
                              ("confirm_exit",2),("status",1),("stop_escape",None)):
             self.assertFalse(self.app.request(action,value))
@@ -266,7 +377,7 @@ class RuntimeTest(unittest.TestCase):
         self.assertEqual(self.send("status").character,"Gaige")
         self.info.return_value = ("guest","Maya")
         for action,value in (("farm",rt.engine.FarmSettings()),("gate",True),("robot",None),
-                             ("dialog_skip",True),
+                             ("dialog_skip",True),("party_tp",True),
                              ("robot",rt.deathtrap.Tuning(100,100,10)),("hosting",True),("fifth",True),
                              ("missions",True),("back",None),("ghost",None),("narrow",None),
                              ("exit",None),("exit_key",True),("confirm_exit","1"),("quests",None)):

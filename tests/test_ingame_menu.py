@@ -145,6 +145,44 @@ class NativeMenuTests(unittest.TestCase):
                 more = self.display(self.answer("dialog_skip",role,missions=True))
                 self.assertEqual(more.buttons[4],"Salta dialoghi  ·  OFF")
 
+    def test_party_tp_f8_five_four_four_toggles_only_on_request(self):
+        for role in ("solo","host"):
+            with self.subTest(role=role):
+                self.start(role,hosting=True,fifth=True)
+                self.display(self.m.select(4))
+                coop = self.display(self.m.select(3))
+                self.assertEqual(coop.buttons[2:],("Aggiorna stato","Teleport per tutti  ·  OFF"))
+                for text in ("chat","!tp ","!tp lista","!tp N","riavvio"):
+                    self.assertIn(text,coop.tips[3])
+                self.request.assert_not_called()
+                self.m.select(3)
+                self.request.assert_called_once_with("party_tp",True)
+                coop = self.display(self.answer("party_tp",role,hosting=True,fifth=True,party_tp=True))
+                self.assertEqual(coop.buttons[3],"Teleport per tutti  ·  ON")
+                self.m.back()
+                self.assertIn("Teleport per tutti ON",self.click("Stato delle mod").message)
+                self.m.back()
+                self.click("Cooperativa","Teleport per tutti")
+                self.request.assert_called_with("party_tp",False)
+                coop = self.display(self.answer("party_tp",role,hosting=True,fifth=True))
+                self.assertEqual(coop.buttons[3],"Teleport per tutti  ·  OFF")
+                self.assertEqual(coop.buttons[:2],("Host permanente  ·  ON","Quinto giocatore  ·  ON"))
+
+    def test_party_tp_guests_and_loading_players_cannot_enable_it(self):
+        for role in ("guest","waiting"):
+            with self.subTest(role=role):
+                self.start(role)
+                page = self.click("Missioni e gestione","Cooperativa","Teleport per tutti")
+                self.assertEqual(page.title,"Non disponibile")
+                self.request.assert_not_called()
+
+    def test_party_tp_state_change_invalidates_old_toggle(self):
+        self.start(party_tp=True)
+        self.click("Missioni e gestione","Cooperativa")
+        self.assertEqual(self.display(self.answer("tick",party_tp=False)).title,"BL2 Mod")
+        self.assertIn("Teleport per tutti  ·  OFF",self.click("Missioni e gestione","Cooperativa").buttons)
+        self.request.assert_not_called()
+
     def test_guest_cannot_arm_permanent_host_or_fifth_slot_from_f8(self):
         for index,label in enumerate(("Host permanente","Quinto giocatore")):
             with self.subTest(label=label):

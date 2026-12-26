@@ -6,6 +6,7 @@ from math import dist, isfinite
 import struct
 from threading import RLock
 
+import party_gate
 import travel_floor
 import travel_echo
 import travel_stations
@@ -502,6 +503,61 @@ def _echoes_present(s, echoes):
         return True
     except _ERRORS:
         return False
+
+
+def _guest_state(s,host,guest,origin):
+    """Rebuild the sender from the listen server's roster, never from chat text."""
+    (stamp,pc,body,world,gri),_ = _world(s,shared=True)
+    _check((pc,body,world,stamp[1],gri)==host and not stamp[3].startswith("MenuMap."))
+    roster,players,_ = party_gate._roster(s)
+    pri,controller,pawn = guest
+    _check(roster[:3]==(world,gri,pc) and pri in players and pri!=roster[3])
+    _check(s._uint(pri+0xA4)==controller)
+    _identity(s,controller,"WillowPlayerController")
+    _alive(s,controller,world)
+    _check(s._uint(controller+0x194)==pri and s._uint(controller+0x190)==pawn)
+    _identity(s,pawn,"WillowPlayerPawn")
+    _alive(s,pawn,world)
+    _check(s._uint(pawn+0x1B0)==controller and s._uint(pawn+0x3EC)==pri
+           and not s._uint(pri+0x3DC)&0x20 and not s._uint(controller+0x15F0))
+    for other in players:
+        if other!=pri:
+            owner = s._uint(other+0xA4)
+            _check(owner!=controller and (not owner or s._uint(owner+0x190)!=pawn))
+    height = _stationary(s,pawn)
+    pos = s._unpack("fff",pawn+0x60)
+    _check(_vector(pos) and dist(pos,origin)<100)
+    # Keep the host's map and journal, but use the guest's cylinder, route and distance.
+    identity = stamp,controller,pawn,world,gri
+    slots = tuple(s._uint(actor+0x20) for actor in (*guest,*roster))
+    return identity,pos,(roster,players,slots,height,_selection(s,identity))
+
+
+def guest_points(steam,host,guest,origin):
+    """Resolve a verified guest's current destinations in one read-only worker session."""
+    try:
+        pid,folder = steam["pid"],steam["folder"]
+        _check(steam.get("role")=="host" and steam.get("status")=="running"
+               and steam.get("build")=="9218157" and type(pid) is int and pid>0 and folder)
+        _check(type(host) is tuple and len(host)==5 and type(guest) is tuple and len(guest)==3
+               and all(type(n) is int and 0x10000<=n<2**32 and not n%4 for n in host+guest)
+               and len(set(host+guest))==8)
+        _check(type(origin) is tuple and len(origin)==3
+               and all(type(n) in (int,float) for n in origin) and _vector(origin))
+        with live._session(folder) as s:
+            _check(s.pid==pid)
+            identity,pos,state = _guest_state(s,host,guest,origin)
+            echoes = []
+            points = _points(s,identity,pos,echoes)
+            current,observed,final = _guest_state(s,host,guest,origin)
+            _check(s.pid==pid==steam["pid"] and steam["folder"]==folder
+                   and steam.get("role")=="host" and steam.get("status")=="running"
+                   and steam.get("build")=="9218157" and current==identity and final==state
+                   and dist(observed,pos)<100 and _echoes_present(s,echoes))
+            return tuple(p for p in points if type(p) is Point and p.allowed is True
+                         and not p.notice and _vector(p.position) and _vector(p.landing))
+    except _ERRORS:
+        raise PatchError(_STALE) from None
 
 
 def _relocate(s, identity, destination):

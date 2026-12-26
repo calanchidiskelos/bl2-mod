@@ -73,7 +73,7 @@ class PerformanceContextTests(unittest.TestCase):
         self.assertEqual(mode.performance_context(self.pc), {"players":1})
         self.world.PawnList = None
         self.pawn(1)
-        self.clock.side_effect = [0, 1, 1_000_000]
+        self.clock.side_effect = [0, 1, 2_500_000]
         self.assertEqual(mode.performance_context(self.pc), {"players":1})
 
 

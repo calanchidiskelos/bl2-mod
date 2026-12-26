@@ -5,6 +5,7 @@ import sys
 from types import SimpleNamespace as Record
 import unittest
 from unittest.mock import Mock, call, patch
+import weakref
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
 from ingame import container_loot as loot
@@ -430,6 +431,334 @@ class ContainerLootTests(unittest.TestCase):
         nearest.PickupPickupable.assert_called_once()
         other.PickupPickupable.assert_not_called()
         self.take.assert_not_called()
+
+    def test_persistent_ammo_rotates_among_three_guests_after_silent_rejection(self):
+        guests = self.team(4)
+        for guest,x in zip(guests,(1600,1650,1700)):
+            guest.Pawn.Location = pos(x,100)
+            guest.Pawn.GetPawnViewLocation.return_value = pos(x,100,75)
+        # Native calls return normally, but BL2 leaves the same pack in the world.
+        pack = self.ground(AMMO,1500)
+        for turn in range(1,4):
+            self.step(2.1)
+            self.assertEqual(sum(g.PickupPickupable.call_count for g in guests),turn)
+            if turn==1:
+                guests[0].PickupPickupable.assert_called_once_with(pack,False)
+        for guest in guests:
+            guest.PickupPickupable.assert_called_once_with(pack,False)
+        self.take.assert_not_called()
+
+    def test_guest_inventory_error_allows_next_nearby_guest_for_same_pack(self):
+        stale,other = self.team(3)
+        other.Pawn.Location = pos(1700,100)
+        other.Pawn.GetPawnViewLocation.return_value = pos(1700,100,75)
+        pack = self.ground(AMMO,1500)
+        stale.HasRoomInInventoryFor.side_effect = ReferenceError("stale inventory")
+        self.step()
+        stale.HasRoomInInventoryFor.assert_called_once_with(pack)
+        stale.PickupPickupable.assert_not_called()
+        other.PickupPickupable.assert_called_once_with(pack,False)
+        self.take.assert_not_called()
+
+    def test_slow_roster_sample_still_reaches_guest_after_hundred_distant_drops(self):
+        guest, = self.team()
+        for i in range(100):
+            self.ground(AMMO,10000+i)
+        pack = self.ground(AMMO,1500)
+        sample = loot._sample
+        def slow_sample(pc):
+            self.now += .002
+            return sample(pc)
+        with patch.object(loot,"_sample",slow_sample):
+            for _ in range(15):
+                self.step(.20)
+                if guest.PickupPickupable.called:
+                    break
+        guest.PickupPickupable.assert_called_once_with(pack,False)
+        self.take.assert_not_called()
+
+    def _move_away(self,player):
+        player.Pawn.Location = pos(23000,100)
+        if player is self.pc:
+            player.CalcViewActorLocation = pos(23000,100,60)
+        else:
+            player.Pawn.GetPawnViewLocation.return_value = pos(23000,100,75)
+
+    def _hold_ammo(self,player):
+        self.collector = loot.ContainerLoot(weakref.ref)
+        player.HasRoomInInventoryFor.return_value = False
+        pack = self.ground(AMMO,player.Pawn.Location.X-100)
+        self.step()
+        player.PickupPickupable.assert_not_called()
+        self.assertIn("1/64",self.collector.summary(self.identity))
+        self._move_away(player)
+        return pack
+
+    def test_full_solo_reserve_retries_original_pack_after_moving_away_and_reloading(self):
+        self.world.NetMode = 0
+        pack = self._hold_ammo(self.pc)
+        self.step(.5)
+        self.take.assert_not_called()
+        self.pc.HasRoomInInventoryFor.return_value = True
+        self.step(.5)
+        self.take.assert_called_once_with(pack,False)
+        self.step(.5)
+        self.take.assert_called_once()
+        pack.PickedUpByActor = self.pawn
+        self.step(2.1)
+        self.take.assert_called_once()
+        self.assertIn("0/64",self.collector.summary(self.identity))
+
+    def test_full_guest_redeems_after_moving_far_from_both_host_and_pack(self):
+        guest, = self.team()
+        self.pc.HasRoomInInventoryFor.return_value = False
+        pack = self._hold_ammo(guest)
+        guest.HasRoomInInventoryFor.return_value = True
+        self.step(.5)
+        guest.PickupPickupable.assert_called_once_with(pack,False)
+        self.take.assert_not_called()
+
+    def test_guest_reserve_is_not_transferred_to_replacement_guest(self):
+        guest, = self.team()
+        self.pc.HasRoomInInventoryFor.return_value = False
+        self._hold_ammo(guest)
+        guest.HasRoomInInventoryFor.return_value = True
+        replacement, = self.team()
+        self._move_away(replacement)
+        self.step(.5)
+        guest.PickupPickupable.assert_not_called()
+        replacement.PickupPickupable.assert_not_called()
+        self.take.assert_not_called()
+        self.assertIn("0/64",self.collector.summary(self.identity))
+
+    def test_full_guest_can_supply_distant_host_before_reserving_ammo(self):
+        guest, = self.team()
+        guest.HasRoomInInventoryFor.return_value = False
+        self.collector = loot.ContainerLoot(weakref.ref)
+        pack = self.ground(AMMO,1500)
+        self.step()
+        self.take.assert_called_once_with(pack,False)
+        guest.PickupPickupable.assert_not_called()
+        pack.PickedUpByActor = self.pawn
+        self.step(.5)
+        self.assertFalse(self.collector._reserve)
+
+    def test_full_party_can_redeem_for_first_guest_who_reloads(self):
+        guest, = self.team()
+        guest.HasRoomInInventoryFor.return_value = False
+        pack = self._hold_ammo(self.pc)
+        guest.HasRoomInInventoryFor.return_value = True
+        self.step(.5)
+        guest.PickupPickupable.assert_called_once_with(pack,False)
+        self.take.assert_not_called()
+
+    def test_full_health_host_reaches_healing_for_distant_injured_guest(self):
+        guest, = self.team()
+        guest.Pawn.GetHealth.return_value = 20.
+        pack = self.ground(HEALTH,70)
+        definition = pack.Inventory.DefinitionData.ItemDefinition
+        definition.bUseCoopRange = False
+        self._move_away(guest)
+        values = []
+        guest.PickupPickupable.side_effect = lambda *_: values.append(
+            (definition.bUseCoopRange,guest.CoopRange))
+        self.step()
+        self.take.assert_not_called()
+        guest.PickupPickupable.assert_called_once_with(pack,False)
+        self.assertEqual(values,[(True,262144.)])
+        self.assertEqual(guest.CoopRange,10000.)
+        self.assertIs(definition.bUseCoopRange,False)
+
+    def test_guest_inventory_callback_cannot_redirect_pickup_or_take_claimed_pack(self):
+        guest, = self.team()
+        for change in ("weapon","claimed","other_ammo"):
+            with self.subTest(change=change):
+                self.pickups.clear()
+                pack = self.ground(AMMO,1500)
+                replacement = self.ground(AMMO,9000).Inventory
+                definition = replacement.DefinitionData.ItemDefinition
+                definition.bUseCoopRange = False
+                def change_pack(pickup):
+                    if change=="weapon":
+                        pickup.Inventory = Actor("WillowWeapon",WorldInfo=self.world)
+                    elif change=="claimed":
+                        pickup.PickedUpByActor = self.pawn
+                    else:
+                        pickup.Inventory = replacement
+                    return True
+                guest.HasRoomInInventoryFor.side_effect = change_pack
+                self.assertIsNone(self.step())
+                guest.HasRoomInInventoryFor.assert_called_with(pack)
+                guest.PickupPickupable.assert_not_called()
+                self.take.assert_not_called()
+                self.assertFalse(self.collector.party.stack)
+                self.assertFalse(definition.bUseCoopRange)
+                self.assertEqual(guest.CoopRange,10000.)
+                self.assertNotIn(pack.addr,self.collector._retry)
+                self.assertNotIn(pack.addr,self.collector._last)
+
+    def test_reserve_claim_during_sharing_is_dropped_and_restores_flags(self):
+        guest, = self.team()
+        self.pc.HasRoomInInventoryFor.return_value = False
+        pack = self._hold_ammo(guest)
+        definition = pack.Inventory.DefinitionData.ItemDefinition
+        definition.bUseCoopRange = False
+        guest.HasRoomInInventoryFor.return_value = True
+        def enabled():
+            if self.collector.party.stack:
+                pack.PickedUpByActor = self.pawn
+            return True
+        pack.Pickupable_IsEnabled.side_effect = enabled
+        self.assertIsNone(self.step(.5))
+        self.assertIs(pack.PickedUpByActor,self.pawn)
+        guest.PickupPickupable.assert_not_called()
+        self.take.assert_not_called()
+        self.assertFalse(self.collector._reserve)
+        self.assertFalse(self.collector.party.stack)
+        self.assertFalse(definition.bUseCoopRange)
+        self.assertEqual(guest.CoopRange,10000.)
+
+    def test_share_single_native_request_nested_hooks_restore_even_after_exception(self):
+        guest, = self.team()
+        guest.Pawn.GetHealth.return_value = 20.
+        pack = self.ground(HEALTH,1500)
+        definition = pack.Inventory.DefinitionData.ItemDefinition
+        definition.bUseCoopRange = False
+        party = self.collector.party
+        def native(*_):
+            party.begin(self.get_pc,self.identity,guest,pack)
+            self.assertIs(definition.bUseCoopRange,True)
+            party.end()
+            self.assertIs(definition.bUseCoopRange,True)
+            raise RuntimeError("native")
+        guest.PickupPickupable.side_effect = native
+        with self.assertRaises(RuntimeError):
+            party.take(self.get_pc,self.identity,guest,pack)
+        self.assertFalse(definition.bUseCoopRange)
+        self.assertEqual(guest.CoopRange,10000.)
+        self.assertFalse(party.stack)
+        guest.PickupPickupable.assert_called_once()
+
+    def test_native_ammo_sharing_not_duplicated_and_range_only_for_allowed_resources(self):
+        guest, = self.team()
+        party = self.collector.party
+        pack = self.ground(AMMO,1500)
+        definition = pack.Inventory.DefinitionData.ItemDefinition
+        definition.bUseCoopRange = True
+        party.begin(self.get_pc,self.identity,guest,pack)
+        self.assertGreater(guest.CoopRange,30000.)
+        party.end()
+        self.assertIs(definition.bUseCoopRange,True)
+        self.assertEqual(guest.CoopRange,10000.)
+        for flag in ("bIsMissionItem","bIsMissionDirector","bCostsToPickUp","bHidden","bDeleteMe"):
+            setattr(pack,flag,True)
+            party.begin(self.get_pc,self.identity,guest,pack)
+            self.assertEqual(guest.CoopRange,10000.)
+            party.end()
+            setattr(pack,flag,False)
+        party.begin(self.get_pc,None,guest,pack)
+        self.assertEqual(guest.CoopRange,10000.)
+        party.end()
+        self.world.GRI.ActiveDuels = [True]
+        party.begin(self.get_pc,self.identity,guest,pack)
+        self.assertEqual(guest.CoopRange,10000.)
+        party.end()
+
+    def test_denied_ammo_from_open_box_requires_new_native_permission(self):
+        self.collector = loot.ContainerLoot(weakref.ref)
+        pack = self.item(AMMO)
+        pack.DenyPickupAttempt.return_value = True
+        self.step()
+        self._move_away(self.pc)
+        self.step(.5)
+        self.take.assert_not_called()
+        pack.DenyPickupAttempt.return_value = False
+        self.step(.5)
+        self.take.assert_called_once_with(pack,False)
+
+    def test_ammo_reserve_clears_on_map_change_host_change_and_disable(self):
+        for change in ("level","identity","disable"):
+            with self.subTest(change=change):
+                self.pickups.clear()
+                self.pawn.Location = pos(100,100)
+                self.pc.CalcViewActorLocation = pos(100,100,60)
+                self._hold_ammo(self.pc)
+                self.pc.HasRoomInInventoryFor.return_value = True
+                if change=="level":
+                    self.world.CommittedPersistentLevel = Actor("Level")
+                elif change=="identity":
+                    self.pc.addr = next(Actor.addresses)
+                else:
+                    self.collector.update(self.get_pc,None)
+                self.identity = (self.pc.addr,self.pawn.addr,self.world.addr,
+                                 self.world.CommittedPersistentLevel.addr)
+                self.step(.5)
+                self.take.assert_not_called()
+                self.assertIn("0/64",self.collector.summary(self.identity))
+
+    def test_ammo_reserve_expires_at_two_minutes_without_duplicate_refresh(self):
+        self.collector = loot.ContainerLoot(weakref.ref)
+        self.pc.HasRoomInInventoryFor.return_value = False
+        pack = self.ground(AMMO)
+        self.pickups.append(pack)
+        self.step()
+        self.step(119.)
+        self.assertEqual(len(self.collector._reserve),1)
+        self._move_away(self.pc)
+        self.pc.HasRoomInInventoryFor.return_value = True
+        self.step(1.)
+        self.take.assert_not_called()
+        self.assertIn("0/64",self.collector.summary(self.identity))
+
+    def test_ammo_reserve_has_at_most_64_distinct_slots(self):
+        self.collector = loot.ContainerLoot(weakref.ref)
+        self.pc.HasRoomInInventoryFor.return_value = False
+        for _ in range(70):
+            self.ground(AMMO)
+        for _ in range(3):
+            self.step(.5)
+        self.assertEqual(len(self.collector._reserve),64)
+        self.assertIn("64/64",self.collector.summary(self.identity))
+        self.take.assert_not_called()
+
+    def test_reserve_discards_pack_claimed_by_someone_else_or_no_longer_safe(self):
+        for change in ("PickedUpByActor","bDeleteMe","bIsMissionItem","bCostsToPickUp","Inventory"):
+            with self.subTest(change=change):
+                self.pickups.clear()
+                self.pawn.Location = pos(100,100)
+                self.pc.CalcViewActorLocation = pos(100,100,60)
+                pack = self._hold_ammo(self.pc)
+                if change=="PickedUpByActor":
+                    pack.PickedUpByActor = Actor("WillowPlayerPawn")
+                elif change=="Inventory":
+                    pack.Inventory = self.ground(AMMO).Inventory
+                else:
+                    setattr(pack,change,True)
+                self.pc.HasRoomInInventoryFor.return_value = True
+                self.step(.5)
+                self.take.assert_not_called()
+                self.assertIn("0/64",self.collector.summary(self.identity))
+
+    def test_reserve_excludes_health_equipment_currency_and_ineligible_ammo(self):
+        guest, = self.team()
+        self.collector = loot.ContainerLoot(weakref.ref)
+        guest.HasRoomInInventoryFor.return_value = False
+        guest.Pawn.GetHealth.return_value = 50.
+        for resource in (HEALTH,ERIDIUM,MONEY,"GD_Weap_Pistol.A_Weapons.Pistol_Vladof"):
+            self.ground(resource,1500)
+        self.ground(AMMO,1500).Inventory.Class.Name = "WillowWeapon"
+        self.ground(AMMO,1500).bIsMissionItem = True
+        self.ground(AMMO,1500).bCostsToPickUp = True
+        self.ground(AMMO,1500).Inventory.MissionDenyPickup.return_value = True
+        self.ground(AMMO,1500).Pickupable_IsEnabled.return_value = False
+        self.item(AMMO,1500).Base.bCanBeUsed = [1]
+        self.step()
+        self.assertIn("0/64",self.collector.summary(self.identity))
+        self._move_away(guest)
+        guest.HasRoomInInventoryFor.return_value = True
+        self.step(.5)
+        self.take.assert_not_called()
+        guest.PickupPickupable.assert_not_called()
 
     def test_fifth_seat_radius_requires_this_hosts_explicit_grant(self):
         guest = self.team(5)[-1]

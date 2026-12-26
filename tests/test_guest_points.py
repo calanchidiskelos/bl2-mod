@@ -1,0 +1,132 @@
+"""Read-only guest destination scans against the synthetic co-op world."""
+from dataclasses import replace
+from math import dist
+from pathlib import Path
+import sys
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"app"))
+from test_host_teleport import TravelSession
+from deathtrap import PatchError
+import teleport as tp
+
+
+class GuestPointTests(unittest.TestCase):
+    def setUp(self):
+        self.s = s = TravelSession()
+        self.steam = dict(pid=s.pid,folder="fixture",status="running",build="9218157",role="host")
+        self.host = s.pc,s.pawn,s.world,s.level,s.gri
+        self.guest = s.guest,s.ally,s.other
+        self.origin = s._unpack("fff",s.other+0x60)
+        self.enterContext(patch.object(tp.live,"_session",side_effect=s.session))
+        self.enterContext(patch.object(tp,"_process",side_effect=lambda session:session.identity))
+        self.relocate = self.enterContext(patch.object(tp,"_relocate"))
+
+    def tearDown(self):
+        self.assertFalse(any(self.s.calls) or self.s.writes)
+        self.relocate.assert_not_called()
+
+    def read(self):
+        return tp.guest_points(self.steam,self.host,self.guest,self.origin)
+
+    def test_scan_uses_guest_position_and_cylinder_but_host_mission(self):
+        s = self.s
+        s.fill(s._uint(s.other+0x434)+0x210,(98.,47.))
+        s.fill(s.pawn+0x104,(40.,0.,0.))
+        before = s.memory.copy()
+        with patch.object(tp,"_points",wraps=tp._points) as scan:
+            point, = self.read()
+        self.assertEqual(s.calls,[False])
+        self.assertIs(type(point),tp.Point)
+        self.assertTrue(point.allowed)
+        self.assertEqual((point.position,point.radius),(s.target,s.radius))
+        self.assertEqual(point.distance,round(dist(self.origin,s.target)))
+        self.assertNotEqual(point.distance,round(dist(s.origin,s.target)))
+        _,identity,pos,_ = scan.call_args.args
+        self.assertEqual(identity[1:],(s.ally,s.other,s.world,s.gri))
+        self.assertEqual(tp._size(s,identity[2]),(98.,47.))
+        self.assertEqual(pos,self.origin)
+        self.assertEqual(s.memory,before)
+        # A guest preview cannot be replayed as the host's own selection.
+        with self.assertRaises(PatchError):
+            tp.Navigator().move(self.steam,point)
+
+    def test_rejects_unverified_steam_and_different_process(self):
+        for field,invalid in (("role","guest"),("role","solo"),("build","wrong"),
+                              ("pid",True),("pid",self.s.pid+1),("status","stopped"),("folder","")):
+            with self.subTest(field=field),patch.dict(self.steam,{field:invalid}),self.assertRaises(PatchError):
+                self.read()
+
+    def test_no_chat_payload_arbitrary_destination_or_host_identity(self):
+        s = self.s
+        for field,value in (("origin","!tp 1 2 3"),("origin",list(self.origin)),
+                            ("origin",(0.,0.,0.)),("origin",(True,44.,90.)),
+                            ("origin",(float("nan"),44.,90.)),("origin",s.target),
+                            ("origin",(self.origin[0]+100.,*self.origin[1:])),
+                            ("guest",(s.pri,s.pc,s.pawn)),("guest",(s.guest,s.pc,s.other)),
+                            ("guest",(s.pri,s.ally,s.other)),("guest",(s.guest,s.ally,s.pawn)),
+                            ("guest",(s.guest,s.ally,0)),("guest","!tp another-player"),
+                            ("host",list(self.host))):
+            with self.subTest(field=field,value=value),patch.object(self,field,value),self.assertRaises(PatchError):
+                self.read()
+        # Even within the tolerance, the supplied origin cannot choose a destination.
+        point, = self.read()
+        with patch.object(self,"origin",(self.origin[0]+99.,*self.origin[1:])):
+            self.assertEqual(self.read(),(point,))
+
+    def test_rejects_every_stale_address_including_other_valid_guest(self):
+        s = self.s
+        other = (s.add("WillowPlayerReplicationInfo"),s.add("WillowPlayerController"),
+                 s.add("WillowPlayerPawn"))
+        pri,owner,body = other
+        s.memory.update({s.gri+0x1C8:3,0x12008:pri,pri+0xA4:owner,pri+0xE0:s.world,
+                         owner+0x190:body,owner+0x194:pri,owner+0xE0:s.world,
+                         body+0xE0:s.world,body+0x1B0:owner,body+0x3EC:pri})
+        self.assertTrue(self.read())
+        for field,original,changed in (("guest",self.guest,other),("host",self.host,(s.engine,)*5)):
+            for i,ref in enumerate(changed):
+                value = (*original[:i],ref,*original[i+1:])
+                with self.subTest(field=field,i=i),patch.object(self,field,value),self.assertRaises(PatchError):
+                    self.read()
+        with patch.dict(s.memory,{owner+0x190:s.other}),self.assertRaises(PatchError):
+            self.read()
+
+    def test_unsafe_or_departing_guest_and_unstable_zone_never_reach_scan(self):
+        s = self.s
+        with patch.object(tp,"_points") as scan:
+            for addr,value in ((s.world+0x370,3),(s.world+0x418,1),(s.world+0x420,0),
+                               (s.guest+0x1C4,2),(s.guest+0xA4,0),(s.guest+0x3DC,0x20),
+                               (s.ally+0x194,s.pri),(s.ally+0x190,0),(s.ally+0xB8,16),
+                               (s.other+0xE0,0),(s.other+0x1B0,s.pc),(s.other+0x3EC,s.pri),
+                               (s.other+0x9C,0),(s.other+0x7AA,1),(s.other+0x104,8.),
+                               (s.other+0x434,0),(s.other+0x60,float("inf"))):
+                with self.subTest(address=addr),patch.dict(s.memory,{addr:value}),self.assertRaises(PatchError):
+                    self.read()
+            scan.assert_not_called()
+
+    def test_rescan_rejects_roster_mission_or_position_change(self):
+        s = self.s
+        scan = tp._points
+        for addr,value in ((s.other+0x60,self.origin[0]+100.),(s.other+0x104,12.),
+                           (s.ally+0x190,0),(s.gri+0x1C8,1),(s.world+0x36C,0),
+                           (s.world+0x418,1),(s.gri+0x354,0),(s.gri+0x27C+20*3+12,80)):
+            def changed(*args):
+                points = scan(*args)
+                s.memory[addr] = value
+                return points
+            with (self.subTest(address=addr),patch.dict(s.memory),
+                  patch.object(tp,"_points",side_effect=changed),self.assertRaises(PatchError)):
+                self.read()
+
+    def test_excludes_unavailable_malformed_and_unconfirmed_route_arrivals(self):
+        point, = self.read()
+        choices = (point,replace(point,allowed=False),replace(point,notice="Verifica il percorso"),
+                   replace(point,landing=()),replace(point,landing=(1.,2.,float("nan"))),"!tp 1 2 3")
+        with patch.object(tp,"_points",return_value=choices):
+            self.assertEqual(self.read(),(point,))
+
+    def test_never_exposes_raw_session_details(self):
+        with patch.object(tp,"_points",side_effect=OSError("private data")),self.assertRaises(PatchError) as error:
+            self.read()
+        self.assertNotIn("private",str(error.exception))

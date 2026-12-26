@@ -12,7 +12,7 @@ def start():
     from .version import VERSION
 
     probe()
-    runtime = Runtime()
+    runtime = Runtime(weak=getattr(unreal,"WeakPointer",None))
     bridge = None
     try:
         bridge = Bridge(runtime,Menu(runtime),unrealsdk,hooks,commands,unreal,logging)

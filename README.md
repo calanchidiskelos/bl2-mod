@@ -1,10 +1,10 @@
-# BL2 Mod Server 0.8.21
+# BL2 Mod Server 0.8.22
 
-Menu interno sperimentale per **Borderlands 2 su Steam, Windows, build 9218157**. Sul PC che ospita la partita usa **BL2 Mod Server 0.8.21**. Per l’installazione standard sul PC di gioco resta disponibile la **0.8.11**. Le due versioni hanno strumenti di aggiornamento separati.
+Menu interno sperimentale per **Borderlands 2 su Steam, Windows, build 9218157**. Sul PC che ospita la partita usa **BL2 Mod Server 0.8.22**. Per l’installazione standard sul PC di gioco resta disponibile la **0.8.11**. Le due versioni hanno strumenti di aggiornamento separati.
 
 ## Server su un secondo PC
 
-**BL2-Mod-Server-0.8.21.exe** installa le mod e controlla la partita. Lascia aperti Steam, la sessione Windows, il monitor e BL2 sul server. Puoi scollegare il desktop remoto e spegnere il PC da cui giochi. Il personaggio dell’host occupa un posto e resta vulnerabile. Lascialo al sicuro.
+**BL2-Mod-Server-0.8.22.exe** installa le mod e controlla la partita. Lascia aperti Steam, la sessione Windows, il monitor e BL2 sul server. Puoi scollegare il desktop remoto e spegnere il PC da cui giochi. Il personaggio dell’host occupa un posto e resta vulnerabile. Lascialo al sicuro.
 
 ### Primo avvio e abbinamento
 
@@ -27,6 +27,7 @@ Se premi **Continua** a mano, il monitor può riconoscere la partita solo nella 
 
 - **Host permanente**, **quinto posto sperimentale** e **Nemici e bottino** si attivano insieme all’accettazione delle secondarie nei dialoghi dell’host. Con il primo ospite si aggiungono **Raduno con un giocatore** e **Viaggio con E**. Deathtrap resta spento. F7, teletrasporto e sblocco richiedono un’azione dell’host.
 - **Salta dialoghi** parte disattivato a ogni avvio e il monitor lo lascia spento anche durante il recupero delle mod. Solo **F8 → 5 → 5** lo attiva per la sessione corrente. Se attivo, chiede a BL2 di terminare le battute riconosciute, comprese quelle ECHO. I filmati restano attivi. **F8 → 5 → 2 → Resoconto delle mod** mostra le richieste inviate. Le missioni in dialogo sono una funzione separata.
+- Se le voci mancano con **Salta dialoghi OFF**, controlla sul PC di gioco il volume dei dialoghi e i sottotitoli. Su Steam verifica anche **Borderlands 2 → Proprietà → Generali → Opzioni di avvio**. Il parametro `-nosound` disattiva l’audio sul PC dove viene usato. Per verificare il suo effetto sulla cooperativa, riavvia l’host senza quel parametro e confronta una nuova battuta di missione sul PC ospite.
 - **[Nemici e bottino](mods/nemici-bottino/README.md)** mantiene il moltiplicatore delle risorse sulle liste compatibili anche quando la mod non modifica alcuna tabella di equipaggiamento. Il filtro dal blu in su resta attivo per scudi, mod granata, mod di classe e reliquie nelle tabelle compatibili. Restano protetti i rilasci di missione riconosciuti.
 
 Quando BL2 estrae un’arma da una tabella mista completa e verificata, i pesi seguono il rapporto **2:3:4**, circa **22,2% bianche, 33,3% verdi e 44,4% dal blu in su**. Nel gruppo dal blu in su la ripartizione è 50% blu, 35% viola incluse le varianti aliene e 15% leggendarie o superiori. La mod ripartisce i pesi in proporzione tra i gruppi disponibili e fa lo stesso tra le rarità dal blu in su. Lascia escluse le righe assenti o disattivate. Il modificatore di BL2 `RareMod` può influire sulle frequenze effettive.
@@ -66,10 +67,10 @@ Il monitor raggruppa gli avvisi ripetuti e usa testi predefiniti. La chat non co
 
 ### Aggiornare il monitor da GitHub
 
-1. Scarica [Updater-Server.exe](https://github.com/calanchidiskelos/bl2-mod/releases/download/server-v0.8.21/Updater-Server.exe) una volta sul PC host. Tienilo nella stessa cartella di **BL2-Mod-Server-0.8.21.exe** e conserva i nomi originali. Se manca il monitor, puoi scaricarlo anche da una cartella vuota con il solo updater.
+1. Scarica [Updater-Server.exe](https://github.com/calanchidiskelos/bl2-mod/releases/download/server-v0.8.22/Updater-Server.exe) una volta sul PC host. Tienilo nella stessa cartella di **BL2-Mod-Server-0.8.22.exe** e conserva i nomi originali. Se manca il monitor, puoi scaricarlo anche da una cartella vuota con il solo updater.
 2. Apri **Updater-Server.exe**. Il controllo usa il profilo GitHub CLI del PC host con accesso al repository privato. Per accedere, apri un nuovo terminale sul server e usa [gh auth login](https://cli.github.com/manual/gh_auth_login) con `gh auth login --hostname github.com --web`. In alternativa seleziona **Usa token temporaneo** e inserisci sul server un token GitHub fine-grained limitato a `calanchidiskelos/bl2-mod`, con **Contents** in sola lettura. Premi **Verifica**. L’updater tiene il token in memoria per questa operazione. Evita di condividere il token o di salvarlo nella cartella del programma.
 3. Confronta la versione locale con quella disponibile. **Aggiorna** scarica il nuovo monitor accanto al precedente, verifica dimensioni e SHA-256 e conserva gli altri file. Questo passaggio si può fare anche durante una partita. Il controllo parte solo quando apri l’updater o premi **Verifica**.
-4. Quando puoi interrompere la sessione, salva e chiudi BL2 sul server e chiudi il vecchio monitor. Premi **Apri monitor**. Se necessario, conferma **Aggiorna BL2 Mod** per aggiornare anche i file della mod in Steam. Il personaggio rimane abbinato. Quando la finestra **Server 0.8.21** indica **BL2 Mod verificato**, puoi premere **Avvia host**.
+4. Quando puoi interrompere la sessione, salva e chiudi BL2 sul server e chiudi il vecchio monitor. Premi **Apri monitor**. Se necessario, conferma **Aggiorna BL2 Mod** per aggiornare anche i file della mod in Steam. Il personaggio rimane abbinato. Quando la finestra **Server 0.8.22** indica **BL2 Mod verificato**, puoi premere **Avvia host**.
 
 Lo stesso repository privato ospita due tipi di release. Per pubblicare un aggiornamento del monitor compila con `python build_setup.py --server percorso-archivio-willow2 cartella-output` e `python build_setup.py --server-updater cartella-output`. Dopo i test crea una release stabile **senza contrassegnarla come ultima** (`--latest=false`) con tag `server-vX.Y.Z`, file `BL2-Mod-Server-X.Y.Z.exe` e `Updater-Server.exe`. L’updater sceglie la versione server stabile più alta. La release più recente per **Updater.exe** sul PC di gioco mantiene il tag `vX.Y.Z` e i suoi pacchetti separati. I singoli commit e le bozze non attivano aggiornamenti.
 
@@ -107,7 +108,7 @@ Le mod partono **OFF**. Premi il numero accanto a una voce per attivarla, disatt
 
 F8 usa la freccia di Windows quando è visibile. Quando BL2 la nasconde, muovendo il mouse compare una freccia bianca con bordo scuro nel pannello. Il pannello usa il carattere dei sottotitoli da 33 pixel ridotto alla dimensione della voce. Se manca, prova il font dell’HUD e limita l’ingrandimento dei caratteri di riserva. Le dimensioni dei sottotitoli e dell’interfaccia del gioco restano invariate.
 
-- **Nemici e bottino ×3** aumenta i nemici comuni e le varianti, aggiunge estrazioni di equipaggiamento e raccoglie le risorse compatibili. Nella 0.8.11 il filtro dal blu in su comprende le armi. Sul server 0.8.21 le armi possono essere anche bianche o verdi. Il profilo è fisso. Le vecchie preferenze del programma desktop vengono ignorate.
+- **Nemici e bottino ×3** aumenta i nemici comuni e le varianti, aggiunge estrazioni di equipaggiamento e raccoglie le risorse compatibili. Nella 0.8.11 il filtro dal blu in su comprende le armi. Sul server 0.8.22 le armi possono essere anche bianche o verdi. Il profilo è fisso. Le vecchie preferenze del programma desktop vengono ignorate.
 - **Raduno con un giocatore** si attiva con **F8 → 2** dall’host in gruppi da 2 a 4, oppure da 5 con il quinto posto attivo. Con ON basta un giocatore. Con OFF servono tutti. Se l’host o un compagno è già dentro, la mod chiede una volta a BL2 di ricontrollare l’ingresso nei punti compatibili. Se un compagno è fuori e il gioco prevede la disattivazione all’uscita, OFF fa ricontrollare anche il pulsante già abilitato. Le fasi già avviate restano attive. In pausa, riprendi entro 30 secondi. Durante la guida la ricerca dei nuovi punti si sospende. Al cambio di mappa la mod attende fino a un minuto e verifica di nuovo l’host e la zona. Se perde l’host o la sessione, si disattiva e indica il motivo nel pannello.
 - **Deathtrap** porta a ×100 salute e danni dalla prossima evocazione. La velocità rimane normale. Serve Gaige nella squadra e il file originale di Deathtrap.
 
@@ -125,22 +126,29 @@ La mod applica il moltiplicatore agli incontri comuni riconosciuti, anche misti 
 
 Durante un cambio mappa, **IN ATTESA** indica che BL2 Mod aspetta la nuova zona per un massimo di un minuto. Il pannello mostra **PARZIALE** quando una funzione è inattiva e indica quale. In quel caso controlla il resoconto prima di spegnere e riaccendere la mod. Se il ripristino risulta incompleto, riavvia BL2.
 
-**Risorse dei nemici.** La mod conta le mazzette, i pacchi di munizioni, le cure e l’eridio appena rilasciati da un nemico compatibile. Genera gli esemplari mancanti dello stesso tipo prima della raccolta automatica. In singolo, una mazzetta e un pacco per fucile d’assalto diventano tre mazzette e tre pacchi per fucile d’assalto. Il moltiplicatore sale a ×4, ×5, ×6 e ×7 con i compagni effettivamente presenti. Gli oggetti già a terra, gli equipaggiamenti, le personalizzazioni e i rilasci di missione riconosciuti sono esclusi da questo conteggio.
+**Risorse dei nemici.** BL2 esegue i propri tiri di bottino. La mod può regolare alcuni pesi di base e aggiungere un singolo tiro di equipaggiamento compatibile. Conta le mazzette, le munizioni, le cure e l’eridio appena rilasciati. Moltiplica le risorse per 3 in singolo e fino a 7 in gruppo. Se non escono risorse normali, chiede lo stesso numero di pacchi e un bonus. Non copia equipaggiamenti, personalizzazioni, oggetti già a terra o ricompense di missione riconosciute.
 
-**Minimo e bonus.** Se non escono risorse normali, la mod chiede a BL2 di creare almeno tre pacchi in singolo, fino a sette in gruppo. Aggiunge poi un pacco di munizioni casuali, anche per granate o razzi. Se il gruppo di munizioni manca o non genera oggetti, prova con la mazzetta grande. La raccolta automatica può far sparire subito le risorse vicine.
+**Pacchi bonus.** A ogni slot extra la mod assegna il 20% alla tabella dedicata dei razzi, il 20% alle cure istantanee e il resto alle munizioni generiche. Solo nel primo slot di ogni nemico, 5 punti percentuali sono riservati a un bastoncino di eridio. Se la tabella scelta manca, è protetta o non produce un oggetto valido, prova le munizioni generiche e infine il denaro. Si tratta di probabilità di tentativo. BL2 decide se generare l’oggetto e se un compagno può raccoglierlo. Anche la tabella generica può dare razzi.
+
+**Denaro.** La mod conserva le mazzette originali. Per ogni mazzetta ha il 50% di probabilità di sostituire metà delle sole copie extra, arrotondata per difetto, con altrettanti pacchi bonus. Il numero totale previsto resta invariato.
 
 Il controllo richiede l’evento di rilascio del gioco e una tabella riconosciuta. Con una lista vuota può dare solo risorse ai nemici comuni, alle élite e ai Badass identificati come ostili e senza incarichi di missione. Il minimo dipende dalla disponibilità delle risorse nella mappa e dal consenso del motore alla creazione. Durante il caricamento, per fonti sconosciute o come ospite, la mod non genera oggetti. Il registro indica il numero di risorse normali e quante aggiunte sono state confermate da BL2.
+
+**Nemici comuni resistenti.** Sulla stessa mappa, con lo stesso gruppo, la mod confronta i punti vita massimi di ogni nemico comune riconosciuto con la mediana degli ultimi 15 comuni verificati allo stesso livello di bottino. Servono almeno tre osservazioni precedenti. Con il 50% di vita in più rispetto alla mediana, il tiro bonus passa al 15%. Il numero di pacchi di risorse resta quello di un comune. La soglia si adatta ai nemici incontrati e non considera gli scudi.
+
+**Qualità del bonus.** Per i comuni resistenti, le élite e i Badass la mod cerca la tabella blu del gioco. Per gli Ultimate Badass cerca quella viola. Se la tabella non è disponibile o è protetta, usa quella generale compatibile. Rimane un solo tentativo bonus, distinto dai tiri ordinari e dalle ricompense dedicate. Un nemico normale fortunato può comunque dare un oggetto migliore.
 
 **Élite e Badass.** La mod riconosce le tabelle Badass, Super Badass e Ultimate Badass e alcune unità pesanti con tabelle comuni. Tiene conto del tipo di nemico e della sua tabella di bottino. Il livello da solo non dà il bonus. I Costruttori standard usano la fascia Badass. Tra le varianti con tabelle comuni rientrano Marauder Elite, WAR Loader, Bruiser, Goliath e Psycho corazzato.
 
 | Nemico riconosciuto | Risorse minime in singolo | In 2 | In 3 | In 4 | In 5 | Probabilità del tiro extra di equipaggiamento |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | Comune | 4 | 5 | 6 | 7 | 8 | dal 5% al 2,14% |
+| Comune resistente | 4 | 5 | 6 | 7 | 8 | 15% |
 | Élite o Badass | 8 | 10 | 12 | 14 | 16 | 15% |
 | Super Badass | 12 | 15 | 18 | 21 | 24 | 30% |
 | Ultimate Badass | 16 | 20 | 24 | 28 | 32 | 45% |
 
-Le quantità includono il pacco bonus. Per ogni grado sopra il comune la mod aggiunge un altro gruppo di munizioni casuali o denaro. Le risorse ordinarie continuano a moltiplicarsi da ×3 a ×7. Il totale può quindi superare il minimo. Le percentuali indicano un solo tentativo aggiuntivo, quando la tabella di equipaggiamento è disponibile e consentita. Al Marauder Elite manca il tiro generale del 15%. Quando la tabella è disponibile, la mod combina quel tiro e il bonus del 15% in un unico tentativo al 27,75%. Conserva i rilasci specifici del nemico. Un singolo nemico comune fortunato può ancora lasciare più oggetti di un Badass. La mod non copia armi impugnate, oggetti di missione o ricompense dedicate.
+Le quantità includono il pacco bonus. Per ogni grado sopra il comune la mod aggiunge un altro gruppo di pacchi bonus. Le risorse ordinarie continuano a moltiplicarsi da ×3 a ×7. Il totale può quindi superare il minimo. Le percentuali indicano un solo tentativo aggiuntivo, quando la tabella di equipaggiamento è disponibile e consentita. Al Marauder Elite manca il tiro generale del 15%. Quando la tabella è disponibile, la mod combina quel tiro e il bonus del 15% in un unico tentativo al 27,75%. Conserva i rilasci specifici del nemico. Un singolo nemico comune fortunato può ancora lasciare più oggetti di un Badass. La mod non copia armi impugnate, oggetti di missione o ricompense dedicate.
 
 **Equipaggiamento dei nemici comuni.** L’estrazione standard resta al 15%. Le tabelle di equipaggiamento compatibili usano già il moltiplicatore del gruppo. Per evitare un secondo ×3, la mod lascia una sola estrazione standard e aggiunge un tentativo bonus separato sulle liste che prevedono equipaggiamento. La probabilità del bonus è 15% diviso per il moltiplicatore, dal 5% in singolo al 2,5% in quattro e a circa il 2,14% in cinque. Il tipo e la rarità dipendono dalle tabelle caricate da BL2.
 
@@ -151,11 +159,33 @@ Il bottino casuale segue le tabelle disponibili per ciascuna fonte. Un oggetto d
 - In singolo e per le risorse personali vale la distanza d’interazione di BL2, 350 unità nella partita verificata e al massimo 512.
 - In cooperativa il raggio arriva a **512 unità da ciascun giocatore idoneo** per le risorse che BL2 identifica come condivise. L’estensione rispetta anche il limite di condivisione del gioco. Per esempio, un pacco condiviso a 425 unità in una cassa aperta può essere raccolto anche se la distanza normale è 350.
 
-BL2 verifica la capienza per munizioni, denaro, eridio e consumabili riconosciuti. Se una riserva è piena il pacco può restare sul posto. Quando ricarichi l’arma, la mod riprova sui pacchi nel raggio. Equipaggiamento, acquisti e oggetti di missione restano manuali. L’host prova la raccolta per il giocatore idoneo più vicino, a piedi e con il menu chiuso. BL2 decide come condividere le risorse. La richiesta per un compagno distante dall’host resta da provare in gioco.
+Il server cerca le risorse a 360° attorno a ogni giocatore idoneo. Se un tentativo non rimuove il pacco, ai passaggi successivi prova anche gli altri giocatori nelle vicinanze. Restano manuali armi, scudi, altro equipaggiamento, acquisti e oggetti di missione.
+
+- **Cure e munizioni condivise.** Per la singola raccolta compatibile l’host chiede a BL2 di estendere al gruppo il raggio di condivisione e di includere le cure. Se il personaggio accanto al pacco è pieno, la mod può provare a rifornire un compagno che ne ha bisogno. La distribuzione e la capienza restano gestite dal gioco. Restano da confermare in partita il rifornimento a distanza e l’effetto delle raccolte manuali.
+- **Riserva temporanea di munizioni.** Con la raccolta attiva, se BL2 rifiuta un pacco di munizioni accessibile, la mod può ricordare fino a 64 pacchi reali per 2 minuti nella stessa mappa. Riprova a raccoglierli quando si libera spazio, anche dopo che ti sei allontanato. Il gioco può rifiutare la richiesta. I pacchi restano disponibili in mappa. Se vengono presi o scompaiono, il tentativo decade. La lista si azzera al cambio di mappa o personaggio e quando disattivi la mod. Nessun aumento permanente delle scorte. In **F8 → 5 → 2 → Resoconto delle mod** trovi il numero di pacchi in attesa di verifica.
 
 Le tabelle condivise modificate dall’host si applicano anche se il colpo finale è di un compagno. Il filtro copre i nuovi rilasci dalle tabelle riconosciute di nemici, casse, armadietti, cassonetti e mucchi di rifiuti. Protegge ricompense e rilasci di missione individuati. Gli oggetti lasciati dai giocatori, le armi già equipaggiate dai nemici e le tabelle sconosciute possono conservare la rarità originale. Non viene eliminato l’equipaggiamento già a terra o nello zaino. Per verificare la copertura apri **Missioni e gestione mod → Stato delle mod e registro → Resoconto delle mod**.
 
 ## Cooperativa sperimentale
+
+### Teleport per tutti, senza installazione sugli ospiti
+
+L’host può abilitare **F8 → 5 → 4 → 4 → Teleport per tutti**. L’opzione parte **OFF**, si azzera al riavvio e si spegne con **Disattiva tutto**. Quando è attiva vale anche per gli ospiti senza mod, compresi quelli di una partita pubblica. F7 e T restano comandi locali dell’host.
+
+Fermati a piedi e scrivi nella chat normale di BL2. Ogni comando riguarda solo chi lo invia.
+
+| Comando dell’ospite | Effetto |
+| --- | --- |
+| `!tp` | Se il rombo verificato è uno solo, salta subito. Negli altri casi chiedi l’elenco delle destinazioni disponibili. |
+| `!tp lista` | Mostra la prima pagina con quattro destinazioni. |
+| `!tp lista 2` | Mostra la seconda pagina. Puoi indicare una pagina da 1 a 9. |
+| `!tp 2` | Seleziona il numero 2 nell’ultima pagina ricevuta. La scelta è personale, vale 35 secondi e si usa una volta. |
+
+Resta fermo durante il controllo. L’host calcola gli arrivi nella mappa corrente e ricontrolla personaggio, livello, posizione e obiettivo. Non accetta nomi di altri giocatori, coordinate o destinazioni che richiedono una conferma di missione. Un salto può comunque saltare un evento. In caso di combattimento, collisioni o caricamento rimanda il salto. Funzione sperimentale. L’inoltro della chat e la sincronizzazione del movimento vanno verificati con un ospite reale.
+
+### Lotta per la vita
+
+Con **Host permanente** attivo il server prova a disattivare l’accovacciamento forzato, consentire lo scatto e ridurre il tempo base di rianimazione da 5 a 2,5 secondi sulla definizione standard del giocatore. Restano invariati il tempo di dissanguamento, le regole di Seconda vita e la rigenerazione di salute e scudo. L’ospite senza mod potrebbe applicare ancora vincoli locali di movimento. Disattivando Host permanente la mod ripristina i parametri che ha cambiato.
 
 Apri **F8 → 5 → 4** dopo aver caricato la mappa. Per una prova manuale con la versione standard puoi usare **Solo invito** e invitare gli amici dopo aver scelto le opzioni. Sul server, **Pubblica online** permette anche a chi non è tra gli amici di unirsi alla partita. Con **Solo amici online** l’accesso è limitato agli amici. L’host attiva le mod e conserva l’uso esclusivo del teletrasporto con F7, F8 o T. Nessuna opzione cambia la privacy della lobby.
 

@@ -156,7 +156,7 @@ class Menu:
     @staticmethod
     def _stamp(s):
         return (s.role,s.character,s.farm,s.farm_warning,s.gate,s.missions,s.single,s.escape,
-                s.exit_key,s.robot,s.hosting,s.fifth,s.dialog_skip)
+                s.exit_key,s.robot,s.hosting,s.fifth,s.dialog_skip,s.party_tp)
 
     def home(self):
         self.close()
@@ -200,7 +200,7 @@ class Menu:
             return self._escape()
         robot = s.robot==_ROBOT
         hint = {"guest":"Solo chi ospita la partita può attivare le mod.",
-                "host":"Le mod agiscono sulla squadra. Il teletrasporto sposta solo te.",
+                "host":"Le mod agiscono sulla squadra. F7 sposta solo te.",
                 "solo":"I numeri da 1 a 3 attivano o disattivano le mod."}.get(s.role,_SOLO)
         gate_notice = s.gate_note and (s.gate or "disattivato" not in s.gate_note)
         if gate_notice:
@@ -249,25 +249,29 @@ class Menu:
             "Visualizza le offerte, cerca le missioni ignote o attiva l’accettazione durante i dialoghi.",
             "Controlla le mod attive, le fonti del bottino e le ultime operazioni.",
             "Disattiva le modifiche in corso. Le missioni già accettate restano nel diario.",
-            "Prepara i raduni con l’host fermo o aggiungi un quinto posto alla partita.",
+            "Gestisci l’host permanente, il quinto posto e il teletrasporto degli ospiti via chat.",
             "Salta le battute dei personaggi e le comunicazioni ECHO durante il gioco. I filmati restano attivi."))
 
     def _coop(self):
         s = self.state
         detail = "\n".join(filter(None,(s.hosting_note,s.fifth_note)))
         return self._page("Cooperativa",detail or
-            "Solo l’host attiva le mod e usa il teletrasporto. Il quinto posto è sperimentale.",[
+            "Solo l’host può attivare le mod. Il quinto posto è sperimentale.",[
             ("Host permanente  ·  "+_flag(s.hosting),partial(self._instant,"hosting",not s.hosting,self._coop)),
             ("Quinto giocatore  ·  "+_flag(s.fifth),partial(self._instant,"fifth",not s.fifth,self._coop)),
-            ("Aggiorna stato",partial(self._request,"status",then=self._coop))
+            ("Aggiorna stato",partial(self._request,"status",then=self._coop)),
+            ("Teleport per tutti  ·  "+_flag(s.party_tp),partial(self._instant,"party_tp",not s.party_tp,self._coop))
         ],self._more,tips=(
             "Lascia BL2 aperto e l’host al sicuro. Attiva il raduno per un giocatore e i backup periodici. Danni normali.",
             "Prova sperimentale. Attiva prima degli inviti. In cinque sono possibili errori nell’interfaccia o arresti del gioco.",
-            "Rileggi lo stato delle opzioni. In cinque il moltiplicatore di Nemici e bottino arriva a ×7."))
+            "Rileggi lo stato delle opzioni. In cinque il moltiplicatore di Nemici e bottino arriva a ×7.",
+            "Gli ospiti usano la chat del gioco. !tp per il rombo, !tp lista per le destinazioni, "
+            "!tp N per scegliere il numero N. Al riavvio torna OFF."))
 
     def _status(self):
         s = self.state
         text = (self._who()+f"\nNemici e bottino ×3 {_farm_flag(s)}   ·   Raduno con un giocatore {_flag(s.gate)}"
+                f"   ·   Teleport per tutti {_flag(s.party_tp)}"
                 f"\nMissioni automatiche {_flag(s.missions)}   ·   Viaggio con E {_flag(s.exit_key)}"
                 f"   ·   Salta dialoghi {_flag(s.dialog_skip)}"
                 f"\nDeathtrap {_flag(s.robot==_ROBOT)}   ·   "+(s.robot.label() if s.robot else "Non rilevato"))
@@ -288,6 +292,11 @@ class Menu:
 
     def _notes(self):
         notes = self.state.notes
+        reserve = getattr(self.runtime,"ammo_reserve",None)
+        if callable(reserve):
+            note = reserve()
+            if isinstance(note,str) and note:
+                notes = (*notes,note)
         if self._show_frames():
             notes = (*notes,self.host_frames)
         return self._messages("Resoconto delle mod",notes)
@@ -304,7 +313,7 @@ class Menu:
 
     def _denied(self,action,value):
         if action in ("stop","stop_escape") or (not value and action in (
-                "farm","missions","gate","exit_key","hosting","fifth","dialog_skip")):
+                "farm","missions","gate","exit_key","hosting","fifth","dialog_skip","party_tp")):
             return ""
         role = self.state.role
         if role=="guest":

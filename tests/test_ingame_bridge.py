@@ -93,6 +93,26 @@ class BridgeTests(unittest.TestCase):
         self.menu.visible = True
         return Page("BL2 Mod", "Una <zona>\n& un’uscita", ("Stato", "Mappa"))
 
+    def test_only_recognized_requests_suppress_chat_and_owner_is_the_rpc_sender(self):
+        for name in ("Engine.PlayerController:ServerSay","Engine.PlayerController:ServerTeamSay"):
+            sender = object()
+            self.runtime.guest_command.return_value = False
+            self.assertIsNone(self.fire(name,sender,msg="ciao"))
+            self.runtime.guest_command.return_value = True
+            self.assertIs(self.fire(name,sender,msg="!tp"),self.hooks.Block)
+            self.runtime.guest_command.assert_called_with(self.ui._pc,sender,"!tp")
+
+    def test_pickup_uses_unconditional_cleanup_and_does_not_block_bl2(self):
+        calls = [(phase,handler) for (name,phase,_,handler),_ in self.hooks.add_hook.call_args_list
+                 if name=="WillowGame.WillowPlayerController:PickupPickupable"]
+        self.assertEqual([phase for phase,_ in calls],
+                         [self.hooks.Type.POST_UNCONDITIONAL,self.hooks.Type.PRE])
+        args = Record(CurrentPickupable=object())
+        self.assertIsNone(calls[1][1](self.pc,args,None,None))
+        self.runtime.begin_pickup.assert_called_with(self.ui._pc,self.pc,args)
+        self.assertIsNone(calls[0][1](self.pc,args,None,None))
+        self.runtime.end_pickup.assert_called_once()
+
     def test_host_menu_assist_registers_restore_hook_first_and_never_blocks_native_travel(self):
         for event in ("CheckMapChangeConditions", "InitiateTravel", "TravelCountdown"):
             calls = [(phase,handler) for (name,phase,_,handler),_ in self.hooks.add_hook.call_args_list

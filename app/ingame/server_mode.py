@@ -90,7 +90,9 @@ def _distance(pc):
 
 def _loaded_ai(world):
     """Count loaded AI pawns, including friendlies. Never report a partial scan."""
-    deadline = monotonic_ns() + 1_000_000
+    # Once per ten seconds. Leave room for a busier co-op map and still
+    # withhold the count if the SDK cannot finish within this window.
+    deadline = monotonic_ns() + 2_500_000
     seen = set()
     count = 0
     pawn = world.PawnList
