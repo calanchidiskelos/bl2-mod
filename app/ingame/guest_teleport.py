@@ -6,6 +6,7 @@ import re
 from time import monotonic
 
 import teleport
+import travel_floor
 from . import lobby
 from .coop import guest_pawn, valid_size
 
@@ -42,6 +43,8 @@ _REPLIES = {
     "weapon":"Arrivo occupato o non verificato. Equipaggia un’arma e riprova.",
     "done":"Teletrasporto eseguito.",
     "adjusted":"Teletrasporto eseguito in un punto libero vicino all’arrivo.",
+    "floor":"Nessun arrivo sicuro alla quota del rombo. Avvicinati a piedi e riprova.",
+    "approach":"Arrivo verificato vicino al rombo. Prosegui a piedi.",
     "error":"Operazione non confermata. Controlla la partita prima di riprovare.",
 }
 _NOTES = {
@@ -138,7 +141,8 @@ def _check(pc,owner,session):
 
 
 def _token(point):
-    return point.key,tuple(point.position),tuple(point.landing)
+    return (point.key,tuple(point.position),tuple(point.landing),point.probe,point.barriers,
+            point.radius,point.objective)
 
 
 def _kismet(pc,owner):
@@ -280,6 +284,77 @@ def _ground(pawn,start,depth):
         return pos.Z
 
 
+_DIRECTIONS = ((1,0),(-1,0),(0,1),(0,-1),(.707,.707),(-.707,-.707),(-.707,.707),(.707,-.707))
+
+
+def _supported(pawn,spot,height,radius):
+    for x,y in ((0,0),(radius,0),(-radius,0),(0,radius),(0,-radius)):
+        edge = copy(spot)
+        edge.X,edge.Y = spot.X+x,spot.Y+y
+        surface = _ground(pawn,edge,height+32)
+        if surface is None or not height-2<=spot.Z-surface<=height+28:
+            return False
+    return True
+
+
+def _crosses(point,origin,pos,height,radius):
+    for center,extent in point.barriers:
+        expanded = extent[0]+radius,extent[1]+radius,extent[2]+height
+        if all(abs(x-y)<=size for x,y,size in zip(pos,center,expanded)):
+            return True
+        hit = travel_floor._entry(center,expanded,origin,pos)
+        if hit and abs(hit[2]-center[2])<=expanded[2]:
+            return True
+    return False
+
+
+def _at_marker(pc,pawn,point,size):
+    """Search locally at the height of this verified objective. No speculative jumps."""
+    height,radius = size
+    origin = _xyz(pawn.Location)
+    bodies = tuple(_xyz(pri.Owner.Pawn.Location) for pri in lobby._members(pc)
+                   if pri.Owner.Pawn is not None and pri.Owner.Pawn!=pawn)
+    x,y,z = point.position
+    extent = copy(pawn.Location)
+    extent.X,extent.Y,extent.Z = radius,radius,height
+    # Bound the cost on PlayerTick. A new list or a group of markers costs
+    # no game-thread probes until the player actually requests a jump.
+    deadline = monotonic()+.005
+    for extra in (0.,120.,320.,620.):
+        gap = 3*radius+20+extra
+        if point.radius and gap-12>point.radius:
+            break
+        for dx,dy in _DIRECTIONS:
+            if monotonic()>=deadline:
+                return
+            ray = copy(extent)
+            ray.X,ray.Y,ray.Z = x+dx*gap,y+dy*gap,z+height+80
+            surface = _ground(pawn,ray,height+360)
+            if surface is None:
+                continue
+            ray.Z = surface+height+10
+            expected = _xyz(ray)
+            if abs(ray.Z-z)>200:
+                continue
+            result = pawn.FindSpot(extent,ray)
+            if not isinstance(result,tuple) or len(result)!=2 or type(result[0]) is not bool:
+                return
+            if not result[0]:
+                continue
+            spot = result[1]
+            pos = _xyz(spot)
+            if (not teleport._vector(pos) or dist(pos,expected)>12 or abs(pos[2]-z)>200
+                    or (point.radius and dist(pos,point.position)>point.radius)
+                    or any(dist(body[:2],pos[:2])<radius+76 for body in bodies)
+                    or _crosses(point,origin,pos,height,radius)):
+                continue
+            # Stop short of the interactive device itself, which can block rays.
+            near = copy(spot)
+            near.X,near.Y = x+dx*radius,y+dy*radius
+            if _clear(pawn,spot,near) and _supported(pawn,spot,height,radius):
+                return spot
+
+
 def _beside(pc,pawn,target,size):
     """Find one walkable berth beside the ally. Never attempt speculative moves."""
     height,radius = size
@@ -290,7 +365,7 @@ def _beside(pc,pawn,target,size):
     extent.X,extent.Y,extent.Z = radius,radius,height
     gap = radius+wide+44.
     floor = center.Z-tall
-    for dx,dy in ((1,0),(-1,0),(0,1),(0,-1),(.707,.707),(-.707,-.707),(-.707,.707),(.707,-.707)):
+    for dx,dy in _DIRECTIONS:
         probe = copy(center)
         probe.X,probe.Y,probe.Z = center.X+dx*gap,center.Y+dy*gap,floor+height+32
         z = _ground(pawn,probe,height+64)
@@ -314,13 +389,7 @@ def _beside(pc,pawn,target,size):
         if any(p is not None and p!=pawn and dist(_xyz(p.Location)[:2],pos[:2])<radius+76 for p in bodies):
             continue
         # Check the footprint as well as the center to avoid ledges and drops.
-        for x,y in ((0,0),(radius,0),(-radius,0),(0,radius),(0,-radius)):
-            edge = copy(spot)
-            edge.X,edge.Y = spot.X+x,spot.Y+y
-            surface = _ground(pawn,edge,height+32)
-            if surface is None or not height-2<=spot.Z-surface<=height+28:
-                break
-        else:
+        if _supported(pawn,spot,height,radius):
             return spot
 
 
@@ -590,8 +659,9 @@ class Guests:
             _ready(pc,owner,pawn,job)
             if isinstance(job.selected,_Ally):
                 return self._join(pc,owner,pawn,job,snapshot)
-            ready = [p for p in points if type(p) is teleport.Point and p.allowed and not p.notice
-                     and p.kind!="Passaggio di Tannis" and teleport._vector(p.landing)]
+            ready = [p for p in points if teleport.probe_candidate(p)
+                     or (type(p) is teleport.Point and p.allowed is True and not p.probe and not p.notice
+                         and p.kind!="Passaggio di Tannis" and teleport._vector(p.landing))]
             if job.selected:
                 ready = [p for p in ready if _token(p)==job.selected]
                 if len(ready)!=1:
@@ -602,6 +672,8 @@ class Guests:
                 ready = objectives
             elif not job.selected:
                 return self._offer(pc,owner,job,ready)
+            if ready[0].probe:
+                return self._approach(pc,owner,pawn,job,snapshot,ready[0])
             # The destination only comes from the host's fresh read-only scan.
             # Normal UE3 collision handling can reject the move. No raw writes.
             dest = copy(pawn.Location)
@@ -652,6 +724,22 @@ class Guests:
             else:
                 self._reply(pc,owner,"error")
 
+    def _approach(self,pc,owner,pawn,job,snapshot,point):
+        size = _walking(pawn)
+        if not size:
+            return self._reply(pc,owner,"foot")
+        if getattr(pawn,"Weapon",None) is None:
+            return self._reply(pc,owner,"weapon")
+        spot = _at_marker(pc,pawn,point,size)
+        if self._session is not job.session or guest_pawn(pc,job.guest)!=pawn:
+            return self.note("session")
+        if spot is None:
+            return self._reply(pc,owner,"floor")
+        if (_check(pc,owner,job.session)!=snapshot or _walking(pawn)!=size
+                or not 0<=monotonic()-job.when<6.):
+            return self._reply(pc,owner,"blocked")
+        return self._move_to_spot(pc,owner,pawn,job,snapshot,spot,"approach")
+
     def _join(self,pc,owner,pawn,job,snapshot):
         target = _resolve(pc,owner,job.selected)
         if target is None:
@@ -675,6 +763,9 @@ class Guests:
             return self._reply(pc,owner,"blocked")
         if _resolve(pc,owner,job.selected)!=target:
             return self._reply(pc,owner,"stale")
+        return self._move_to_spot(pc,owner,pawn,job,snapshot,spot,"joined")
+
+    def _move_to_spot(self,pc,owner,pawn,job,snapshot,spot,reply):
         expected = _xyz(spot)
         moved = self._move(pc,owner,pawn,job,spot)
         if guest_pawn(pc,job.guest)!=pawn:
@@ -684,7 +775,7 @@ class Guests:
             return self._reply(pc,owner,"collision")
         if moved is not True or not dist(_xyz(pawn.Location),expected)<5:
             return self._reply(pc,owner,"error")
-        self._confirm(pc,owner,pawn,job,"joined")
+        self._confirm(pc,owner,pawn,job,reply)
 
     def _map_rows(self,job,points,kind):
         # Keep numbers stable when a guest walks between page requests.
@@ -694,7 +785,7 @@ class Guests:
         previous = self._orders.get(job.guest)
         if previous:
             order = previous[2]
-            points.sort(key=lambda p:order.get(p.key,len(order)))
+            points.sort(key=lambda p:(p.category!="objective",order.get(p.key,len(order))))
         self._orders[job.guest] = now+_TTL,job.host,{p.key:i for i,p in enumerate(points)}
         category = _FILTERS.get(kind)
         for i,p in enumerate(points,1):
@@ -704,7 +795,8 @@ class Guests:
             label = "".join(c for c in p.label if c.isalnum() or c in " .,-'()").strip() or p.kind
             if len(label)>25:
                 label = label[:16]+"…"+label[-8:]
-            yield number,f"{label} ({p.distance} u)",_token(p)
+            prefix = "~ " if p.probe else ""
+            yield number,f"{prefix}{label} ({p.distance} u)",_token(p)
 
     def _offer(self,pc,owner,job,points):
         # BL2 shows six chat messages. Leave room for the command and wrapping.

@@ -40,6 +40,37 @@ class ServerLinkTests(unittest.TestCase):
         self.assertEqual(self.control.status(), _LABEL)
         self.assertEqual(self.control.selection(), digest)
 
+    def test_public_preference_is_explicit_and_bound_to_paired_save(self):
+        self.assertFalse(self.control.public_online())
+        with self.assertRaises(ValueError):
+            self.control.set_public_online(True)
+        self.start()
+        self.show()
+        self.control.pair(_A)
+        self.assertFalse(self.client.public_online(_A))
+        with self.assertRaises(ValueError):
+            self.control.set_public_online(True)
+        self.control.end()
+        self.control.set_public_online(True)
+        self.assertTrue(self.control.public_online())
+        self.assertTrue(self.client.public_online(_A))
+        self.assertFalse(self.client.public_online(_B))
+        self.control.set_public_online(False)
+        self.assertFalse(self.client.public_online(_A))
+        link._put(self.folder,"character.json",save=_A,public_online=1)
+        self.assertFalse(self.client.public_online(_A))
+        self.control.set_public_online(True)
+        self.control.forget()
+        self.assertFalse(self.control.public_online())
+
+    def test_live_network_is_separate_from_status_and_cleared_on_stop(self):
+        self.start()
+        self.client.network = "Pubblica online"
+        self.show()
+        self.assertEqual(self.control.network,"Pubblica online")
+        self.control.end()
+        self.assertEqual(self.control.network,"")
+
     def test_idle_lookups_and_stop_create_nothing(self):
         self.assertFalse(self.client.connected())
         self.assertFalse(self.control.bound())

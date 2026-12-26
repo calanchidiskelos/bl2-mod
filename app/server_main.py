@@ -93,6 +93,8 @@ class Server:
         self.info = {}
         self.job = self.candidate = self.message = ""
         self.bound = self.pid = None
+        self.network = ""
+        self.public_saved = None
         self.stop = Event()
         self.request_vc = self.closing = False
         self.next_poll = 0
@@ -169,6 +171,12 @@ class Server:
         controls.pack(side="bottom", fill="x", pady=(px(13), 0))
         self.pair = button(controls, "Abbina personaggio", self.character_action, "left")
         self.show_button = button(controls, "Mostra BL2", self.toggle_window)
+        self.public = tk.BooleanVar(master=root, value=False)
+        self.public_button = tk.Checkbutton(
+            left, text="Pubblica online all’avvio", variable=self.public, command=self.change_public,
+            state="disabled", bg=CARD, fg=GOLD, selectcolor=SOFT, activebackground=CARD,
+            activeforeground=TEXT, disabledforeground=DIM, highlightthickness=0, bd=0,
+            font=("Segoe UI", -px(15), "bold"), padx=0, pady=px(3), anchor="w")
         label(right, "Mod automatiche", 19, TEXT, True)
         label(right, "Host permanente, Nemici e bottino da ×3 a ×7, "
                      "secondarie in dialogo e 5° posto sperimentale.",
@@ -250,13 +258,19 @@ class Server:
                                    state="normal" if available else "disabled")
         if self.bound:
             self.character.configure(text="Personaggio abbinato")
-            self.guide.configure(text="Scegli Solo amici online o Pubblica online.\n"
-                                 "Puoi cambiare difficoltà e livello OP in BL2.\n"
-                                 "Per cambiare personaggio, chiudi BL2\n"
-                                 "e premi «Rimuovi abbinamento».")
+            if watching:
+                network = "Rete in partita · "+self.network if self.network else "Rete in attesa di verifica."
+                guide = network+"\nPer cambiare personaggio, chiudi BL2."
+            else:
+                guide = ("Senza spunta resta la rete scelta in BL2.\n"
+                         "Puoi cambiare difficoltà e livello OP in BL2.")
+            self.guide.configure(text=guide)
+            self.public_button.pack(fill="x")
+            self.public_button.configure(state="normal" if self.can_change_public() else "disabled")
             enabled = idle and self.info.get("path") and not self.info.get("busy")
             caption = "Rimuovi abbinamento"
         else:
+            self.public_button.pack_forget()
             self.character.configure(text="Prima configurazione")
             self.guide.configure(text="1. Avvia l’host e premi «Mostra BL2».\n"
                                  "2. Scegli un personaggio salvato in BL2.\n"
@@ -265,6 +279,34 @@ class Server:
             enabled = watching and active and self.pid and self.candidate and self.bound is False
             caption = "Abbina personaggio"
         self.pair.configure(text=caption, state="normal" if enabled else "disabled")
+
+    def can_change_public(self):
+        return (self.bound is True and type(self.public_saved) is bool and not self.job
+                and not self.closing and self.pid is None and bool(self.info.get("path"))
+                and self.info.get("busy") is False)
+
+    def change_public(self):
+        enabled = self.public.get()
+        self.public.set(self.public_saved is True)
+        if not self.can_change_public() or enabled == self.public_saved:
+            return
+        if enabled and not self.confirm("Pubblica online all’avvio",
+                "Impostare «Pubblica online» a ogni avvio del personaggio abbinato?\n\n"
+                "Chiunque potrà entrare nella partita e usare il teleport.\n"
+                "Togliendo la spunta, BL2 conserverà la rete impostata, anche se pubblica."):
+            return
+        try:
+            # A native dialog can outlive an external Steam launch or a new job.
+            if not self.can_change_public() or game_install._busy():
+                raise ValueError(_BUSY)
+            self.link.set_public_online(enabled)
+        except (OSError, ValueError) as exc:
+            self.write(str(exc) if isinstance(exc, ValueError) else _INVALID)
+            return
+        self.public_saved = enabled
+        self.public.set(enabled)
+        self.write("All’avvio il monitor imposterà «Pubblica online»." if enabled else
+                   "All’avvio la rete di BL2 resterà invariata, anche se pubblica.")
 
     def start(self, job):
         if self.job or self.closing:
@@ -283,8 +325,19 @@ class Server:
         except (ValueError, OSError) as exc:
             bound, candidate = None, ""
             message = str(exc) if isinstance(exc, ValueError) else _INVALID
+        network = ""
         if self.pid and self.job == "watch" and not self.stop.is_set():
             self.telegram.observe("status", message)
+            if bound is True and self.link.network in ("Pubblica online", "Solo amici online"):
+                network = self.link.network
+        if not self.job and not self.closing and self.pid is None:
+            self.public_saved = None
+            if bound and self.info.get("busy") is False:
+                try:
+                    self.public_saved = self.link.public_online()
+                except (ValueError, OSError):
+                    self.write("Preferenza di rete non disponibile. Premi Verifica per riprovare.")
+            self.public.set(self.public_saved is True)
         # Keep diagnostics independent of pairing, gameplay and Telegram.
         try:
             self.performance_panel.update(*self.performance.poll(
@@ -293,11 +346,12 @@ class Server:
             if not getattr(self,"_performance_error",False):
                 self._performance_error = True
                 self.write("Prestazioni non disponibili. Il monitor continua a funzionare.")
-        if not refresh and (bound, message, candidate) == (self.bound, self.message, self.candidate):
+        if not refresh and (bound, message, candidate, network) == (
+                self.bound, self.message, self.candidate, self.network):
             return
         if message and message != self.message:
             self.write(message)
-        self.bound, self.message, self.candidate = bound, message, candidate
+        self.bound, self.message, self.candidate, self.network = bound, message, candidate, network
         self.render()
 
     def receive(self):

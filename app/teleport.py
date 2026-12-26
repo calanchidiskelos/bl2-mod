@@ -44,6 +44,8 @@ class Point:
     objective: int = field(default=0,repr=False)
     station_actor: int = field(default=0,repr=False)
     turnin_actor: int = field(default=0,repr=False)
+    probe: bool = field(default=False,repr=False)
+    barriers: tuple = field(default=(),repr=False)
 
 
 @dataclass(frozen=True)
@@ -80,6 +82,29 @@ def _alive(s, actor, world):
 
 def _vector(v):
     return len(v) == 3 and all(isfinite(x) and abs(x) < 1_000_000 for x in v) and any(v)
+
+
+def _probe_target(p):
+    return (p.category=="objective" and p.kind!=_TANNIS and not p.notice
+            and not p.station_actor and not p.turnin_actor and type(p.objective) is int and p.objective>0
+            and p.allowed is False and p.landing==() and type(p.radius) is int and 0<=p.radius<=100000
+            and type(p.position) is tuple and all(type(x) in (int,float) for x in p.position)
+            and _vector(p.position))
+
+
+def probe_candidate(p):
+    """A read-only marker for a game-thread ground test, never an authorized landing."""
+    if type(p) is not Point or p.probe is not True or not _probe_target(p) or type(p.barriers) is not tuple:
+        return False
+    for bounds in p.barriers:
+        if type(bounds) is not tuple or len(bounds)!=2:
+            return False
+        center,extent = bounds
+        if (any(type(v) is not tuple or len(v)!=3 or any(type(x) not in (int,float) for x in v)
+                for v in bounds) or not _vector(center)
+                or not all(0<x<=8192 for x in extent) or extent[2]>4096):
+            return False
+    return True
 
 
 def _text(s, objective):
@@ -443,7 +468,9 @@ def _points(s, identity, origin, echoes=None):
         if p.radius:
             return f"Arrivo a {gap} unità dal centro · Raggio della zona {p.radius}"
         return f"Arrivo a circa {gap} unità dalla destinazione"
-    ready = tuple(replace(p,reason=describe(p)) for p,_ in points)
+    # A positive search limit is assigned only to verified local targets. Never
+    # upgrade an invalid actor or a protected transition when the mesh is missing.
+    ready = tuple(replace(p,reason=describe(p),probe=bool(limit and _probe_target(p))) for p,limit in points)
     return travel_route.review(s,identity,origin,ready,triggers,_size)
 
 
@@ -554,8 +581,9 @@ def guest_points(steam,host,guest,origin):
                    and steam.get("role")=="host" and steam.get("status")=="running"
                    and steam.get("build")=="9218157" and current==identity and final==state
                    and dist(observed,pos)<100 and _echoes_present(s,echoes))
-            return tuple(p for p in points if type(p) is Point and p.allowed is True
-                         and not p.notice and _vector(p.position) and _vector(p.landing))
+            return tuple(p for p in points if probe_candidate(p) or
+                         (type(p) is Point and p.allowed is True and not p.probe and p.kind!=_TANNIS
+                          and not p.notice and _vector(p.position) and _vector(p.landing)))
     except _ERRORS:
         raise PatchError(_STALE) from None
 

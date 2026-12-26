@@ -1,4 +1,4 @@
-"""Recognize the title, then verify BL2's character and request Continue once.
+"""Recognize the title, verify BL2's character and network mode, then request Continue.
 
 Game-thread only. Event 0 also means Play or Credits in other providers.
 No Windows input, character selection or dialog actions.
@@ -13,6 +13,11 @@ _FRONT = "FrontendGFxMovie"
 _PROVIDER = "WillowScrollingListDataProviderFrontEnd"
 _CONTINUE = 0
 _FRIENDS = "Avvio sospeso. Scegli «Solo amici online» o «Pubblica online» in Opzioni di rete → Modalità rete."
+_FRIENDS_ONLY = "Solo amici online"
+_PUBLIC = "Pubblica online"
+_PUBLIC_WAIT = "Attendo che BL2 confermi «Pubblica online»."
+_PUBLIC_FAILED = "Avvio sospeso. Verifica «Pubblica online» nelle opzioni di rete di BL2."
+_WRONG_SAVE = "Personaggio o partita diversi da quelli scelti per il server."
 _WAIT = "Attendo il menu principale con Continua disponibile."
 _REOPEN = "Continua non rilevato. Riapri il menu principale di BL2 con un personaggio salvato."
 _SAVE = "Seleziona un personaggio già salvato nel menu di BL2."
@@ -198,13 +203,13 @@ def _online_mode(movie, settings):
              and _enum(movie.GetNetworkType(settings), 0), _FRIENDS)  # WNT_Internet
     invite = movie.GetInviteType(settings)
     if _enum(invite, 1):  # WIT_FriendsOnly
-        return "Solo amici online"
+        return _FRIENDS_ONLY
     _require(_enum(invite, 2), _FRIENDS)  # WIT_Public
-    return "Pubblica online"
+    return _PUBLIC
 
 
-def online_in_game(pc):
-    """Check all available network settings through the current controller's HUD."""
+def live_mode(pc):
+    """Report the network mode only when all available settings agree."""
     try:
         _require(pc.Class.Name == "WillowPlayerController" and pc.bDeleteMe is False
                  and pc.bReturningToMenu is False)
@@ -218,10 +223,15 @@ def online_in_game(pc):
         interface = world.Game.GameInterface
         live = interface.GetGameSettings(pc.PlayerReplicationInfo.SessionName) if interface is not None else None
         # A change in progress can leave the HUD and datastore out of sync.
-        return len({_online_mode(hud, settings) for settings in (live, cached)
-                    if settings is not None}) == 1
+        modes = {_online_mode(hud, settings) for settings in (live, cached)
+                 if settings is not None}
+        return modes.pop() if len(modes) == 1 else ""
     except Exception:
-        return False
+        return ""
+
+
+def online_in_game(pc):
+    return bool(live_mode(pc))
 
 
 class Frontend:
@@ -229,6 +239,7 @@ class Frontend:
         self._bound = self._sent = False
         self._enabled = None
         self._selection = None
+        self._public_since = None
 
     def bind(self, bind):
         """Attach passive observers through Bridge._bind. Fail closed if unavailable."""
@@ -295,12 +306,34 @@ class Frontend:
         except Exception:
             return "", _UNAVAILABLE
 
+    def ensure_public(self, pc, digest, now):
+        """Explicit host opt-in only. Request once, then wait for BL2's own menu state."""
+        try:
+            current, _, _, _, mode = self._read(pc)
+            _require(type(digest) is str and digest == current, _WRONG_SAVE)
+            if mode == _PUBLIC:
+                return ""
+            _require(mode == _FRIENDS_ONLY, _FRIENDS)
+            _require(type(now) in (int, float) and 0 <= now < float("inf"), _PUBLIC_FAILED)
+            if self._public_since is None:
+                disabled = getattr(pc, "IsPublicModeDisabled", None)
+                _require(not callable(disabled) or disabled() is False, _PUBLIC_FAILED)
+                _require(pc.CheckCanUpdateInviteType(2, False) is True, _PUBLIC_FAILED)
+                # A callback or exception can race the asynchronous SDK request.
+                self._public_since = now
+                pc.AttemptInternetInviteTypeTransition(2, False)
+            _require(0 <= now - self._public_since < 15, _PUBLIC_FAILED)
+            return _PUBLIC_WAIT
+        except _Refused:
+            raise
+        except Exception:
+            raise ValueError(_PUBLIC_FAILED) from None
+
     def launch(self, pc, expected_digest):
         try:
             digest, _, provider, items, mode = self._read(pc)
             _require(self._selection is None or self._selection == mode, _FRIENDS)
-            _require(type(expected_digest) is str and expected_digest == digest,
-                     "Personaggio o partita diversi da quelli scelti per il server.")
+            _require(type(expected_digest) is str and expected_digest == digest, _WRONG_SAVE)
             # Consume before dispatch: the game can re-enter a hook, or an
             # exception can be raised after BL2 has already acted on Continue.
             self._sent = True

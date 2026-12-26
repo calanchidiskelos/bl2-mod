@@ -846,6 +846,115 @@ class GuestTravelTests(unittest.TestCase):
         equip_probe(pawn,lambda start:impact(self.world,start,0.))
         return pawn
 
+    def mission_probe(self):
+        pawn = self.walking_party()
+        pawn.Weapon.ground.side_effect = lambda start:impact(self.world,start,1120.)
+        return replace(point(800),position=(8000.,5000.,1200.),objective=123,
+                       probe=True,allowed=False,landing=())
+
+    def select_probe(self,*points):
+        self.send("!tp missioni")
+        self.finish(*points)
+        self.assertIn("1 - ~ Mappa 800",self.guest.TeamMessage.call_args_list[-len(points)].args[1])
+        self.guest.TeleportPlayer.assert_not_called()
+        self.send("!tp 1")
+        self.assertEqual(len(self.queue),1)
+
+    def test_distinct_diamonds_with_same_label_use_one_checked_landing_for_selected_id(self):
+        first = replace(self.mission_probe(),barriers=(((3000.,9000.,600.),(300.,300.,300.)),))
+        second = replace(first,key="801",position=(12000.,7000.,1200.),distance=900)
+        pawn = self.guest.Pawn
+        self.select_probe(second,first)
+        self.assertIn("2 - ~ Mappa 800",self.guest.TeamMessage.call_args_list[2].args[1])
+        pawn.Weapon.CalcWeaponFire.assert_not_called()
+        self.finish(second,first)
+        self.guest.TeleportPlayer.assert_called_once_with(pawn.Location,self.guest.Rotation,True,True)
+        self.guest.ClientSetLocation.assert_called_once_with(pawn.Location,self.guest.Rotation)
+        self.assertNotEqual(tp._xyz(pawn.Location),first.position)
+        x,y,z = tp._xyz(pawn.Location)
+        self.assertAlmostEqual(((x-8000.)**2+(y-5000.)**2)**.5,140.,delta=1.)
+        self.assertTrue(1200.<=z<=1228.)
+        self.assertGreaterEqual(pawn.Weapon.ground.call_count,6)
+        self.assertTrue(pawn.Weapon.obstacle.called)
+        self.assertTrue(pawn.FindSpot.called)
+        self.assertIn(tp._REPLIES["approach"],self.last_text())
+        self.host.TeleportPlayer.assert_not_called()
+        self.other.TeleportPlayer.assert_not_called()
+        self.send("!tp 1")
+        self.assertFalse(self.queue)
+
+    def test_probe_refuses_bad_ground_clearance_or_line_of_sight_without_trying_a_move(self):
+        for failure in ("deep","steep","drop","ledge","clearance","wall","unarmed"):
+            with self.subTest(failure=failure):
+                target = self.mission_probe()
+                pawn = self.guest.Pawn
+                self.select_probe(target)
+                def ground(start):
+                    missing = failure=="drop" or (failure=="ledge" and start.Z<=1228.)
+                    return impact(None if missing else self.world,start,
+                                  500. if failure=="deep" else 1120.,.5 if failure=="steep" else 1.)
+                pawn.Weapon.ground.side_effect = ground
+                if failure=="clearance":
+                    pawn.FindSpot.side_effect = lambda extent,probe:(False,probe)
+                if failure=="wall":
+                    pawn.Weapon.obstacle.return_value = self.world
+                if failure=="unarmed":
+                    pawn.Weapon = None
+                self.finish(target)
+                self.assertIn(tp._REPLIES["weapon" if failure=="unarmed" else "floor"],self.last_text())
+                self.assertLessEqual(pawn.FindSpot.call_count,32)
+                self.guest.TeleportPlayer.assert_not_called()
+                self.guest.ClientSetLocation.assert_not_called()
+                self.assertEqual(tp._xyz(pawn.Location),(40,1.,80.))
+
+    def test_probe_cannot_stack_on_teammate_even_when_findspot_reports_free_space(self):
+        target = self.mission_probe()
+        pawn = self.guest.Pawn
+        self.other.Pawn.Location = Record(X=8140.,Y=5000.,Z=1200.)
+        def ground(start):
+            on_platform = abs(start.X-8140.)<=45 and abs(start.Y-5000.)<=45
+            return impact(self.world if on_platform else None,start,1120.)
+        pawn.Weapon.ground.side_effect = ground
+        self.select_probe(target)
+        self.finish(target)
+        self.assertIn(tp._REPLIES["floor"],self.last_text())
+        self.assertTrue(any(abs(call.args[0].X-8140.)<1 and abs(call.args[0].Y-5000.)<1
+                            for call in pawn.Weapon.ground.call_args_list))
+        self.guest.TeleportPlayer.assert_not_called()
+        self.guest.ClientSetLocation.assert_not_called()
+        self.other.TeleportPlayer.assert_not_called()
+
+    def test_probe_never_crosses_pending_mission_volume(self):
+        target = replace(self.mission_probe(),barriers=(((4000.,2500.,600.),(500.,1400.,500.)),))
+        self.select_probe(target)
+        self.finish(target)
+        self.assertIn(tp._REPLIES["floor"],self.last_text())
+        self.guest.TeleportPlayer.assert_not_called()
+        self.guest.ClientSetLocation.assert_not_called()
+
+    def test_probe_rechecks_objective_and_barriers_even_when_key_and_position_are_unchanged(self):
+        target = self.mission_probe()
+        for change in (dict(objective=456),dict(barriers=(((3000.,9000.,600.),(300.,300.,300.)),))):
+            with self.subTest(field=next(iter(change))):
+                self.select_probe(target)
+                self.finish(replace(target,**change))
+                self.assertIn(tp._REPLIES["changed"],self.last_text())
+                self.guest.Pawn.Weapon.CalcWeaponFire.assert_not_called()
+                self.guest.TeleportPlayer.assert_not_called()
+                self.guest.ClientSetLocation.assert_not_called()
+
+    def test_probe_rejection_is_never_retried_or_synced_to_client(self):
+        for result in (False,None,True,RuntimeError("sdk")):
+            with self.subTest(result=result):
+                target = self.mission_probe()
+                self.guest.TeleportPlayer.reset_mock()
+                self.guest.TeleportPlayer.side_effect = [result]
+                self.select_probe(target)
+                self.finish(target)
+                self.guest.TeleportPlayer.assert_called_once()
+                self.assertNotEqual(tp._xyz(self.guest.TeleportPlayer.call_args.args[0]),target.position)
+                self.guest.ClientSetLocation.assert_not_called()
+
     def probe_host(self):
         self.walking_party()
         pawn = self.host.Pawn

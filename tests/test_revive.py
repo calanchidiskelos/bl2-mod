@@ -148,9 +148,11 @@ class ReviveTests(unittest.TestCase):
 
     def test_native_callback_can_finish_posture_change_or_fail_without_second_input(self):
         self.update()
-        for outcome in ("standing","input","error","reentrant"):
+        # Actors use id(self) as the game address. Keep all four alive so
+        # garbage collection cannot recycle an address between callbacks.
+        players = {outcome:self.player() for outcome in ("standing","input","error","reentrant")}
+        for outcome,pawn in players.items():
             with self.subTest(outcome=outcome):
-                pawn = self.player()
                 def native(_):
                     if outcome=="standing":
                         pawn.bIsCrouched = False

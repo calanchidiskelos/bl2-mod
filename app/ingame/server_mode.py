@@ -181,6 +181,7 @@ class Session:
         self.pending, self.last = "", None
         self.deadline = 0.
         self.distance, self.next_distance = "", 0.
+        self.next_network = 0.
 
     def observe(self):
         self.started = True
@@ -340,7 +341,19 @@ class Session:
             self.stable = ""
             self.client.publish(_WRONG_SAVE)
             return
-        if not self._stable(("menu", digest, expected, message), now):
+        public = self.client.public_online(expected) is True
+        if public:
+            try:
+                pending = self.front.ensure_public(pc,digest,now)
+            except ValueError as exc:
+                self.problem = str(exc)
+                self.client.publish(self.problem)
+                return
+            if pending:
+                self.stable = ""
+                self.client.publish(pending)
+                return
+        if not self._stable(("menu", digest, expected, message, public), now):
             self.client.publish(message+" Avvio tra pochi secondi. Apri F8 per sospendere.")
             return
         self.attempted = True
@@ -472,6 +485,9 @@ class Session:
             self.distance, self.next_distance = _distance(pc), now+5
         prefix = ("Mod ripristinate dopo il cambio mappa. "
                   if not off and now < self.restored_until else "")
+        if now >= self.next_network:
+            self.next_network = now+5
+            self.client.network = server_frontend.live_mode(pc)
         return prefix+roster+" in partita. "+status+self.distance
 
     def tick(self, get_pc, idle):

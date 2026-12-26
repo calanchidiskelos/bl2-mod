@@ -12,6 +12,7 @@ import save_backup
 
 _INVALID = "Dati del monitor non validi. Verifica la cartella Server."
 _RECORD = "bl2-host-1"
+_ONLINE = ("Pubblica online","Solo amici online")
 
 
 def _event(token, create=False):
@@ -95,12 +96,18 @@ def _expected(folder):
     return digest
 
 
+def _public(folder,expected):
+    record = _get(folder,"character.json")
+    return _hash(expected) and record.get("save")==expected and record.get("public_online") is True
+
+
 class Control:
     def __init__(self):
         self.lock = RLock()
         self.token = self.shown = ""
         self.folder = None
         self.metrics = None
+        self.network = ""
 
     def start(self, pid):
         with self.lock:
@@ -117,12 +124,14 @@ class Control:
                 _close(self.handle)
                 raise
             self.folder, self.token, self.shown = folder, token, ""
+            self.network = ""
             self.started_at = monotonic()
             self.received = False
 
     def end(self):
         with self.lock:
             token, self.token, self.shown = self.token, "", ""
+            self.network = ""
             if token:
                 _close(self.handle)
             if token and _get(self.folder, "session.json").get("token") == token:
@@ -134,6 +143,24 @@ class Control:
                 return bool(_expected(_root()))
             except FileNotFoundError:
                 return False
+
+    def public_online(self):
+        with self.lock:
+            try:
+                folder = _root()
+            except FileNotFoundError:
+                return False
+            return _public(folder,_expected(folder))
+
+    def set_public_online(self,enabled):
+        with self.lock:
+            if self.token or type(enabled) is not bool or not self.bound():
+                raise ValueError("Verifica l’abbinamento e ferma il monitor prima di cambiare la rete.")
+            folder = _root()
+            digest = _expected(folder)
+            if not _hash(digest):
+                raise ValueError(_INVALID)
+            _put(folder,"character.json",save=digest,public_online=enabled)
 
     def forget(self):
         with self.lock:
@@ -157,6 +184,7 @@ class Control:
             self.shown = ""
             self.metrics = None
             info = self._active()
+            self.network = info.get("network") if info.get("network") in _ONLINE else ""
             msg = info.get("message", "")
             if type(msg) is str and msg and len(msg) <= 360 and msg.isprintable():
                 self.received = True
@@ -183,9 +211,10 @@ class Control:
 
 
 class Client:
-    """The game only accepts a character fingerprint. No command channel."""
+    """Read the paired character and its optional public lobby preference."""
     def __init__(self, folder):
         self.folder, self.token = folder, ""
+        self.network = ""
         self.last = None
         self.written = 0.
         self.metrics = None
@@ -203,12 +232,17 @@ class Client:
     def expected(self):
         return _expected(self.folder)
 
+    def public_online(self,expected):
+        return _public(self.folder,expected)
+
     def publish(self, message, candidate=""):
         now = monotonic()
         text = " ".join(message.split())[:360]
         if (text, candidate) == self.last and now - self.written < 3:
             return
         extra = {}
+        if self.network in _ONLINE:
+            extra["network"] = self.network
         if type(self.metrics) is dict:
             try:
                 if len(json.dumps(self.metrics,allow_nan=False))<=640:

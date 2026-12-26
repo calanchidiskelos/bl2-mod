@@ -52,11 +52,17 @@ def current_stage(s,tracker,mission):
 def _outputs(s,op):
     # Follow Touched / Out only. Never inspect the Untouched or failure branch.
     first,n,cap = s._unpack("III",op+0x58)
-    if not first or not 1<=n<=cap<=32 or s._uint(first+24)&2:
+    if not n:
+        return
+    if not first or not n<=cap<=32:
+        raise PatchError(_STALE)
+    if s._uint(first+24)&2:
         return
     ptr,n,cap = s._unpack("III",first)
-    if not ptr or not 1<=n<=cap<=32:
+    if not n:
         return
+    if not ptr or not n<=cap<=32:
+        raise PatchError(_STALE)
     outer = s._uint(op+0x28)
     for i in range(n):
         target,port = s._unpack("II",ptr+i*8)
@@ -65,7 +71,7 @@ def _outputs(s,op):
             yield target
 
 
-def _effect(s,event,mission,objective,conditional):
+def _effect(s,event,mission,objective,conditional,uncertain):
     """2 for a linked mission action, 1 for a matching dialog alone, 0 otherwise."""
     todo = [(event,0)]
     seen = set()
@@ -75,7 +81,13 @@ def _effect(s,event,mission,objective,conditional):
         if op in seen:
             continue
         seen.add(op)
-        for action in _outputs(s,op):
+        try:
+            actions = tuple(_outputs(s,op))
+        except _ERRORS:
+            if conditional:
+                uncertain.add(objective)
+            continue
+        for action in actions:
             kind = s._class(action)
             if kind=="SeqAct_ApplyBehavior":
                 for effect in stations._pointers(s,action+0xA4,32):
@@ -99,7 +111,7 @@ def _effect(s,event,mission,objective,conditional):
     return int(dialog)
 
 
-def _pending(s,region,event,mission,stage,objectives):
+def _pending(s,region,event,mission,stage,objectives,uncertain):
     if (not _is(s,event,"SeqEvent_Touch") or s._uint(event+0x98)!=region
             or s._uint(event+0xB0)&31!=11 or s._uint(event+0xA4)
             or s._uint(event+0xE8)&4):
@@ -113,12 +125,24 @@ def _pending(s,region,event,mission,stage,objectives):
         allowed = s._uint(condition+0x4C)
         if allowed not in objectives:
             return
-        ptr,n,cap = s._unpack("III",condition+0x54)
-        if n>cap or cap>512 or (n and (not ptr or stage not in s._unpack(f"{n}I",ptr))):
+        try:
+            ptr,n,cap = s._unpack("III",condition+0x54)
+            if n>cap or cap>512 or (n and not ptr):
+                raise PatchError(_STALE)
+            if n and stage and stage not in s._unpack(f"{n}I",ptr):
+                return
+        except _ERRORS:
+            uncertain.add(allowed)
             return
         objectives = (allowed,)
     for objective in objectives:
-        rank = _effect(s,event,mission,objective,bool(condition))
+        try:
+            rank = _effect(s,event,mission,objective,bool(condition),uncertain)
+        except _ERRORS:
+            # A damaged link is evidence only for a specifically bound objective.
+            if condition:
+                uncertain.add(objective)
+            continue
         if rank:
             yield objective,rank
 
@@ -152,17 +176,22 @@ def _sectors(s,world,level,path):
             continue
 
 
-def _crossings(s,world,sectors,triggers,mission,stage,objectives):
+def _crossings(s,world,sectors,triggers,mission,stage,objectives,uncertain):
     for sector,region in dict.fromkeys(triggers):
         try:
             if (sector not in sectors or s._class(region) not in _VOLUMES
                     or not stations._actor(s,region,world,{sector})):
                 continue
             for event in stations._pointers(s,region+0x16C,32):
-                for objective,rank in _pending(s,region,event,mission,stage,objectives):
-                    bounds = _bounds(s,region)
+                for objective,rank in _pending(s,region,event,mission,stage,objectives,uncertain):
+                    try:
+                        bounds = _bounds(s,region)
+                    except _ERRORS:
+                        bounds = None
                     if bounds:
                         yield objective,region,event,rank,bounds
+                    else:
+                        uncertain.add(objective)
         except _ERRORS:
             continue
 
@@ -190,21 +219,37 @@ def review(s,identity,origin,points,triggers,size):
     (_,level,_,path),_,pawn,world,gri = identity
     candidates = {p.objective for p in points if p.allowed and p.category=="objective"
                   and p.objective and not p.station_actor and p.kind!="Passaggio di Tannis"}
-    if not triggers or not candidates:
+    probes = {p.objective for p in points if p.probe}
+    if not triggers or not (candidates or probes):
         return points
     try:
         tracker = s._uint(gri+0x354)
         mission = s._uint(tracker+0x1DC)
         if not _is(s,tracker,"MissionTracker") or not _is(s,mission,"MissionDefinition"):
-            return points
-        stage = current_stage(s,tracker,mission)
-        candidates.intersection_update(stations._pointers(s,stage+0x3C,512))
+            raise PatchError(_STALE)
     except _ERRORS:
-        return points
-    if not candidates:
+        return tuple(replace(p,probe=False) if p.probe else p for p in points)
+    try:
+        stage = current_stage(s,tracker,mission)
+        active = set(stations._pointers(s,stage+0x3C,512))
+    except _ERRORS:
+        stage,active = None,set()
+    candidates.intersection_update(active)
+    if not (candidates or probes):
         return points
     sectors = set(_sectors(s,world,level,path))
-    events = tuple(_crossings(s,world,sectors,triggers,mission,stage,candidates))
+    uncertain = set()
+    events = tuple(_crossings(s,world,sectors,triggers,mission,stage,candidates|probes,uncertain))
+    if probes:
+        # There is no landing yet. Preserve all relevant bounds, even for a
+        # dialogue alone or a volume off the line to the marker itself. Only
+        # the game thread can check the line to the proposed live landing.
+        barriers = {obj:tuple(sorted({bounds for ref,_,_,_,bounds in events if ref==obj}))
+                    for obj in probes}
+        uncertain.update(obj for obj in probes-active if barriers[obj])
+        points = tuple(replace(p,probe=False) if p.objective in uncertain else
+                       replace(p,barriers=barriers[p.objective]) if p.probe else p
+                       for p in points)
     changes,targets = {},[]
     for i,p in enumerate(points):
         if not p.allowed or p.station_actor or p.objective not in candidates or p.kind=="Passaggio di Tannis":

@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/"app"))
-from ingame.server_frontend import Frontend, character, online_in_game, matches_binding
+from ingame.server_frontend import Frontend, character, live_mode, online_in_game, matches_binding
 
 
 class Object:
@@ -49,6 +49,9 @@ class ServerFrontendTests(unittest.TestCase):
                          bWaitingForAsyncCharacterLoad=False, bLoadingCharacterPackageForClassSwitch=False,
                          IsLoadingMoviePlaying=lambda:False, GetFrontendMovie=lambda:self.movie,
                          GetCharacterSelectMovie=lambda:None, HasCachedSaveGame=lambda:True,
+                         IsPublicModeDisabled=Mock(return_value=False),
+                         CheckCanUpdateInviteType=Mock(return_value=True),
+                         AttemptInternetInviteTypeTransition=Mock(),
                          GetCachedSaveGame=lambda:self.save, GetOnlineGameSettingsViaDatastore=lambda:self.settings)
         self.expected = character(self.pc)
         self.assertRegex(self.expected, r"^[0-9a-f]{64}$")
@@ -87,6 +90,8 @@ class ServerFrontendTests(unittest.TestCase):
         self.provider.HandleClick.assert_not_called()
         self.assertIn("richiesto", self.front.launch(self.pc, digest))
         self.provider.HandleClick.assert_called_once_with(0, self.items)
+        self.pc.CheckCanUpdateInviteType.assert_not_called()
+        self.pc.AttemptInternetInviteTypeTransition.assert_not_called()
         self.add()
         with self.assertRaises(ValueError):
             self.front.launch(self.pc, digest)
@@ -153,8 +158,80 @@ class ServerFrontendTests(unittest.TestCase):
         digest, message = self.front.inspect(self.pc)
         self.assertEqual(self.expected,digest)
         self.assertIn("Pubblica online",message)
+        self.assertEqual(self.front.ensure_public(self.pc, digest, 0), "")
+        self.pc.CheckCanUpdateInviteType.assert_not_called()
+        self.pc.AttemptInternetInviteTypeTransition.assert_not_called()
         self.front.launch(self.pc,digest)
         self.provider.HandleClick.assert_called_once_with(0,self.items)
+
+    def test_public_request_once_waits_for_readback_and_separate_continue(self):
+        self.add()
+        digest, _ = self.front.inspect(self.pc)
+        attempt = self.pc.AttemptInternetInviteTypeTransition
+        attempt.return_value = True
+        waiting = self.front.ensure_public(self.pc, digest, 0)
+        self.assertIn("Pubblica online", waiting)
+        self.assertEqual(self.front.ensure_public(self.pc, digest, 3), waiting)
+        self.pc.IsPublicModeDisabled.assert_called_once_with()
+        self.pc.CheckCanUpdateInviteType.assert_called_once_with(2, False)
+        attempt.assert_called_once_with(2, False)
+        self.movie.GetInviteType.return_value = 2
+        self.assertEqual(self.front.ensure_public(self.pc, digest, 4), "")
+        self.assertIn("Pubblica online", self.front.inspect(self.pc)[1])
+        self.provider.HandleClick.assert_not_called()
+        self.front.launch(self.pc, digest)
+        self.provider.HandleClick.assert_called_once_with(0, self.items)
+
+    def test_public_timeout_never_resends_and_manual_public_is_recognized(self):
+        self.add()
+        del self.pc.IsPublicModeDisabled
+        waiting = self.front.ensure_public(self.pc, self.expected, 100)
+        self.assertEqual(self.front.ensure_public(self.pc, self.expected, 114.99), waiting)
+        for now in (115, 130):
+            with self.assertRaisesRegex(ValueError, "Pubblica online"):
+                self.front.ensure_public(self.pc, self.expected, now)
+        self.movie.GetInviteType.return_value = 2
+        self.assertEqual(self.front.ensure_public(self.pc, self.expected, 131), "")
+        self.pc.AttemptInternetInviteTypeTransition.assert_called_once_with(2, False)
+        self.provider.HandleClick.assert_not_called()
+
+    def test_public_request_rechecks_menu_save_and_network_before_dispatch(self):
+        self.add()
+        digest, _ = self.front.inspect(self.pc)
+        for obj, field, value in ((self.save, "SaveGameId", 2), (self.movie, "ConnectingDlg", object()),
+                                  (self.movie, "GetInviteType", Mock(return_value=0)),
+                                  (self.movie, "GetNetworkType", Mock(return_value=1)),
+                                  (self.movie, "GetNetworkType", Mock(return_value=2)),
+                                  (self.pc.WorldInfo, "NetMode", 3)):
+            with self.subTest(field=field, value=value), patch.object(obj, field, value):
+                with self.assertRaises(ValueError):
+                    self.front.ensure_public(self.pc, digest, 1)
+        with self.assertRaises(ValueError):
+            self.front.ensure_public(self.pc, "", 1)
+        self.pc.CheckCanUpdateInviteType.assert_not_called()
+        self.pc.AttemptInternetInviteTypeTransition.assert_not_called()
+
+    def test_public_request_requires_explicit_game_permission(self):
+        self.add()
+        for check, rejected in (("IsPublicModeDisabled", (True, None, 0)),
+                                ("CheckCanUpdateInviteType", (False, None, 1))):
+            for value in rejected:
+                with self.subTest(check=check, value=value), patch.object(self.pc, check, return_value=value):
+                    with self.assertRaisesRegex(ValueError, "Pubblica online"):
+                        self.front.ensure_public(self.pc, self.expected, 1)
+        self.pc.AttemptInternetInviteTypeTransition.assert_not_called()
+        self.provider.HandleClick.assert_not_called()
+
+    def test_public_uncertain_dispatch_redacts_error_and_never_retries(self):
+        self.add()
+        attempt = self.pc.AttemptInternetInviteTypeTransition
+        attempt.side_effect = RuntimeError("private data")
+        with self.assertRaises(ValueError) as error:
+            self.front.ensure_public(self.pc, self.expected, 0)
+        self.assertNotIn("private data", str(error.exception))
+        self.assertTrue(self.front.ensure_public(self.pc, self.expected, 1))
+        attempt.assert_called_once_with(2, False)
+        self.provider.HandleClick.assert_not_called()
 
     def test_busy_or_prompt_blocks_request_without_dismissing_anything(self):
         self.add()
@@ -385,6 +462,21 @@ class ServerFrontendTests(unittest.TestCase):
         for value in (0,3,"2",2.,None,False):
             hud.GetInviteType.return_value = value
             self.assertFalse(online_in_game(self.pc))
+
+    def test_live_mode_reports_only_consistent_available_settings(self):
+        hud, interface, live = self.game_hud()
+        self.assertEqual(live_mode(self.pc), "Solo amici online")
+        hud.GetInviteType.side_effect = lambda item: 2 if item is live else 1
+        self.assertEqual(live_mode(self.pc), "")
+        hud.GetInviteType.side_effect = None
+        hud.GetInviteType.return_value = 2
+        self.assertEqual(live_mode(self.pc), "Pubblica online")
+        interface.GetGameSettings.return_value = None
+        self.assertEqual(live_mode(self.pc), "Pubblica online")
+        self.pc.GetOnlineGameSettingsViaDatastore = lambda:None
+        self.assertEqual(live_mode(self.pc), "")
+        interface.GetGameSettings.side_effect = RuntimeError("private data")
+        self.assertEqual(live_mode(self.pc), "")
 
     def test_in_game_friends_rejects_conflicting_or_malformed_settings(self):
         hud, _, live = self.game_hud()

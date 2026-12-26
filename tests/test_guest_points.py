@@ -126,6 +126,55 @@ class GuestPointTests(unittest.TestCase):
         with patch.object(tp,"_points",return_value=choices):
             self.assertEqual(self.read(),(point,))
 
+    def test_high_interactive_diamonds_are_only_candidates_until_live_ground_checks(self):
+        s = self.s
+        s.memory[s.gri+0x27C+20*3+16] = 0
+        s.fill(s._uint(s.world+0x3B0)+0x60,(875.,440.,500.))
+        locations = ((830.,470.,1200.),(1120.,480.,1200.))
+        for index,pos in enumerate(locations):
+            actor = s.add("WillowInteractiveObject")
+            s.memory[actor+0xE0] = s.world
+            s.fill(actor+0x60,pos)
+            s.fill(s.gri+0x1EC+24*index,(0.,0.,0.,actor,s.memory[0x13000],0))
+        points = self.read()
+        self.assertEqual(tuple(p.position for p in points),locations)
+        for p in points:
+            self.assertTrue(tp.probe_candidate(p))
+            self.assertEqual((p.allowed,p.landing,p.barriers),(False,(),()))
+            with self.assertRaises(PatchError):
+                tp.Navigator().move(self.steam,p)
+
+    def test_search_zone_retains_radius_without_a_static_arrival(self):
+        self.s.memory[self.s.world+0x3B0] = 0
+        point, = self.read()
+        self.assertTrue(tp.probe_candidate(point))
+        self.assertEqual((point.radius,point.position),(self.s.radius,self.s.target))
+
+    def test_invalid_actor_does_not_become_probe_even_with_objective_and_position(self):
+        s = self.s
+        s.memory[s.gri+0x27C+20*3+16] = 0
+        s.memory[s.world+0x3B0] = 0
+        for name in ("FastTravelStation","LevelTravelStation","WillowPlayerPawn","WillowInteractiveObject"):
+            with self.subTest(name=name):
+                actor = s.add(name)
+                s.memory[actor+0xE0] = s.world
+                s.fill(actor+0x60,(s.target[0],s.target[1],s.target[2]+700))
+                s.fill(s.gri+0x1EC,(*s.target,actor,s.memory[0x13000],0))
+                self.assertEqual(self.read(),())
+
+    def test_probe_does_not_override_route_protections_or_malformed_geometry(self):
+        point, = self.read()
+        candidate = replace(point,probe=True,landing=(),allowed=False)
+        for field,value in (("notice","Verifica il percorso"),("notice","Passaggio di missione"),
+                            ("kind","Passaggio di Tannis"),("category","exit"),("objective",0),
+                            ("station_actor",123),("turnin_actor",123),("allowed",True),("probe",False),
+                            ("landing",point.landing),("position",(0.,0.,0.)),("position",(0.,1.,float("nan"))),
+                            ("barriers",(((1.,2.,3.),(5.,6.,0.)),)),("barriers",((1,2),))):
+            invalid = replace(candidate,**{field:value})
+            with self.subTest(field=field,value=value),patch.object(tp,"_points",return_value=(invalid,)):
+                self.assertFalse(tp.probe_candidate(invalid))
+                self.assertEqual(self.read(),())
+
     def test_never_exposes_raw_session_details(self):
         with patch.object(tp,"_points",side_effect=OSError("private data")),self.assertRaises(PatchError) as error:
             self.read()

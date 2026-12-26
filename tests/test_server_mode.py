@@ -84,6 +84,7 @@ class HostPresetTests(unittest.TestCase):
         self.client = Mock()
         self.client.connected.return_value = True
         self.client.expected.return_value = SAVE
+        self.client.public_online.return_value = False
         self.mode = mode.Session(self.runtime, Mock(), self.client)
         self.front = self.mode.front = Mock()
         self.front.inspect.return_value = SAVE, "Solo amici online."
@@ -107,6 +108,29 @@ class HostPresetTests(unittest.TestCase):
         self.tick()
         self.tick(4)
         self.front.launch.assert_called_once_with(self.pc,SAVE)
+
+    def test_wait_for_public_mode_and_stable_menu_before_continue(self):
+        self.client.public_online.return_value = True
+        self.front.ensure_public.return_value = "Attendo conferma"
+        self.tick()
+        self.tick(5)
+        self.front.launch.assert_not_called()
+        self.front.ensure_public.return_value = ""
+        self.front.inspect.return_value = SAVE, "Pubblica online."
+        self.start()
+
+    def test_private_default_does_not_change_any_network_option(self):
+        self.start()
+        self.front.ensure_public.assert_not_called()
+
+    def test_public_transition_failure_is_visible_and_does_not_launch(self):
+        self.client.public_online.return_value = True
+        self.front.ensure_public.side_effect = ValueError("Rete non confermata")
+        self.tick()
+        self.tick(5)
+        self.front.ensure_public.assert_called_once()
+        self.front.launch.assert_not_called()
+        self.assertEqual(self.mode.problem,"Rete non confermata")
 
     def coop(self):
         self.start()

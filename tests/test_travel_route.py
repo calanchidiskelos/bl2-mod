@@ -90,6 +90,55 @@ class MissionRouteTests(unittest.TestCase):
         self.assertEqual((point.notice,point.landing),("",self.s.direct))
         return point
 
+    def test_live_probe_carries_only_the_matching_trigger_bounds_and_cannot_move_host(self):
+        s = self.s
+        s.mem[s.world+0x3B0] = 0
+        s.pointers(s.mission+0xE0,s.objective,s.other)
+        s.pointers(s.stage+0x3C,s.objective,s.other)
+        s.mem[s.other+0x48] = (0,0,0)
+        s.marker(1,(5200.,150.,200.),objective=s.other)
+        first,second = self.nav.inspect(self.steam).points
+        self.assertTrue(tp.probe_candidate(first) and tp.probe_candidate(second))
+        self.assertEqual(first.barriers,(((3400.,100.,200.),(180.,260.,260.)),))
+        self.assertEqual(second.barriers,())
+        self.assertFalse(first.allowed or first.landing)
+        with self.assertRaises(PatchError):
+            self.nav.move(self.steam,first)
+        self.approaches.assert_not_called()
+        self.assertFalse(s.writes)
+
+    def test_probe_includes_dialog_and_off_axis_barrier_until_event_is_consumed(self):
+        s = self.s
+        s.mem[s.world+0x3B0] = 0
+        dialog = s.obj("GearboxSeqAct_TriggerDialog",s.sequence)
+        s.connect(s.event,dialog)
+        s.mem[dialog+0x58] = (0,0,0)
+        second,brush,event,*_ = s.trigger(4200.)
+        s.mem[brush+0x60] = (4200.,1200.,200.)
+        s.pointers(s.level+0x3C,second,s.volume)
+        point, = self.nav.inspect(self.steam).points
+        self.assertTrue(tp.probe_candidate(point))
+        self.assertEqual(point.barriers,(((3400.,100.,200.),(180.,260.,260.)),
+                                         ((4200.,1200.,200.),(180.,260.,260.))))
+        s.mem[event+0xA4] = s.mem[s.event+0xA4] = 1
+        point, = self.nav.inspect(self.steam).points
+        self.assertTrue(tp.probe_candidate(point))
+        self.assertFalse(point.barriers)
+
+    def test_damaged_relevant_trigger_prevents_probe_unrelated_trigger_does_not(self):
+        s = self.s
+        s.mem[s.world+0x3B0] = 0
+        out = s.mem[s.event+0x58][0]
+        for address,value in ((s.tracker+0x194,(s.journal,2,1)),(s.stage+0x3C,(s.active,2,1)),
+                              (out,(0,1,1)),(s.brush+0x6C,(180.,float("nan"),260.))):
+            with self.subTest(address=address),patch.dict(s.mem,{address:value}):
+                point, = self.nav.inspect(self.steam).points
+                self.assertFalse(point.probe or point.allowed or point.landing)
+                s.mem[s.condition+0x4C] = s.other
+                other, = self.nav.inspect(self.steam).points
+                self.assertTrue(tp.probe_candidate(other))
+                self.assertEqual(other.barriers,())
+
     def test_one_live_crossing_moves_only_to_approach_and_preserves_return(self):
         s = self.s
         point = self.point()
