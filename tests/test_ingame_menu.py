@@ -207,6 +207,31 @@ class NativeMenuTests(unittest.TestCase):
         coop = self.display(self.answer("voice_muted","solo",commands_only=True))
         self.assertEqual(coop.buttons[2],"Silenzia voce  ·  OFF")
 
+    def test_rank50_f8_five_two_five_toggles_without_changing_other_options(self):
+        self.start("host",hosting=True,voice_muted=True)
+        self.m.select(4)
+        page = self.display(self.m.select(1))
+        self.assertEqual(page.buttons[4],"Bonus Grado Duro 50%  ·  OFF")
+        self.assertIn("sessione",page.tips[4])
+        self.m.select(4)
+        self.request.assert_called_once_with("rank50",True)
+        page = self.display(self.answer("rank50",hosting=True,voice_muted=True,rank50=True))
+        self.assertEqual(page.buttons[4],"Bonus Grado Duro 50%  ·  ON")
+        self.assertIn("Silenzia voce ON",page.message)
+        self.m.select(4)
+        self.request.assert_called_with("rank50",False)
+        page = self.display(self.answer("rank50",hosting=True,voice_muted=True))
+        self.assertEqual(page.buttons[4],"Bonus Grado Duro 50%  ·  OFF")
+        self.assertEqual(self.display(self.answer("tick",hosting=True,voice_muted=True,rank50=True)).title,"BL2 Mod")
+
+    def test_guests_and_loading_players_cannot_enable_rank50(self):
+        for role in ("guest","waiting"):
+            with self.subTest(role=role):
+                self.start(role)
+                page = self.click("Missioni e gestione","Stato delle mod","Bonus Grado Duro")
+                self.assertEqual(page.title,"Non disponibile")
+                self.request.assert_not_called()
+
     def test_guests_and_loading_players_cannot_enable_chat_or_teleport_controls(self):
         for role in ("guest","waiting"):
             for label in ("Teleport per tutti","Chat · Solo comandi","Silenzia voce"):

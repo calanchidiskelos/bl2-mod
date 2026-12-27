@@ -11,7 +11,7 @@ from .menu import _FARM
 _PLAN = {"hosting": ("Host permanente", True), "commands_only": ("Chat solo comandi", True),
          "voice_muted": ("Silenzia voce", True), "fifth": ("Quinto posto", True),
          "farm": ("Nemici e bottino", _FARM), "missions": ("Missioni in dialogo", True),
-         "party_tp": ("Teleport per tutti", True),
+         "party_tp": ("Teleport per tutti", True), "rank50": ("Bonus Grado Duro 50%", True),
          "exit_key": ("Viaggio con E", True)}
 _WRONG_SAVE = "Seleziona in BL2 il salvataggio del personaggio abbinato al server."
 _MANUAL = "Partita avviata a mano. Per l’avvio automatico torna al menu principale con Salva ed esci."

@@ -173,6 +173,23 @@ class BridgeTests(unittest.TestCase):
         self.ui.shutdown()
         self.ui.voice.update.assert_called_with(self.ui._pc,False)
 
+    def test_rank_events_only_schedule_checks_after_native_calls(self):
+        self.ui.rank50 = Mock()
+        self.ui.rank50.update.return_value = None
+        self.runtime.rank50 = True
+        for event in ("ServerAwardBadassReward","ServerSetBadassSkillDisabled",
+                      "HandleBadassSkillActivation","SetBadassRewardsEarned"):
+            path = "WillowGame.WillowPlayerController:"+event
+            self.assertIsNone(self.fire(path,self.pc))
+            self.assertEqual([phase for (name,phase,_,_),_ in self.hooks.add_hook.call_args_list
+                              if name==path],[self.hooks.Type.POST])
+        self.assertEqual(self.ui.rank50.dirty.call_count,4)
+        self.ui.rank50.update.assert_not_called()
+        self.tick()
+        self.ui.rank50.update.assert_called_once_with(self.ui._pc,self.sdk,True)
+        self.ui.shutdown()
+        self.ui.rank50.update.assert_called_with(self.ui._pc,self.sdk,False)
+
     def test_injured_post_checks_the_specific_player_pawn_without_blocking_setup(self):
         self.ui.revive = Mock()
         self.ui.revive.on_injured.return_value = None

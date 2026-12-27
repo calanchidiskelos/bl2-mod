@@ -60,15 +60,19 @@ class Reply:
     party_tp: bool = False
     commands_only: bool = False
     voice_muted: bool = False
+    rank50: bool = False
 
 
+_SESSION_LABELS = {"commands_only": "Chat · Solo comandi", "voice_muted": "Silenzia voce",
+                   "rank50": "Bonus Grado Duro 50%"}
+_BOUND_OPTIONS = ("party_tp", *_SESSION_LABELS)
 _PLAIN = {"status", "travel", "quick_travel", "quests", "back", "ghost", "narrow", "stop_escape",
           "exit", "stop"}
 _INPUTS = {"farm": (engine.FarmSettings,type(None)), "repair_farm": (engine.FarmSettings,),
            "robot": (deathtrap.Tuning,type(None)),
            "gate": (bool,), "missions": (bool,), "exit_key": (bool,),
-           "hosting": (bool,), "fifth": (bool,), "dialog_skip": (bool,), "party_tp": (bool,),
-           "commands_only": (bool,), "voice_muted": (bool,),
+           "hosting": (bool,), "fifth": (bool,), "dialog_skip": (bool,),
+           **dict.fromkeys(_BOUND_OPTIONS, (bool,)),
            "jump": (teleport.Point,), "choose": (bl2_sdk.Quest,), "confirm_exit": (str,)}
 _HOST = "Solo l’host con almeno un compagno può usare questa funzione."
 _STALE = "La selezione è cambiata. Aggiorna l’elenco e scegli di nuovo."
@@ -231,7 +235,7 @@ class Runtime:
         self.guest_tp = guest_teleport.Guests()
         self._party_session = self._party_resume = None
         self.chat_filter_available = False
-        self._chat_filters = {}
+        self._session_options = {}
         self._guest_result = None
         self._containers = ContainerLoot(weak)
         self._sharing_seen = set()
@@ -258,8 +262,7 @@ class Runtime:
         if action=="repair_farm" and server_session is None:
             return False
         if server_session is not None:
-            if (action not in ("hosting","fifth","farm","repair_farm","missions","party_tp",
-                               "commands_only","voice_muted","exit_key") or not value
+            if (action not in ("hosting","fifth","farm","repair_farm","missions",*_BOUND_OPTIONS,"exit_key") or not value
                     or type(server_session) is not tuple or len(server_session)!=4
                     or not all(type(a) is int and a>0 for a in server_session)):
                 return False
@@ -293,13 +296,18 @@ class Runtime:
     @property
     def commands_only(self):
         """No SDK calls from a chat hook. Stay armed through verified host travel."""
-        return ("commands_only" in self._chat_filters and self.chat_filter_available is True
+        return ("commands_only" in self._session_options and self.chat_filter_available is True
                 and not self._closing and not self._stopping)
 
     @property
     def voice_muted(self):
         """Host request. The game thread manages actual per-player mute state."""
-        return "voice_muted" in self._chat_filters and not self._closing and not self._stopping
+        return "voice_muted" in self._session_options and not self._closing and not self._stopping
+
+    @property
+    def rank50(self):
+        """Host request only. The game thread verifies bonuses for each player."""
+        return "rank50" in self._session_options and not self._closing and not self._stopping
 
     def guest_command(self,get_pc,owner,text):
         if self._party_session is None or self._role=="waiting" or self._closing or self._stopping:
@@ -496,7 +504,7 @@ class Runtime:
             return host.note
         host,self._hosting = self._hosting,None
         self._party_resume = None
-        self._chat_filters.clear()
+        self._session_options.clear()
         if host and not host.inherited_gate and self._core.gate_active:
             self._host_gate(data,False)
         return "Host permanente OFF."
@@ -746,7 +754,7 @@ class Runtime:
                       ticket,notes,self._exit_key,report.gate,getattr(c,"farm_warning",""),
                       bool(self._hosting),hosting_note,self.lobby.active,self.lobby.status,self._dialog_skip,
                       getattr(c,"farm_missing",()),self._party_session is not None or self._party_resume is not None,
-                      self.commands_only,self.voice_muted)
+                      self.commands_only,self.voice_muted,self.rank50)
         if action=="tick":
             if reply==self._last:
                 return
@@ -810,37 +818,37 @@ class Runtime:
             if self._role not in ("solo","host"):
                 if not (observed and self._role=="waiting" and self._hosting):
                     self._party_session = self._party_resume = None
-                    self._chat_filters.clear()
+                    self._session_options.clear()
                 self._travel = self._quests = self._robot = None
         if self._hosting:
             try:
                 ready = self._hosting.verify(data)
                 self._party_checkpoint(ready)
-                if any(stamp!=self._hosting.identity for stamp in self._chat_filters.values()):
-                    self._chat_filters.clear()
+                if any(stamp!=self._hosting.identity for stamp in self._session_options.values()):
+                    self._session_options.clear()
             except Exception:
                 self._hosting = None
                 self._party_session = self._party_resume = None
-                self._chat_filters.clear()
+                self._session_options.clear()
                 self._entry = None
                 self._exit_key = False
                 self._set_dialog_skip(False)
                 if self._core.gate_active:
                     self._core.gate(data,False)
                 raise PatchError("Host permanente OFF. Verifica la nuova partita.") from None
-        elif self._chat_filters:
+        elif self._session_options:
             # Without permanent hosting there is no verified loading window.
             try:
                 stamp,ready = hosting._identity(data)
-                if not ready or any(s!=stamp for s in self._chat_filters.values()):
-                    self._chat_filters.clear()
+                if not ready or any(s!=stamp for s in self._session_options.values()):
+                    self._session_options.clear()
             except Exception:
-                self._chat_filters.clear()
+                self._session_options.clear()
         return data
 
     def _monitoring(self):
         return (self._core.active or self._exit_key or self._dialog_skip or self._party_session is not None
-                or bool(self._chat_filters) or self._hosting is not None or self.lobby.active)
+                or bool(self._session_options) or self._hosting is not None or self.lobby.active)
 
     def worker_peak(self,since):
         # A bounded snapshot of completed background polls. These can run in
@@ -944,7 +952,7 @@ class Runtime:
 
     def _stop(self,action,problem=""):
         self._party_session = self._party_resume = None
-        self._chat_filters.clear()
+        self._session_options.clear()
         self._entry = None
         self._exit_key = False
         self._set_dialog_skip(False)
@@ -1006,8 +1014,8 @@ class Runtime:
             stamp,ready = hosting._identity(data)
             _check(ready and stamp[:4]==value.identity and monotonic()-pressed<5.,
                    "Partita cambiata. Profilo del server sospeso.")
-            if action in ("party_tp","commands_only","voice_muted"):
-                # Bind automatic guest access to the exact permanent host,
+            if action in _BOUND_OPTIONS:
+                # Bind automatic options to the exact permanent host,
                 # including object slots. Never arm a replacement session.
                 _check(value.value is True and self._hosting and not self._hosting.waiting_until
                        and self._hosting.identity==stamp,"Verifica Host permanente.")
@@ -1029,14 +1037,13 @@ class Runtime:
             self._emit(action,c.single.stop())
             return
         disabling = (action=="farm" and value is None) or (
-            action in ("gate","missions","exit_key","hosting","fifth","dialog_skip","party_tp",
-                       "commands_only","voice_muted") and not value)
+            action in ("gate","missions","exit_key","hosting","fifth","dialog_skip",*_BOUND_OPTIONS) and not value)
         if not disabling:
             if action in ("gate","exit","confirm_exit","exit_key","assist_exit"):
                 _check(self._role=="host",_HOST)
             _check(self._role in ("solo","host"),"Entra in partita in singolo o da host.")
 
-        if action in ("party_tp","commands_only","voice_muted"):
+        if action in _BOUND_OPTIONS:
             if value:
                 if action=="party_tp":
                     _check(self.guest_tp.available,"Chat di BL2 non disponibile.")
@@ -1053,11 +1060,10 @@ class Runtime:
                 self._emit(action,"Teleport per tutti ON · !tp in chat." if value else "Teleport per tutti OFF.")
             else:
                 if value:
-                    self._chat_filters[action] = party_stamp
+                    self._session_options[action] = party_stamp
                 else:
-                    self._chat_filters.pop(action,None)
-                label = "Chat · Solo comandi" if action=="commands_only" else "Silenzia voce"
-                self._emit(action,label+(" ON." if value else " OFF."))
+                    self._session_options.pop(action,None)
+                self._emit(action,_SESSION_LABELS[action]+(" ON." if value else " OFF."))
         elif action=="hosting":
             self._emit(action,self._set_hosting(data,value))
         elif action=="fifth":
@@ -1075,7 +1081,7 @@ class Runtime:
                 if not value:
                     self._hosting = None
                     self._party_resume = None
-                    self._chat_filters.clear()
+                    self._session_options.clear()
             func = {"gate":c.gate,"farm":c.farm,"missions":c.set_missions}[action]
             report = func(data,value)
             active = {"gate":c.gate_active,"farm":c.farm_active,"missions":c.missions_active}[action]

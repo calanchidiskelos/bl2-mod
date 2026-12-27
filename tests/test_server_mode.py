@@ -11,6 +11,8 @@ from ingame import runtime, server_mode as mode
 
 SAVE = "a"*64
 STAMP = (101,102,103,104)
+SOLO_PLAN = ("hosting","commands_only","voice_muted","fifth","farm","missions","party_tp","rank50")
+COOP_PLAN = (*SOLO_PLAN,"exit_key")
 
 
 class PerformanceContextTests(unittest.TestCase):
@@ -171,7 +173,7 @@ class HostPresetTests(unittest.TestCase):
         self.world.Game.NumPlayers = 2
         self.members.append(Obj(bIsSaving=False))
         flags = {"gate": True}
-        for action in ("hosting", "commands_only", "voice_muted", "fifth", "farm", "missions", "party_tp", "exit_key"):
+        for action in COOP_PLAN:
             self.tick()
             self.assertEqual(self.mode.pending, action)
             flags[action] = True
@@ -375,7 +377,9 @@ class HostPresetTests(unittest.TestCase):
         self.tick()
         self.runtime.request.assert_not_called()
         flags = {"fifth": True, "gate": True}
-        for action in ("hosting", "commands_only", "voice_muted", "farm", "missions", "party_tp", "exit_key"):
+        for action in COOP_PLAN:
+            if action == "fifth":
+                continue
             self.tick()
             self.runtime.request.assert_called_with(action, mode._FARM if action=="farm" else True,
                                                     server_session=STAMP)
@@ -385,14 +389,14 @@ class HostPresetTests(unittest.TestCase):
         self.assertTrue(self.client.publish.call_args.args[0].startswith("Mod ripristinate dopo il cambio mappa. "))
         self.tick(10)
         self.assertNotIn("Mod ripristinate", self.client.publish.call_args.args[0])
-        self.assertEqual(self.runtime.request.call_count, 7)
+        self.assertEqual(self.runtime.request.call_count, len(COOP_PLAN)-1)
         self.assertIn("Mod del gruppo attive", self.client.publish.call_args.args[0])
         self.front.launch.assert_called_once()
 
     def test_manual_off_before_and_during_recovery_has_priority(self):
         flags = self.coop()
         self.mode.reply(runtime.Reply("dialog_skip", True, "", role="host", dialog_skip=True, **flags))
-        for action in ("farm", "dialog_skip", "party_tp", "commands_only", "voice_muted", "exit_key"):
+        for action in ("farm", "dialog_skip", "party_tp", "commands_only", "voice_muted", "rank50", "exit_key"):
             flags[action] = False
             self.mode.reply(runtime.Reply(action, True, "", role="host", **flags))
         self.change_zone()
@@ -426,9 +430,9 @@ class HostPresetTests(unittest.TestCase):
         self.assertFalse(self.mode.last.party_tp)
         self.assertIn("party_tp",mode.Session(self.runtime,Mock(),self.client).todo)
 
-    def test_manual_chat_and_voice_off_are_preserved_until_the_next_profile_launch(self):
+    def test_manual_session_settings_stay_off_until_the_next_profile_launch(self):
         flags = self.coop()
-        for key in ("commands_only","voice_muted"):
+        for key in ("commands_only","voice_muted","rank50"):
             flags[key] = False
             self.mode.reply(runtime.Reply(key,True,"",role="host",**flags))
             self.assertNotIn(key,self.mode.enabled)
@@ -439,7 +443,26 @@ class HostPresetTests(unittest.TestCase):
         self.runtime.request.assert_not_called()
         self.assertIn("Chat solo comandi",self.client.publish.call_args.args[0])
         self.assertIn("Silenzia voce",self.client.publish.call_args.args[0])
-        self.assertTrue({"commands_only","voice_muted"}.issubset(mode.Session(self.runtime,Mock(),self.client).todo))
+        self.assertIn("Bonus Grado Duro 50%",self.client.publish.call_args.args[0])
+        restarted = mode.Session(self.runtime,Mock(),self.client)
+        self.assertTrue({"commands_only","voice_muted","rank50"}.issubset(restarted.todo))
+
+    def test_rank50_recovery_waits_for_guest_save_and_respects_manual_off(self):
+        flags = self.coop()
+        self.change_zone()
+        self.tick()
+        flags["rank50"] = False
+        self.mode.reply(runtime.Reply("tick",True,"",role="host",**flags))
+        self.members[1].bIsSaving = True
+        self.tick(3)
+        self.runtime.request.assert_not_called()
+        self.mode.reply(runtime.Reply("rank50",True,"",role="host",**flags))
+        self.members[1].bIsSaving = False
+        self.tick()
+        self.tick(3)
+        self.runtime.request.assert_not_called()
+        self.assertEqual(self.mode.enabled,set(COOP_PLAN)-{"rank50"})
+        self.assertIn("Bonus Grado Duro 50%",self.client.publish.call_args.args[0])
 
     def test_missing_chat_does_not_block_guest_travel_or_loop_on_new_map(self):
         self.start()
@@ -447,7 +470,7 @@ class HostPresetTests(unittest.TestCase):
         self.world.Game.NumPlayers = 2
         self.members.append(Obj(bIsSaving=False))
         flags = {"gate":True}
-        for action in ("hosting","commands_only","voice_muted","fifth","farm","missions","party_tp","exit_key"):
+        for action in COOP_PLAN:
             self.tick()
             self.assertEqual(self.mode.pending,action)
             ok = action not in ("party_tp","commands_only")
@@ -459,13 +482,14 @@ class HostPresetTests(unittest.TestCase):
         self.assertIn("Chat solo comandi",self.client.publish.call_args.args[0])
         self.assertNotIn("commands_only",self.mode.enabled)
         self.assertIn("voice_muted",self.mode.enabled)
+        self.assertIn("rank50",self.mode.enabled)
         self.assertNotIn("party_tp",self.mode.enabled)
         self.assertTrue(self.mode.last.exit_key)
         self.change_zone()
         self.tick()
         self.tick(3)
         self.tick(10)
-        self.assertEqual(self.runtime.request.call_count,8)
+        self.assertEqual(self.runtime.request.call_count,len(COOP_PLAN))
 
     def test_manual_dialog_skip_never_becomes_a_server_preference(self):
         flags = self.coop()
@@ -1004,7 +1028,7 @@ class HostPresetTests(unittest.TestCase):
     def test_default_preset_leaves_robot_and_dialog_skip_off_and_delays_coop_travel(self):
         self.start()
         flags = {}
-        for action in ("hosting","commands_only","voice_muted","fifth","farm","missions","party_tp"):
+        for action in SOLO_PLAN:
             self.tick()
             self.runtime.request.assert_called_with(action, mode._FARM if action=="farm" else True,
                                                     server_session=STAMP)
@@ -1012,7 +1036,7 @@ class HostPresetTests(unittest.TestCase):
             flags[action] = True
             self.mode.reply(runtime.Reply(action,True,"",role="solo",**flags))
         self.tick()
-        self.assertEqual(self.runtime.request.call_count,7)
+        self.assertEqual(self.runtime.request.call_count,len(SOLO_PLAN))
         self.assertIn("Mod attive.", self.client.publish.call_args.args[0])
         self.world.NetMode = 2
         self.world.Game.NumPlayers = 5
@@ -1024,7 +1048,7 @@ class HostPresetTests(unittest.TestCase):
         self.assertIn("5 giocatori",self.client.publish.call_args.args[0])
         self.mode.reply(runtime.Reply("farm",True,"",hosting=True))
         self.tick()
-        self.assertEqual(self.runtime.request.call_count,8)
+        self.assertEqual(self.runtime.request.call_count,len(COOP_PLAN))
 
     def test_busy_slot_retries_without_duplicating_jobs(self):
         self.runtime.request.side_effect = [False, True]
@@ -1038,7 +1062,7 @@ class HostPresetTests(unittest.TestCase):
     def test_guest_join_arms_travel_even_if_host_has_a_popup(self):
         self.start()
         flags = {}
-        for action in ("hosting","commands_only","voice_muted","fifth","farm","missions","party_tp"):
+        for action in SOLO_PLAN:
             self.tick()
             flags[action] = True
             self.mode.reply(runtime.Reply(action,True,"",role="solo",**flags))

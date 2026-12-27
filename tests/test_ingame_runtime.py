@@ -467,7 +467,49 @@ class RuntimeTest(unittest.TestCase):
         self.assertFalse(self.send("status").voice_muted)
         self.assertFalse(self.app.commands_only or self.app.voice_muted)
 
-    def test_text_and_voice_drop_on_stop_close_lost_probe_and_replaced_session(self):
+    def test_rank50_requires_verified_host_for_automatic_start_and_tracks_travel(self):
+        self.app._next_tick = monotonic()+120.
+        stamp = (10,30,50,90,110,120)
+        self.enterContext(patch.object(rt.hosting,"_identity",return_value=(stamp,True)))
+        def enable(session=stamp[:4]):
+            self.assertTrue(self.app.request("rank50",True,server_session=session))
+            return self.wait("rank50")
+        self.assertFalse(self.send("status").rank50)
+        self.assertFalse(self.app.request("rank50",False,server_session=stamp[:4]))
+        self.assertFalse(enable().ok)
+        self.assertTrue(self.send("hosting",True).hosting)
+        self.assertFalse(enable((1,2,3,4)).ok)
+        self.assertTrue(enable().rank50)
+        self.assertTrue(self.app.rank50)
+        self.assertFalse(self.app.commands_only or self.app.voice_muted)
+        self.info.return_value = ("waiting","")
+        self.assertTrue(self.send("status").rank50)
+        self.host()
+        self.assertTrue(self.send("voice_muted",True).rank50)
+        manual = self.send("rank50",False)
+        self.assertFalse(manual.rank50 or self.app.rank50)
+        self.assertTrue(manual.voice_muted and manual.hosting)
+        self.assertTrue(enable().rank50)
+        self.assertFalse(self.send("hosting",False).rank50)
+
+    def test_rank50_manual_session_needs_a_loaded_game_and_cannot_follow_a_guest(self):
+        self.app._next_tick = monotonic()+120.
+        stamp = (10,30,50,90,110,120)
+        identity = self.enterContext(patch.object(rt.hosting,"_identity",return_value=(stamp,False)))
+        self.assertFalse(self.send("rank50",True).ok)
+        identity.return_value = stamp,True
+        self.assertTrue(self.send("rank50",True).rank50)
+        self.assertTrue(self.app._monitoring())
+        self.info.return_value = ("waiting","")
+        self.assertFalse(self.send("status").rank50)
+        self.host()
+        self.assertTrue(self.send("rank50",True).rank50)
+        self.info.return_value = ("guest","Maya")
+        self.assertFalse(self.send("status").rank50)
+        self.host()
+        self.assertFalse(self.send("status").rank50)
+
+    def test_session_options_drop_on_stop_close_lost_probe_and_replaced_session(self):
         stamp = (10,30,50,90,110,120)
         identity = self.enterContext(patch.object(rt.hosting,"_identity",return_value=(stamp,True)))
         self.app.chat_filter_available = True
@@ -478,6 +520,7 @@ class RuntimeTest(unittest.TestCase):
                     self.assertTrue(self.send("hosting",True).hosting)
                 self.assertTrue(self.send("commands_only",True).commands_only)
                 self.assertTrue(self.send("voice_muted",True).voice_muted)
+                self.assertTrue(self.send("rank50",True).rank50)
                 if reason=="probe":
                     with patch.object(self.app,"_probe",side_effect=OSError):
                         self.assertFalse(self.send("status").commands_only)
@@ -488,7 +531,7 @@ class RuntimeTest(unittest.TestCase):
                     self.assertFalse(self.send("stop").commands_only)
                 else:
                     self.assertTrue(self.app.close(2.))
-                self.assertFalse(self.app.commands_only or self.app.voice_muted)
+                self.assertFalse(self.app.commands_only or self.app.voice_muted or self.app.rank50)
 
     def guest_chat(self):
         self.host()
@@ -724,6 +767,7 @@ class RuntimeTest(unittest.TestCase):
                              ("party_tp",1),("party_tp",None),("party_tp","on"),
                              ("commands_only",1),("commands_only",None),("commands_only","on"),
                              ("voice_muted",1),("voice_muted",None),("voice_muted","on"),
+                             ("rank50",1),("rank50",None),("rank50","on"),
                              ("jump",None),("robot",{}),("back","x"),("choose","quest"),
                              ("confirm_exit",2),("status",1),("stop_escape",None)):
             self.assertFalse(self.app.request(action,value))
@@ -740,7 +784,7 @@ class RuntimeTest(unittest.TestCase):
         for action,value in (("farm",rt.engine.FarmSettings()),("gate",True),("robot",None),
                              ("dialog_skip",True),("party_tp",True),("commands_only",True),("voice_muted",True),
                              ("robot",rt.deathtrap.Tuning(100,100,10)),("hosting",True),("fifth",True),
-                             ("missions",True),("back",None),("ghost",None),("narrow",None),
+                             ("rank50",True),("missions",True),("back",None),("ghost",None),("narrow",None),
                              ("exit",None),("exit_key",True),("confirm_exit","1"),("quests",None)):
             with self.subTest(action=action):
                 result = self.send(action,value)

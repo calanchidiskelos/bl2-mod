@@ -39,7 +39,7 @@ def _validated(data,now):
     if all(_number(data.get(k),60000) for k in ("frame_mod_ms","frame_drop_ms")):
         clean.update(frame_mod_ms=data["frame_mod_ms"],frame_drop_ms=data["frame_drop_ms"])
         if (data.get("section") in ("teleport","lobby e viaggio","missioni e raduno","dialoghi",
-                                    "raccolta","menu e rianimazione","monitor")
+                                    "raccolta","menu e rianimazione","grado duro","monitor")
                 and _number(data.get("section_ms"),data["frame_mod_ms"])):
             clean.update(section=data["section"],section_ms=data["section_ms"])
     for key,limit in (("players",5),("ai",256),("ping_ms",1020),("worker_ms",120000)):

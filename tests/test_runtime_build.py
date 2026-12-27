@@ -27,6 +27,7 @@ class TestRuntimeBuild(unittest.TestCase):
         with ZipFile(BytesIO(self.payload)) as z:
             self.assertIn("bl2_mod/loot_filter.py",z.namelist())
             self.assertIn("bl2_mod/map_target.py",z.namelist())
+            self.assertIn("bl2_mod/rank50.py",z.namelist())
             for name in z.namelist():
                 self.assertTrue(name.startswith("bl2_mod/") and name.endswith(".py"))
                 for token in (b"import tkinter",b"from tkinter",b"OpenProcess",b"import subprocess"):

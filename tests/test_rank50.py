@@ -1,0 +1,393 @@
+"""Exercise temporary Badass bonuses on a simulated BL2 listen server."""
+from copy import copy
+from pathlib import Path
+import sys
+from types import SimpleNamespace as Record
+import unittest
+from unittest.mock import Mock, patch
+import weakref
+
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"app"))
+from ingame import rank50
+
+
+_PATH = "GD_Challenges.BadassSkill.BadassSkill"
+_INIT = "GD_Challenges.BadassSkill.Init_BadassBonusCalc_"
+
+
+class Actor:
+    def __init__(self,kind,path="",**fields):
+        self.Class = Record(Name=kind)
+        self.path = path
+        self.bDeleteMe = False
+        self.__dict__.update(fields)
+
+    def _get_address(self):
+        return id(self)
+
+    def _path_name(self):
+        return self.path
+
+
+def value(constant,scale=1.,init=None):
+    return Record(BaseValueConstant=constant,BaseValueScaleConstant=scale,
+                  InitializationDefinition=init,BaseValueAttribute=None)
+
+
+def definition():
+    rows = []
+    for suffix,(init,sign) in rank50._STATS.items():
+        attribute = Actor("AttributeDefinition","D_Attributes."+suffix,bIsSimpleAttribute=False)
+        source = Actor("AttributeInitializationDefinition",_INIT+init)
+        rows.append(Record(EffectTarget=1,TargetCriteria=0,ModifierType=0,
+                           AttributeToModify=attribute,BaseModifierValue=value(1.,sign*.01,source),
+                           GradeToStartApplyingEffect=1,PerGradeUpgradeInterval=1,
+                           PerGradeUpgrade=value(0.),BonusUpgradeList=[],TargetInstanceDataName="None",
+                           bIncludeDuelingTargets=False,bIncludeSelfAsTarget=False,
+                           bOnlyEffectTargetsInRange=False,bExcludeNonPlayerCharacters=False))
+    return Actor("SkillDefinition",_PATH,SkillEffectDefinitions=rows)
+
+
+def refresh(skill):
+    """A manager refresh uses each instance's effect data, preserving modifier identities."""
+    for entry in skill.SkillEffects:
+        base = entry.EffectData.BaseModifierValue
+        if base.InitializationDefinition is None:
+            amount = base.BaseValueConstant
+        else:
+            amount = skill.SkillInstigator.profile[base.InitializationDefinition._path_name()]
+        entry.Modifier.Value = amount*base.BaseValueScaleConstant
+    skill.bForceRefreshModifiersNextTick = False
+
+
+def live_values(skill):
+    return [entry.Modifier.Value for entry in skill.SkillEffects]
+
+
+def sources(rows):
+    return [(row.AttributeToModify,row.BaseModifierValue.BaseValueConstant,
+             row.BaseModifierValue.BaseValueScaleConstant,row.BaseModifierValue.InitializationDefinition,
+             row.BaseModifierValue.BaseValueAttribute) for row in rows]
+
+
+class Rank50Tests(unittest.TestCase):
+    def setUp(self):
+        self.clock = self.enterContext(patch.object(rank50,"monotonic",return_value=0.))
+        self.definition = definition()
+        self.stock = sources(self.definition.SkillEffectDefinitions)
+        self.manager = Actor("SkillEffectManager",ActiveSkills=[],bUpdatingSkills=False,
+                             bAllowSkillActivation=True)
+        self.manager.GetActiveSkillForInstigatorByDefinition = self.active
+        self.manager.ActivateSkill = Mock(side_effect=self.activate)
+        self.manager.DeactivateSkill = Mock(side_effect=self.deactivate)
+        self.world = Actor("WorldInfo",NetMode=2,PreparingLevelNames=[],
+                           GRI=Actor("WillowGameReplicationInfo",PRIArray=[]),
+                           Game=Actor("WillowCoopGameInfo",NumPlayers=0,TravelCountdownTime=0,
+                                      GlobalSkillManager=self.manager))
+        self.host = self.add(101,9.)
+        self.get_pc = Mock(return_value=self.host)
+        self.sdk = Record(unreal=Record(WeakPointer=weakref.ref),find_object=Mock(side_effect=self.lookup))
+        self.mod = rank50.Rank50()
+
+    def lookup(self,cls,path):
+        if cls in ("SkillDefinition","WillowGame.SkillDefinition") and path==_PATH:
+            return self.definition
+        raise LookupError(path)
+
+    def add(self,number,percent,*,disabled=False,loaded=True):
+        profile = {_INIT+name:percent for name,sign in rank50._STATS.values()}
+        pc = Actor("WillowPlayerController",WorldInfo=self.world,bAwesomeSkillDisabled=disabled,
+                   bReturningToMenu=False,profile=profile,GetSkillManager=lambda:self.manager)
+        net = Record(Uid=Record(A=number,B=-1),ShiftId=tuple(number.to_bytes(16,"little")))
+        pri = pc.PlayerReplicationInfo = Actor("WillowPlayerReplicationInfo",WorldInfo=self.world,
+                Owner=pc,UniqueId=net,bIsInactive=False,bFromPreviousLevel=False,bSaveGameLoaded=True,
+                bIsSaving=False,bIsSpectator=False,bOnlySpectator=False,bBot=False,
+                InjuredState=0,InjuredDeadState=0)
+        pc.Pawn = Actor("WillowPlayerPawn",WorldInfo=self.world,Controller=pc,PlayerReplicationInfo=pri,
+                        InjuredState=0,GetHealth=lambda:100.)
+        self.world.GRI.PRIArray.append(pri)
+        self.world.Game.NumPlayers += 1
+        if loaded:
+            self.spawn(pc)
+        return pc
+
+    def spawn(self,pc):
+        entries = []
+        for row in self.definition.SkillEffectDefinitions:
+            data = copy(row)
+            data.BaseModifierValue = copy(row.BaseModifierValue)
+            mod = Actor("AttributeModifier",Type=0,Value=0.)
+            entries.append(Record(EffectData=data,Modifier=mod,Contexts=[]))
+        skill = Actor("Skill",Definition=self.definition,SkillInstigator=pc,SkillEffects=entries,
+                      Grade=1,SkillState=1,bWantsToDeactivate=False,bForceRefreshModifiersNextTick=False)
+        skill.GetGrade = lambda:skill.Grade
+        refresh(skill)
+        self.manager.ActiveSkills.append(skill)
+        return skill
+
+    def active(self,pc,definition):
+        return next((s for s in self.manager.ActiveSkills if s.SkillInstigator is pc
+                     and s.Definition is definition and s.SkillState!=0),None)
+
+    def skill(self,pc):
+        return self.active(pc,self.definition)
+
+    def activate(self,pc,definition,target,grade):
+        if self.skill(pc) is not None or definition is not self.definition or target is not None or grade!=1:
+            return False
+        self.spawn(pc)
+        return True
+
+    def deactivate(self,pc,definition,force):
+        skill = self.active(pc,definition)
+        if not skill or force:
+            return False
+        skill.SkillState = 0
+        self.manager.ActiveSkills.remove(skill)
+        return True
+
+    def tick(self,enabled=True,elapsed=2.1):
+        self.clock.return_value += elapsed
+        note = self.mod.update(self.get_pc,self.sdk,enabled)
+        for skill in self.manager.ActiveSkills:
+            if skill.bForceRefreshModifiersNextTick:
+                refresh(skill)
+        return note
+
+    def settle(self,enabled=True):
+        for _ in range(3):
+            self.tick(enabled)
+
+    def check(self,pc,percent):
+        skill = self.skill(pc)
+        self.assertIsNotNone(skill)
+        self.assertEqual(len(skill.SkillEffects),19)
+        for entry in skill.SkillEffects:
+            suffix = entry.EffectData.AttributeToModify._path_name().removeprefix("D_Attributes.")
+            self.assertAlmostEqual(entry.Modifier.Value,percent*.01*rank50._STATS[suffix][1],places=5)
+
+    def test_all_fourteen_bonuses_both_hands_and_inverse_stats(self):
+        self.assertEqual(len(rank50._STATS),19)
+        self.assertEqual(len({name for name,_ in rank50._STATS.values()}),14)
+        inverse = {"Shield_Delay","Gun_Accuracy","Gun_FireRate","Gun_RecoilReduction","Gun_ReloadSpeed"}
+        for name,sign in rank50._STATS.values():
+            self.assertEqual(sign,-1 if name in inverse else 1)
+        self.settle()
+        self.check(self.host,50)
+
+    def test_five_independent_profiles_above_and_below_target_are_restored(self):
+        team = [self.host]+[self.add(i+201,v) for i,v in enumerate((0.,25.,50.,76.))]
+        snapshots = [(pc,pc.profile.copy(),self.skill(pc),live_values(self.skill(pc))) for pc in team]
+        self.settle()
+        for pc in team:
+            self.check(pc,50)
+        self.assertEqual(sources(self.definition.SkillEffectDefinitions),self.stock)
+        self.settle(False)
+        for pc,profile,skill,old in snapshots:
+            self.assertIs(self.skill(pc),skill)
+            self.assertEqual(live_values(skill),old)
+            self.assertEqual(sources(e.EffectData for e in skill.SkillEffects),self.stock)
+            self.assertEqual(pc.profile,profile)
+            self.assertFalse(pc.bAwesomeSkillDisabled)
+        self.manager.ActivateSkill.assert_not_called()
+        self.manager.DeactivateSkill.assert_not_called()
+
+    def test_stat_event_and_disable_use_latest_profile_without_replacing_modifier_or_other_skill(self):
+        current = self.skill(self.host)
+        foreign = self.spawn(self.host)
+        foreign.Definition = Actor("SkillDefinition","Other.Passive")
+        old = live_values(foreign)
+        mods = [entry.Modifier for entry in current.SkillEffects]
+        self.settle()
+        for key in self.host.profile:
+            self.host.profile[key] = 63.
+        self.mod.dirty()
+        self.settle()
+        self.check(self.host,50)
+        self.settle(False)
+        self.check(self.host,63)
+        self.assertEqual([e.Modifier for e in current.SkillEffects],mods)
+        self.assertEqual(live_values(foreign),old)
+        self.assertFalse(foreign.bForceRefreshModifiersNextTick)
+        self.assertEqual(sources(self.definition.SkillEffectDefinitions),self.stock)
+
+    def test_disabled_player_gets_only_one_temporary_skill_after_grace_period(self):
+        guest = self.add(202,33.,disabled=True,loaded=False)
+        self.tick(elapsed=0.)
+        self.tick(elapsed=.4)
+        self.manager.ActivateSkill.assert_not_called()
+        self.settle()
+        self.check(guest,50)
+        self.manager.ActivateSkill.assert_called_once_with(guest,self.definition,None,1)
+        self.assertTrue(guest.bAwesomeSkillDisabled)
+        self.settle(False)
+        self.manager.DeactivateSkill.assert_called_once_with(guest,self.definition,False)
+        self.assertIsNone(self.skill(guest))
+        self.assertTrue(guest.bAwesomeSkillDisabled)
+        self.check(self.host,9)
+
+    def test_replacement_skill_and_new_guest_have_their_own_state(self):
+        self.settle()
+        previous = self.skill(self.host)
+        self.manager.ActiveSkills.remove(previous)
+        previous.SkillState = 0
+        current = self.spawn(self.host)
+        guest = self.add(202,85.)
+        self.mod.dirty()
+        self.settle()
+        self.check(self.host,50)
+        self.check(guest,50)
+        self.settle(False)
+        self.assertIs(self.skill(self.host),current)
+        self.check(self.host,9)
+        self.check(guest,85)
+        self.manager.DeactivateSkill.assert_not_called()
+
+    def test_no_edits_during_save_or_incomplete_guest_load(self):
+        guest = self.add(202,29.)
+        guest.PlayerReplicationInfo.bIsSaving = True
+        self.host.PlayerReplicationInfo.bSaveGameLoaded = False
+        self.settle()
+        self.check(self.host,9)
+        self.check(guest,29)
+        guest.PlayerReplicationInfo.bIsSaving = False
+        self.host.PlayerReplicationInfo.bSaveGameLoaded = True
+        self.settle()
+        self.check(self.host,50)
+        self.check(guest,50)
+
+    def test_invalid_roster_and_busy_manager_leave_bonuses_alone(self):
+        guest = self.add(202,71.,disabled=True,loaded=False)
+        for obj,key,bad in ((self.world,"NetMode",3),(self.world,"PreparingLevelNames",["next"]),
+                            (self.world.Game,"NumPlayers",1),(self.manager,"bUpdatingSkills",True),
+                            (guest.PlayerReplicationInfo,"Owner",self.host),
+                            (self.world.GRI,"PRIArray",[self.host.PlayerReplicationInfo]*2)):
+            with self.subTest(key=key),patch.object(obj,key,bad):
+                self.settle()
+                self.check(self.host,9)
+                self.manager.ActivateSkill.assert_not_called()
+
+    def test_dirty_rechecks_new_instances_without_running_in_the_event(self):
+        self.settle()
+        old = self.skill(self.host)
+        old.SkillState = 0
+        self.manager.ActiveSkills.remove(old)
+        self.spawn(self.host)
+        self.tick(elapsed=.05)
+        self.check(self.host,9)
+        self.mod.dirty()
+        self.check(self.host,9)
+        self.tick(elapsed=.20)
+        self.check(self.host,50)
+
+    def test_paused_skill_is_not_resumed_or_duplicated(self):
+        skill = self.skill(self.host)
+        skill.SkillState = 2
+        self.settle()
+        self.check(self.host,9)
+        self.assertEqual(skill.SkillState,2)
+        self.manager.ActivateSkill.assert_not_called()
+        self.manager.DeactivateSkill.assert_not_called()
+        skill.SkillState = 1
+        self.settle()
+        self.check(self.host,50)
+
+    def test_restore_retries_after_save_without_overwriting_new_profile_values(self):
+        self.settle()
+        self.host.PlayerReplicationInfo.bIsSaving = True
+        self.tick(False,0.)
+        self.check(self.host,50)
+        self.host.PlayerReplicationInfo.bIsSaving = False
+        self.settle(False)
+        self.check(self.host,9)
+
+    def test_engine_owned_skill_replacing_temporary_one_is_never_deactivated(self):
+        guest = self.add(202,12.,disabled=True,loaded=False)
+        self.settle()
+        temporary = self.skill(guest)
+        self.assertIsNotNone(temporary)
+        self.manager.ActiveSkills.remove(temporary)
+        temporary.SkillState = 0
+        guest.bAwesomeSkillDisabled = False
+        current = self.spawn(guest)
+        self.mod.dirty()
+        self.settle()
+        self.check(guest,50)
+        self.settle(False)
+        self.assertIs(self.skill(guest),current)
+        self.check(guest,12)
+        self.manager.DeactivateSkill.assert_not_called()
+
+    def test_unavailable_or_modified_definition_never_changes_live_values(self):
+        guest = self.add(202,12.,disabled=True,loaded=False)
+        with patch.object(self.sdk.find_object,"side_effect",LookupError("not loaded")):
+            self.settle()
+            self.check(self.host,9)
+        row = self.definition.SkillEffectDefinitions[0]
+        with patch.object(row.BaseModifierValue,"BaseValueScaleConstant",.5):
+            self.settle()
+            self.check(self.host,9)
+        self.assertIsNone(self.skill(guest))
+        self.manager.ActivateSkill.assert_not_called()
+
+    def test_preexisting_external_override_is_never_adopted_on_later_ticks(self):
+        other = self.add(202,12.)
+        skill = self.skill(other)
+        for row in skill.SkillEffects:
+            key = row.EffectData.AttributeToModify._path_name().removeprefix("D_Attributes.")
+            row.EffectData.BaseModifierValue = value(.5*rank50._STATS[key][1])
+        refresh(skill)
+        original = sources(item.EffectData for item in skill.SkillEffects)
+        self.settle()
+        self.check(self.host,50)
+        self.settle(False)
+        self.check(self.host,9)
+        self.check(other,50)
+        self.assertEqual(sources(item.EffectData for item in skill.SkillEffects),original)
+
+    def test_missing_or_unrecognized_effect_never_patches_half_a_skill(self):
+        skill = self.skill(self.host)
+        last = skill.SkillEffects[-1].EffectData
+        initial = live_values(skill)
+        with patch.object(last,"AttributeToModify",Actor("AttributeDefinition","D_Attributes.Other")):
+            self.settle()
+            self.assertEqual(live_values(skill),initial)
+            self.assertEqual(sources(e.EffectData for e in skill.SkillEffects)[:-1],self.stock[:-1])
+        with patch.object(skill,"SkillEffects",skill.SkillEffects[:-1]):
+            self.settle()
+            self.assertEqual(live_values(skill),initial[:-1])
+        self.assertEqual(sources(self.definition.SkillEffectDefinitions),self.stock)
+
+    def test_declined_activation_never_generates_unowned_deactivation(self):
+        guest = self.add(202,10.,disabled=True,loaded=False)
+        self.manager.ActivateSkill.side_effect = None
+        self.manager.ActivateSkill.return_value = False
+        self.settle()
+        self.assertIsNone(self.skill(guest))
+        self.settle(False)
+        self.manager.DeactivateSkill.assert_not_called()
+
+    def test_confirmation_requires_all_modifiers_after_engine_refresh(self):
+        guest = self.add(301,92.)
+        self.assertIn("0/2",self.tick())
+        self.assertIn("2/2",self.tick())
+        self.skill(guest).SkillEffects[13].Modifier.Value = -.77
+        self.assertIn("1/2",self.tick())
+        self.assertIn("2/2",self.tick())
+        self.check(guest,50)
+
+    def test_rejoining_during_travel_never_receives_previous_players_restore(self):
+        guest = self.add(301,92.)
+        self.settle()
+        self.world.PreparingLevelNames.append("next")
+        self.world.GRI.PRIArray.pop()
+        self.world.Game.NumPlayers -= 1
+        self.manager.ActiveSkills.remove(self.skill(guest))
+        other = self.add(302,13.)
+        self.tick()
+        self.check(other,13)
+        self.world.PreparingLevelNames.clear()
+        self.settle()
+        self.check(other,50)
+        self.settle(False)
+        self.check(other,13)

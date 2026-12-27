@@ -8,6 +8,7 @@ from .menu import Page, travel_notice
 from .version import VERSION
 from .panel import Panel
 from .panel_input import PRESS, RELEASE, PanelInput
+from .rank50 import Rank50
 from .revive import Revive
 from .voice import Voice
 
@@ -145,6 +146,7 @@ class Bridge:
         self._frames = _HostFrames()
         self.revive = Revive()
         self.voice = Voice()
+        self.rank50 = Rank50()
 
     def _bind(self,name,call,*,post=False,required=True):
         phase = self.hooks.Type.POST if post else self.hooks.Type.PRE
@@ -185,6 +187,12 @@ class Bridge:
         self._bind("WillowGame.StatusMenuExGFxMovie:HandleMapInputKey",self._map_key,required=False)
         self._bind("WillowGame.FastTravelStationGFxMovie:extActivate",self._station,required=False)
         self._bind("Engine.PlayerController:PlayerTick",self._tick,post=True)
+        for event in ("HandleBadassSkillActivation","SetBadassSkillDisabled",
+                      "ServerSetBadassSkillDisabled","SetBadassRewardsEarned",
+                      "ServerSetBadassRewardsEarned","ServerAwardBadassReward",
+                      "ServerUnpackBadassRewardsEarned"):
+            self._bind("WillowGame.WillowPlayerController:"+event,self._rank_changed,
+                       post=True,required=False)
         self._bind("WillowGame.WillowPlayerPawn:SetupPlayerInjuredState",
                    self._injured,post=True,required=False)
         self._bind("WillowGame.WillowPlayerPawn:SetInjuredState",
@@ -243,6 +251,7 @@ class Bridge:
             return
         self.stopped = True
         if not exiting:
+            self.rank50.update(self._pc,self.sdk,False)
             self.revive.update(self.sdk,False)
             self.voice.update(self._pc,False)
         if self.runtime.lobby.active is True:
@@ -264,6 +273,9 @@ class Bridge:
     def _pc(self):
         engine = self.sdk.find_object("WillowGame.WillowGameEngine","Transient.WillowGameEngine_0")
         return engine.GamePlayers[0].Actor
+
+    def _rank_changed(self,obj,args):
+        self.rank50.dirty()
 
     def _login(self,obj,args):
         if self.runtime.lobby.active is True:
@@ -820,7 +832,7 @@ class Bridge:
             if reply.action=="party_tp":
                 status = ("ON" if reply.party_tp else "OFF") if reply.ok else "non confermato"
                 self.log.info("BL2 Mod | Teleport per tutti | "+status)
-            elif reply.action in ("commands_only","voice_muted"):
+            elif reply.action in ("commands_only","voice_muted","rank50"):
                 self.log.info("BL2 Mod | "+reply.message)
             elif reply.action=="assist_exit":
                 self.log.info("BL2 Mod | Viaggio con E | "+reply.message)
@@ -848,6 +860,10 @@ class Bridge:
         if note:
             self.log.info("BL2 Mod | "+note)
         mark = self._frames.section(mark,"menu e rianimazione")
+        note = self.rank50.update(self._pc,self.sdk,self.runtime.rank50 is True)
+        if note:
+            self.log.info("BL2 Mod | "+note)
+        mark = self._frames.section(mark,"grado duro")
         if self.server is not None:
             try:
                 idle = not (self.pending or self.menu.visible or self.controls.opened

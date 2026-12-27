@@ -156,7 +156,7 @@ class Menu:
     @staticmethod
     def _stamp(s):
         return (s.role,s.character,s.farm,s.farm_warning,s.gate,s.missions,s.single,s.escape,
-                s.exit_key,s.robot,s.hosting,s.fifth,s.dialog_skip,s.party_tp,s.commands_only,s.voice_muted)
+                s.exit_key,s.robot,s.hosting,s.fifth,s.dialog_skip,s.party_tp,s.commands_only,s.voice_muted,s.rank50)
 
     def home(self):
         self.close()
@@ -247,7 +247,7 @@ class Menu:
              partial(self._instant,"dialog_skip",not self.state.dialog_skip,self._more))
         ],self._main,tips=(
             "Visualizza le offerte, cerca le missioni ignote o attiva l’accettazione durante i dialoghi.",
-            "Controlla le mod attive, le fonti del bottino e le ultime operazioni.",
+            "Gestisci i bonus del Grado Duro e controlla le mod attive, il bottino e le ultime operazioni.",
             "Disattiva le modifiche in corso. Le missioni già accettate restano nel diario.",
             "Gestisci l’host permanente, il quinto posto, il teleport degli ospiti e la chat.",
             "Salta le battute dei personaggi e le comunicazioni ECHO durante il gioco. I filmati restano attivi."))
@@ -285,8 +285,11 @@ class Menu:
         return self._page("Stato delle mod",text,[
             ("Aggiorna",partial(self._request,"status",then=self._status)),
             ("Resoconto delle mod",self._notes),("Ultime operazioni",self._history),
-            ("Comandi della console",self._help)],self._more,
-            tips=("",self.host_frames) if self._show_frames() else ())
+            ("Comandi della console",self._help),
+            ("Bonus Grado Duro 50%  ·  "+_flag(s.rank50),partial(self._instant,"rank50",not s.rank50,self._status))
+        ],self._more,tips=("",self.host_frames if self._show_frames() else "","","",
+            "Il profilo server richiede all’avvio i bonus del Grado Duro al 50% per la sessione. "
+            "I progressi personali restano invariati.") if s.role in ("solo","host") else ())
 
     def _help(self):
         return self._page("Comandi della console",_HELP,[("Indietro",self._status)],self._status)
@@ -321,7 +324,7 @@ class Menu:
     def _denied(self,action,value):
         if action in ("stop","stop_escape") or (not value and action in (
                 "farm","missions","gate","exit_key","hosting","fifth","dialog_skip","party_tp",
-                "commands_only","voice_muted")):
+                "commands_only","voice_muted","rank50")):
             return ""
         role = self.state.role
         if role=="guest":

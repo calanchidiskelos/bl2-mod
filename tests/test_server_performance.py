@@ -48,6 +48,7 @@ class PerformanceTests(unittest.TestCase):
     def test_actual_worst_frame_accepts_only_known_controls_and_valid_durations(self):
         data = dict(self.sample,frame_mod_ms=3.,frame_drop_ms=.4,section="raccolta",section_ms=2.)
         self.assertIn("raccolta 2.0 ms",self.monitor.poll(11,data)[2][-1])
+        self.assertIn("grado duro 2.0 ms",self.monitor.poll(12,dict(data,section="grado duro"))[2][-1])
         for change in (dict(section="secret"),dict(section_ms=9),dict(section_ms=True),
                        dict(frame_mod_ms=float("nan"))):
             row = perf._validated(dict(data,**change),100.)
