@@ -1,10 +1,10 @@
-# BL2 Mod Server 0.8.38
+# BL2 Mod Server 0.8.39
 
-Menu interno sperimentale per **Borderlands 2 su Steam, Windows, build 9218157**. Sul PC che ospita la partita usa **BL2 Mod Server 0.8.38**. Per l’installazione standard sul PC di gioco resta disponibile la **0.8.11**. Le due versioni hanno strumenti di aggiornamento separati.
+Menu interno sperimentale per **Borderlands 2 su Steam, Windows, build 9218157**. Sul PC che ospita la partita usa **BL2 Mod Server 0.8.39**. Per l’installazione standard sul PC di gioco resta disponibile la **0.8.11**. Le due versioni hanno strumenti di aggiornamento separati.
 
 ## Server su un secondo PC
 
-**BL2-Mod-Server-0.8.38.exe** installa le mod e controlla la partita. Lascia aperti Steam, la sessione Windows, il Monitor e BL2 sul server. Puoi scollegare il desktop remoto e spegnere il PC da cui giochi. Il personaggio dell’host occupa un posto e resta vulnerabile. Lascialo al sicuro.
+**BL2-Mod-Server-0.8.39.exe** installa le mod e controlla la partita. Lascia aperti Steam, la sessione Windows, il Monitor e BL2 sul server. Puoi scollegare il desktop remoto e spegnere il PC da cui giochi. Il personaggio dell’host occupa un posto e resta vulnerabile. Lascialo al sicuro.
 
 ### Avvio in background
 
@@ -91,10 +91,10 @@ Il monitor raggruppa gli avvisi ripetuti e usa testi predefiniti. La chat non co
 
 ### Aggiornare il monitor da GitHub
 
-1. Scarica [Updater-Server.exe](https://github.com/calanchidiskelos/bl2-mod/releases/download/server-v0.8.38/Updater-Server.exe) una volta sul PC host. Tienilo nella stessa cartella di **BL2-Mod-Server-0.8.38.exe** e conserva i nomi originali. Se manca il monitor, puoi scaricarlo anche da una cartella vuota con il solo updater.
+1. Scarica [Updater-Server.exe](https://github.com/calanchidiskelos/bl2-mod/releases/download/server-v0.8.39/Updater-Server.exe) una volta sul PC host. Tienilo nella stessa cartella di **BL2-Mod-Server-0.8.39.exe** e conserva i nomi originali. Se manca il monitor, puoi scaricarlo anche da una cartella vuota con il solo updater.
 2. Apri **Updater-Server.exe**. Il controllo usa il profilo GitHub CLI del PC host con accesso al repository privato. Per accedere, apri un nuovo terminale sul server e usa [gh auth login](https://cli.github.com/manual/gh_auth_login) con `gh auth login --hostname github.com --web`. In alternativa seleziona **Usa token temporaneo** e inserisci sul server un token GitHub fine-grained limitato a `calanchidiskelos/bl2-mod`, con **Contents** in sola lettura. Premi **Verifica**. L’updater tiene il token in memoria per questa operazione. Evita di condividere il token o di salvarlo nella cartella del programma.
 3. Confronta la versione locale con quella disponibile. **Aggiorna** scarica il nuovo monitor accanto al precedente, verifica dimensioni e SHA-256 e conserva gli altri file. Questo passaggio si può fare anche durante una partita. Il controllo parte solo quando apri l’updater o premi **Verifica**.
-4. Quando puoi interrompere la sessione, salva e chiudi BL2 sul server e chiudi il vecchio monitor. Premi **Apri monitor**. Se necessario, conferma **Aggiorna BL2 Mod** per aggiornare anche i file della mod in Steam. Il personaggio rimane abbinato. Quando la finestra **Server 0.8.38** indica **BL2 Mod verificato**, puoi premere **Avvia host**.
+4. Quando puoi interrompere la sessione, salva e chiudi BL2 sul server e chiudi il vecchio monitor. Premi **Apri monitor**. Se necessario, conferma **Aggiorna BL2 Mod** per aggiornare anche i file della mod in Steam. Il personaggio rimane abbinato. Quando la finestra **Server 0.8.39** indica **BL2 Mod verificato**, puoi premere **Avvia host**.
 
 Lo stesso repository privato ospita due tipi di release. Per pubblicare un aggiornamento del monitor compila con `python build_setup.py --server percorso-archivio-willow2 cartella-output` e `python build_setup.py --server-updater cartella-output`. Dopo i test crea una release stabile **senza contrassegnarla come ultima** (`--latest=false`) con tag `server-vX.Y.Z`, file `BL2-Mod-Server-X.Y.Z.exe` e `Updater-Server.exe`. L’updater sceglie la versione server stabile più alta. La release più recente per **Updater.exe** sul PC di gioco mantiene il tag `vX.Y.Z` e i suoi pacchetti separati. I singoli commit e le bozze non attivano aggiornamenti.
 
@@ -132,7 +132,7 @@ Le mod partono **OFF**. Premi il numero accanto a una voce per attivarla, disatt
 
 F8 usa la freccia di Windows quando è visibile. Quando BL2 la nasconde, muovendo il mouse compare una freccia bianca con bordo scuro nel pannello. Il pannello usa il carattere dei sottotitoli da 33 pixel ridotto alla dimensione della voce. Se manca, prova il font dell’HUD e limita l’ingrandimento dei caratteri di riserva. Le dimensioni dei sottotitoli e dell’interfaccia del gioco restano invariate.
 
-- **Nemici e bottino ×3** aumenta i nemici comuni e le varianti, aggiunge estrazioni di equipaggiamento e raccoglie le risorse compatibili. Nella 0.8.11 il filtro dal blu in su comprende le armi. Sul server 0.8.38 le armi possono essere anche bianche o verdi. Il profilo è fisso. Le vecchie preferenze del programma desktop vengono ignorate.
+- **Nemici e bottino ×3** aumenta i nemici comuni e le varianti, aggiunge estrazioni di equipaggiamento e raccoglie le risorse compatibili. Nella 0.8.11 il filtro dal blu in su comprende le armi. Sul server 0.8.39 le armi possono essere anche bianche o verdi. Il profilo è fisso. Le vecchie preferenze del programma desktop vengono ignorate.
 - **Raduno con un giocatore** si attiva con **F8 → 2** dall’host in gruppi da 2 a 4, oppure da 5 con il quinto posto attivo. Con ON basta un giocatore. Con OFF servono tutti. Se l’host o un compagno è già dentro, la mod chiede una volta a BL2 di ricontrollare l’ingresso nei punti compatibili. Se un compagno è fuori e il gioco prevede la disattivazione all’uscita, OFF fa ricontrollare anche il pulsante già abilitato. Le fasi già avviate restano attive. In pausa, riprendi entro 30 secondi. Durante la guida la ricerca dei nuovi punti si sospende. Al cambio di mappa la mod attende fino a un minuto e verifica di nuovo l’host e la zona. Se perde l’host o la sessione, si disattiva e indica il motivo nel pannello.
 - **Deathtrap** porta a ×100 salute e danni dalla prossima evocazione. La velocità rimane normale. Serve Gaige nella squadra e il file originale di Deathtrap.
 
@@ -235,6 +235,8 @@ Il profilo del server abilita **Solo comandi** e **Silenzia voce** all’avvio. 
 - **5 · Chat solo comandi** blocca l’inoltro dei messaggi di chat generale e di squadra. Chi invia testo libero o un comando errato riceve in privato «Commands only. Type !tp for help.» al massimo una volta ogni 15 secondi. L’ospite potrebbe vedere il proprio testo sullo schermo. Le risposte ai comandi sono private anche quando mostrano il nome dell’host. Gli avvisi del gioco restano attivi. La mod non registra il contenuto dei messaggi. Se il teleport è spento, il filtro continua a bloccare il testo libero.
 
 ### Teleport per tutti, senza installazione sugli ospiti
+
+**Dopo il rientro** il server ricontrolla il personaggio al comando e prima del salto. Un vecchio indicatore della visuale di rientro può restare attivo anche quando il giocatore è vivo, fermo e a piedi. Da solo non blocca più gli elenchi e il teleport. Restano i controlli su rianimazione, rientro effettivo, menu, comandi e scene. Se il personaggio o la visuale cambiano durante la verifica, aspetta che il gioco ti restituisca il controllo e richiedi un nuovo elenco.
 
 Sul server **Avvia host** attiva **Teleport per tutti** dopo la verifica del personaggio e di **Host permanente**, sia in **Solo amici online** sia in **Pubblica online**. Gli ospiti possono usare la chat senza installare mod. **F8 → 5 → 4 → 4** permette di spegnerlo. Il cambio mappa rispetta questa scelta. La scelta resta valida fino al prossimo avvio del profilo. Anche **Disattiva tutto** lo spegne. Se avvii il gioco senza profilo server, l’opzione parte disattivata. F7 e T restano comandi locali dell’host. Durante un caricamento, **Host permanente** può conservare la scelta fino a 60 secondi. I comandi riprendono dopo la verifica della stessa sessione. Richiedi un nuovo elenco dopo il cambio di mappa.
 

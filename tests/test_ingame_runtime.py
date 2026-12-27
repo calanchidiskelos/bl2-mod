@@ -539,6 +539,8 @@ class RuntimeTest(unittest.TestCase):
         world = SimpleNamespace(NetMode=2)
         self.get_pc = Mock(return_value=SimpleNamespace(WorldInfo=world,bKismetEnabledCinematicMode=False))
         self.sender = SimpleNamespace(WorldInfo=world,_get_address=lambda:70,ClientMessage=Mock(),
+                                      Pawn=SimpleNamespace(bIsAwaitingRespawn=False),
+                                      PlayerReplicationInfo=SimpleNamespace(InjuredState=0,InjuredDeadState=0),
                                       bKismetEnabledCinematicMode=False)
         self.snapshot = ((10,20,30,40,50),(60,70,80),(1.,2.,3.))
         self.identity = self.enterContext(patch.object(rt.hosting,"_identity",

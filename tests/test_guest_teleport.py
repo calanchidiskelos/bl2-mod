@@ -10,6 +10,7 @@ from unittest.mock import Mock, patch
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"app"))
 from ingame import guest_teleport as tp
+import party_size
 import teleport
 
 
@@ -215,6 +216,110 @@ class GuestTravelTests(unittest.TestCase):
         lines = [args[1] for args,_ in self.guest.TeamMessage.call_args_list]
         self.assertIn("Turn in Una missione",lines[1])
         self.assertIn("Lost ECHO Hyperion 2",lines[2])
+
+    def test_lingering_respawn_camera_allows_list_and_jump_for_living_sender(self):
+        guest = self.guest
+        self.walking_party()
+        guest.bAwaitingRespawnDontSetCinematicMode = True
+        self.send("!tp list")
+        self.finish(point(800))
+        self.assertIn("Mappa 800",self.last_text())
+        self.send("!tp 1")
+        self.finish(point(800))
+        self.assertIn(tp._REPLIES["done"],self.last_text())
+        guest.TeleportPlayer.assert_called_once()
+        self.assertTrue(guest.bAwaitingRespawnDontSetCinematicMode)
+        guest.SetCinematicMode.assert_not_called()
+
+    def test_five_players_lingering_camera_can_list_and_join_after_recovery(self):
+        guest = self.guest
+        self.walking_party()
+        # Four teammates, including an experimental seat, on two pages.
+        for x in (4000,5300):
+            player = make_player(self.world,x)
+            player.Pawn.Physics = 1
+            player.Pawn.Location.Z = 80.
+            player.Pawn.GetCollisionHeight = lambda:80.
+            player.Pawn.GetCollisionRadius = lambda:40.
+        self.enterContext(patch.object(party_size,"_host",tp.lobby._identity(self.host)[:3]))
+        guest.bAwaitingRespawnDontSetCinematicMode = True
+        def jump(dest,rotation,flag1,flag2):
+            guest.Pawn.Location = dest
+            self.lock_player(True)
+            return True
+        guest.TeleportPlayer.side_effect = jump
+        guest.SetCinematicMode.side_effect = lambda *args:self.lock_player(False)
+        self.send("!tp team")
+        self.finish()
+        self.assertIn("92 -",self.last_text())
+        self.send("!tp next")
+        self.finish()
+        self.assertIn("94 -",self.last_text())
+        self.send("!tp 94")
+        self.finish()
+        self.assertIn(tp._REPLIES["joined"],self.last_text())
+        guest.TeleportPlayer.assert_called_once()
+        guest.SetCinematicMode.assert_called_once()
+        self.assertTrue(tp._free(guest,guest.Pawn))
+        self.assertTrue(guest.bAwaitingRespawnDontSetCinematicMode)
+
+    def test_residual_camera_does_not_override_respawn_or_unsafe_movement(self):
+        pawn = self.walking_party()
+        guest = self.guest
+        guest.bAwaitingRespawnDontSetCinematicMode = True
+        for obj,key,value in ((guest,"bIsInHolding",True),(pawn,"bAwaitingInjuredRespawn",True),
+                              (pawn,"bAwaitingRespawn",True),(pawn,"bIsAwaitingRespawn",True),
+                              (pawn,"bBeingRevived",True),(pawn,"InjuredDeadState",1),
+                              (guest.PlayerReplicationInfo,"InjuredDeadState",1),
+                              (guest,"bIgnoreButtonInput",1),(pawn,"Physics",2)):
+            for late in (True,False):
+                with self.subTest(key=key,late=late):
+                    if late:
+                        self.send("!tp go")
+                        self.assertTrue(self.queue)
+                    with patch.object(obj,key,value,create=True):
+                        if not late:
+                            self.send("!tp go")
+                        if self.queue:
+                            self.finish(point(800))
+                    guest.TeleportPlayer.assert_not_called()
+                    guest.SetCinematicMode.assert_not_called()
+
+    def test_respawn_camera_change_during_scan_aborts_before_move(self):
+        self.walking_party()
+        for initial in (True,False):
+            self.guest.bAwaitingRespawnDontSetCinematicMode = initial
+            self.send("!tp go")
+            self.guest.bAwaitingRespawnDontSetCinematicMode = not initial
+            self.finish(point(800))
+            self.assertIn(tp._REPLIES["camera"],self.last_text())
+            self.guest.TeleportPlayer.assert_not_called()
+
+    def test_real_respawn_during_jump_prevents_unlock_even_with_old_camera(self):
+        pawn = self.walking_party()
+        guest = self.guest
+        guest.bAwaitingRespawnDontSetCinematicMode = True
+        def jump(dest,rotation,flag1,flag2):
+            pawn.Location = dest
+            self.lock_player(True)
+            pawn.bIsAwaitingRespawn = True
+            return True
+        guest.TeleportPlayer.side_effect = jump
+        self.send("!tp go")
+        self.finish(point(800))
+        guest.TeleportPlayer.assert_called_once()
+        guest.SetCinematicMode.assert_not_called()
+        guest.ClientSetLocation.assert_not_called()
+
+    def test_team_skips_respawning_target_without_blocking_sender(self):
+        self.walking_party()
+        self.other.Pawn.bIsAwaitingRespawn = True
+        self.send("!tp team")
+        self.finish()
+        self.assertIn("91 -",self.last_text())
+        self.send("!tp 92")
+        self.assertFalse(self.queue)
+        self.guest.TeleportPlayer.assert_not_called()
 
     def test_stable_kismet_flags_survive_a_list_and_guest_jump_without_control_changes(self):
         host,guest = self.host,self.guest

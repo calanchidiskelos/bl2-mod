@@ -35,6 +35,8 @@ _REPLIES = {
     "saving":"Saving. Try again in a few seconds.",
     "trade":"Finish trading before teleporting.",
     "injured":"Wait until you revive or respawn.",
+    "respawn":"Wait for respawn to finish. Try again on foot.",
+    "camera":"Stand still on foot and retry after respawn.",
     "foot":"Exit your vehicle and stand on the ground.",
     "moving":"Stand still on foot and try again.",
     "expired":"Request expired. Try again.",
@@ -68,6 +70,8 @@ _NOTES = {
     "saving":"Salvataggio in corso. Attendi qualche secondo.",
     "trade":"Scambio in corso. Chiudilo prima del salto.",
     "injured":"Attendi la rianimazione o il rientro in partita.",
+    "respawn":"Personaggio in attesa di rientro o rianimazione.",
+    "camera":"Visuale di rientro cambiata o personaggio a piedi non confermato.",
     "foot":"Scendi dal veicolo e attendi di essere a terra.",
     "moving":"Ti sei mosso. Fermati a piedi e riprova.",
     "expired":"Richiesta scaduta. Riprova.",
@@ -134,6 +138,7 @@ class Request:
     action: str
     kismet: tuple
     selected: tuple | _Ally = ()
+    respawn_camera: bool = False
 
 
 @dataclass(frozen=True)
@@ -207,6 +212,20 @@ def _kismet(pc,owner):
     return pc.bKismetEnabledCinematicMode,owner.bKismetEnabledCinematicMode
 
 
+def _respawning(owner,pawn):
+    pri = owner.PlayerReplicationInfo
+    return (pri.InjuredState or pri.InjuredDeadState or getattr(owner,"bIsInHolding",False)
+            or getattr(pawn,"bAwaitingInjuredRespawn",False)
+            or getattr(pawn,"bAwaitingRespawn",False) or getattr(pawn,"bIsAwaitingRespawn",False)
+            or getattr(pawn,"bBeingRevived",False) or getattr(pawn,"InjuredDeadState",0))
+
+
+def _respawn_camera(owner):
+    # This controller flag can persist after the player's body is back in play.
+    # Observe it only. The pawn and PRI describe an actual respawn.
+    return bool(getattr(owner,"bAwaitingRespawnDontSetCinematicMode",False))
+
+
 def _scene(pc,owner,pawn,job,*,after_jump=False):
     """Exclude live scenes and changes during the request, including the native jump."""
     if pc.IsLoadingMoviePlaying():
@@ -222,9 +241,14 @@ def _scene(pc,owner,pawn,job,*,after_jump=False):
         return "movie"
     if owner.CurrentThirdPersonMovie is not None or owner.bViewingThirdPersonMenu or pawn.bViewingThirdPersonMenu:
         return "menu"
-    if (getattr(owner,"bIsInHolding",False) or getattr(owner,"bAwaitingRespawnDontSetCinematicMode",False)
-            or getattr(pawn,"bAwaitingInjuredRespawn",False) or getattr(pawn,"bAwaitingRespawn",False)):
-        return "injured"
+    if _respawning(owner,pawn):
+        return "respawn"
+    camera = _respawn_camera(owner)
+    # Never release a cinematic lock if this flag first appeared during
+    # the request. Movement physics may change inside TeleportPlayer itself.
+    if (camera and not job.respawn_camera) or (not after_jump and job.respawn_camera
+                                               and (not camera or not _walking(pawn))):
+        return "camera"
 
 
 def _ready(pc,owner,pawn,job):
@@ -271,7 +295,8 @@ def _ally(pc,owner,pri):
         pawn = target.Pawn
         if (pawn is None or pawn==owner.Pawn or pawn.Class.Name!="WillowPlayerPawn" or pawn.bDeleteMe
                 or pawn.Controller!=target or pawn.PlayerReplicationInfo!=pri
-                or pawn.WorldInfo!=pc.WorldInfo or pawn.InjuredState or not pawn.GetHealth()>0):
+                or pawn.WorldInfo!=pc.WorldInfo or pawn.InjuredState or _respawning(target,pawn)
+                or not pawn.GetHealth()>0):
             return
         identity = tuple(map(lobby._addr,(pri,target,pawn)))
         position,size = _xyz(pawn.Location),_walking(pawn)
@@ -686,6 +711,12 @@ class Guests:
                 self._reply(pc,owner,"busy")
                 return True
             host,guest,origin = snapshot
+            pawn = owner.Pawn
+            if _respawning(owner,pawn):
+                raise _Blocked("respawn")
+            camera = _respawn_camera(owner)
+            if camera and (not _free(owner,pawn) or not _walking(pawn)):
+                raise _Blocked("camera")
             self._lists = {k:v for k,v in self._lists.items() if v.expires>now and v.host==host}
             if action in ("next","prev"):
                 page = self._lists.get(guest)
@@ -704,7 +735,7 @@ class Guests:
                     self._reply(pc,owner,"selection")
                     return True
                 selected = options.choices[int(action)]
-            queued = submit(Request(session,now,host,guest,origin,action,_kismet(pc,owner),selected))
+            queued = submit(Request(session,now,host,guest,origin,action,_kismet(pc,owner),selected,camera))
             if not queued:
                 # Only an explicit queue rejection permits retry. Keep the
                 # original expiry, identity and destination tokens unchanged.
