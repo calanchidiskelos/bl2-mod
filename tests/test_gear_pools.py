@@ -485,7 +485,7 @@ class GearPoolTests(unittest.TestCase):
 
     def test_party_size_adds_one_draw_per_companion_without_stacking(self):
         s = self.s
-        self.enterContext(patch.object(party_size,"_host",(s.actor[0],s.actor[2],s.gri)))
+        self.enterContext(patch.object(party_size,"_host",((s.actor[0],s.actor[2],s.gri),5)))
         tables = s.containers()
         counts = {tables[name]+0x5C for name in (_WEAPONS,_PISTOLS,_SMG,_CHEST,_EPIC)}
         original = bytes(s.memory)
@@ -513,7 +513,7 @@ class GearPoolTests(unittest.TestCase):
 
     def test_enemy_multiplier_updates_even_with_only_custom_selectors(self):
         s = self.s
-        self.enterContext(patch.object(party_size,"_host",(s.actor[0],s.actor[2],s.gri)))
+        self.enterContext(patch.object(party_size,"_host",((s.actor[0],s.actor[2],s.gri),5)))
         s.role,s.players = "host",4
         selector = s.shields(quantity=2.)
         original = bytes(s.memory)

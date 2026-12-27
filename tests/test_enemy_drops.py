@@ -90,7 +90,7 @@ class EnemyDropTests(unittest.TestCase):
     def setUp(self):
         # Existing tests exercise the standard ammo path and unreduced cash.
         self.draw = self.enterContext(patch.object(d,"random",return_value=.99))
-        self.drops = d.EnemyDrops()
+        self.drops = d.EnemyDrops(base=3)
         self.level = Object("Level")
         self.world = Object("WorldInfo", NetMode=0, CommittedPersistentLevel=self.level,
                             PreparingLevelNames=[], GRI=Object("WillowGameReplicationInfo"))
@@ -415,7 +415,7 @@ class EnemyDropTests(unittest.TestCase):
                 self.assertEqual(snapshot(pawn),original)
 
     def test_badass_rewards_by_stock_list_and_party_size(self):
-        self.enterContext(patch.object(party_size,"_host",(self.pc.addr,self.world.addr,self.world.GRI.addr)))
+        self.enterContext(patch.object(party_size,"_host",((self.pc.addr,self.world.addr,self.world.GRI.addr),5)))
         for package in ("GD_Itempools", "GD_Anemone_ItemPools"):
             for name, family, variant, chance, batches in (
                     (_BADASS, "Psycho", "Badass", .15, 2), (_SHOTGUN, "Nomad", "Badass", .15, 2),
@@ -705,7 +705,7 @@ class EnemyDropTests(unittest.TestCase):
                             (150,(_BLUE,.15)),(199.99,(_BLUE,.15)),(200,d._RARE),
                             (299.99,d._RARE),(300,d._VERY_RARE)):
             with self.subTest(health=health):
-                self.drops = d.EnemyDrops()
+                self.drops = d.EnemyDrops(base=3)
                 for value in (75,100,500):
                     self.common_draw(value)
                 self.health_drop("Loader","GUN",_ARMED,health,draw,None if health<100 else 0)
@@ -979,8 +979,29 @@ class EnemyDropTests(unittest.TestCase):
                 self.assertIsNone(self.drops.after(pawn,self.pc,self.sdk,rules))
         self.assertFalse(self.pickups)
 
+    def test_server_resources_from_two_to_seven_with_normal_drop_untouched(self):
+        from ingame.menu import _FARM
+        self.assertEqual((_FARM.loot, _FARM.enemies), (2,3))
+        self.enterContext(patch.object(party_size,"_host",None))
+        party_size.authorize((self.pc.addr,self.world.addr,self.world.GRI.addr),6)
+        drops = d.EnemyDrops(base=_FARM.loot)
+        for size in (1,2,3,4,5,6,5,1):
+            with self.subTest(players=size):
+                identity,_,names,blocked = self.party(size)
+                rules = identity,size+1,names,blocked
+                self.pickups.clear()
+                pawn = self.enemy()
+                original = snapshot(pawn)
+                drops.before(pawn,self.pc,self.sdk,rules)
+                cash = self.balances[_CASH[1]]
+                self.pickup(self.item(cash))
+                drops.after(pawn,self.pc,self.sdk,rules)
+                self.assertEqual(snapshot(pawn),original)
+                self.assertEqual(sum(p.Inventory.DefinitionData.BalanceDefinition==cash
+                                     for p in self.pickups),size+1)
+
     def test_solo_and_host_multiply_actual_resources_once_and_add_separate_bonus(self):
-        self.enterContext(patch.object(party_size,"_host",(self.pc.addr,self.world.addr,self.world.GRI.addr)))
+        self.enterContext(patch.object(party_size,"_host",((self.pc.addr,self.world.addr,self.world.GRI.addr),5)))
         for size in (1, 2, 3, 4, 5):
             with self.subTest(players=size):
                 rules = self.party(size)
@@ -1014,7 +1035,7 @@ class EnemyDropTests(unittest.TestCase):
         original = snapshot(pawn)
         self.drops.before(pawn, self.pc, self.sdk, rules)
         self.assertEqual(snapshot(pawn), original)
-        with patch.object(party_size,"_host",(self.pc.addr,self.world.addr,self.world.GRI.addr)):
+        with patch.object(party_size,"_host",((self.pc.addr,self.world.addr,self.world.GRI.addr),5)):
             for size in (4,5,4):
                 previous,rules = rules,self.party(size)
                 self.drops.before(pawn, self.pc, self.sdk, previous)
@@ -1033,7 +1054,7 @@ class EnemyDropTests(unittest.TestCase):
         original = snapshot(pawn)
         for event in ("leave","change","revoke"):
             with self.subTest(event=event),patch.object(
-                    party_size,"_host",(self.pc.addr,self.world.addr,self.world.GRI.addr)):
+                    party_size,"_host",((self.pc.addr,self.world.addr,self.world.GRI.addr),5)):
                 rules = self.party(5)
                 self.drops.before(pawn, self.pc, self.sdk, rules)
                 self.assertEqual(snapshot(pawn)[:-1], original)
@@ -1168,7 +1189,7 @@ class EnemyDropTests(unittest.TestCase):
         self.sdk.find_object.assert_called_once_with("WillowGame.ItemPoolDefinition", _ALWAYS)
 
     def test_sevenfold_ultimate_reuses_only_static_asset_checks_within_one_death(self):
-        self.enterContext(patch.object(party_size,"_host",(self.pc.addr,self.world.addr,self.world.GRI.addr)))
+        self.enterContext(patch.object(party_size,"_host",((self.pc.addr,self.world.addr,self.world.GRI.addr),5)))
         rules = self.party(5)
         self.player.GetMaxHealth = lambda:100.
         pawn,_,_ = self.hostile("Loader","UltimateBadass",_ULTIMATE)

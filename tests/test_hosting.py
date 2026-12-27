@@ -298,6 +298,50 @@ class HostWorkerTests(unittest.TestCase):
             self.assertTrue(self.send("fifth",True).ok)
             self.assertFalse(request.call_args.kwargs["separate_host"])
 
+    def test_monitor_job_reaches_game_thread_separates_host_and_allows_six(self):
+        # Use the real queue, _ServerJob, _SeatRequest, Lobby and startup order.
+        from ingame import server_mode
+        scene = seats.SeparateHostTests()
+        self.addCleanup(scene.doCleanups)
+        scene.setUp()
+        scene.others = []
+        scene.gri.PRIArray = scene.gri.PRIArray[:1]
+        scene.game.NumPlayers = scene.teams[0].Size = 1
+        stamp = scene.key+(scene.pc.PlayerReplicationInfo.addr,)
+        self.identity.return_value = (stamp+(7,8),True)
+        self.app.lobby = scene.lobby
+        self.app.chat_filter_available = True
+        for action,(_,value) in server_mode._PLAN.items():
+            self.assertTrue(self.app.request(action,value,server_session=stamp))
+            if action=="fifth":
+                break
+            self.assertTrue(self.wait(action).ok)
+        deadline = monotonic()+1.
+        while self.app._seat is None and monotonic()<deadline:
+            sleep(.002)
+        self.assertIsNotNone(self.app._seat)
+        self.assertTrue(self.app._seat.separate_host)
+        note = self.app.service_lobby(lambda:scene.pc)
+        result = self.wait("fifth")
+        self.assertTrue(result.ok and result.hosting and result.fifth)
+        self.assertEqual(note,result.message)
+        scene.assert_limit(6)
+        scene.game.ChangeTeam.assert_called_once_with(scene.pc,2,True)
+        self.host()
+        for team in (0,0,0,0,2):
+            scene.join_guest(team)
+        self.assertEqual([t.Size for t in scene.teams],[4,0,2])
+        self.assertEqual(scene.game.NumPlayers,6)
+        self.assertTrue(self.send("status").fifth)
+
+    def test_monitor_seat_without_verified_permanent_host_never_opens_manual_lobby(self):
+        stamp = (11,12,13,14,15,16)
+        self.identity.return_value = (stamp,True)
+        with patch.object(self.app,"_seat_request",return_value="OK") as request:
+            self.assertTrue(self.app.request("fifth",True,server_session=stamp[:4]))
+            self.assertFalse(self.wait("fifth").ok)
+            request.assert_not_called()
+
     def test_change_during_backup_discards_activation_before_handoff(self):
         self.host()
         self.identity.side_effect = [((3,4,5,6),True),((3,7,8,9),True)]

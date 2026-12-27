@@ -12,7 +12,7 @@ from .coop import guest_pawn, respawning, valid_size
 
 
 _FILTERS = {"quest":"objective","echo":"echo","fast":"fast","exit":"exit","ride":"ride"}
-_COMMAND = re.compile(r"!tp(?: (help|go|next|prev|team(?: [12])?|(?:list|"+"|".join(_FILTERS)
+_COMMAND = re.compile(r"!tp(?: (help|go|next|prev|team(?: [123])?|(?:list|"+"|".join(_FILTERS)
                       +r")(?: [1-9][0-9]{0,2})?|[1-9][0-9]{0,2}))?",re.ASCII|re.I)
 _HELP = ("!tp go | !tp list | !tp quest | !tp team",
          "!tp echo | !tp fast | !tp exit | !tp ride",
@@ -300,7 +300,7 @@ def _ally(pc,owner,pri):
 
 
 def _allies(pc,owner):
-    # Ally IDs 91-94 are reserved across all pages and filters.
+    # Ally IDs 91-95 are reserved across all pages and filters.
     number = 91
     for pri in lobby._members(pc):
         if pri==owner.PlayerReplicationInfo:
@@ -901,7 +901,7 @@ class Guests:
         for i,p in enumerate(points,1):
             if category and p.category!=category:
                 continue
-            number = i if i<91 else i+4  # Never use a teammate's number for a map point.
+            number = i if i<91 else i+5  # Never use a teammate's number for a map point.
             if number>999:
                 break  # Only offer numbers that the command grammar accepts.
             # Translate the mod's prefixes and fallbacks. Keep game-localized titles.

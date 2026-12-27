@@ -3,7 +3,7 @@ import party_size
 
 
 def valid_size(pc,count):
-    if count!=5:
+    if type(count) is not int or count not in (5,6):
         return type(count) is int and 2<=count<=4
     world = pc.WorldInfo
     return party_size.valid_host_size(pc._get_address(),world._get_address(),

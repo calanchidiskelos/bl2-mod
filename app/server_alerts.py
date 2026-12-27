@@ -5,7 +5,7 @@ from time import monotonic
 
 _HEADER = "BL2 Mod Server\n"
 _RESTORED = "Mod ripristinate dopo il cambio mappa. "
-_IN_GAME = re.compile(r"(Solo l’host|[2-5] giocatori) in partita\. (.+?)(?: Compagno più lontano a [0-9]+ unità\.)?")
+_IN_GAME = re.compile(r"(Solo l’host|[2-6] giocatori) in partita\. (.+?)(?: Compagno più lontano a [0-9]+ unità\.)?")
 _SOLO = "Mod attive. Raduno e viaggio con E in attesa di ospiti."
 _GROUP = "Mod del gruppo attive."
 _CHECK = "Controlla in F8 • "

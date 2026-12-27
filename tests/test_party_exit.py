@@ -193,7 +193,7 @@ class ExitTests(unittest.TestCase):
         # Put the only open menu in slot five.
         s.memory[0x12004],s.memory[0x12010] = pri,s.guest
         self.assertIsNone(ex.inspect(self.steam)[1])
-        with patch.object(party_size,"_host",(s.pc,s.world,s.gri)):
+        with patch.object(party_size,"_host",((s.pc,s.world,s.gri),5)):
             ticket = self.preview()
             self.assertEqual(len(ticket.members),5)
             self.assertEqual(ticket.members[-1][0],s.guest)

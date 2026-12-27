@@ -110,7 +110,7 @@ class FifthDamageTests(unittest.TestCase):
                 self.assertIsNone(expr.AttributeOperand2)
         for run in (1,2):
             for champion in (0,1):
-                for count in range(1,6):
+                for count in range(1,7):
                     inputs = dict(zip(ATTRS,(count,champion,run)))
                     selected = [row.BaseValueIfTrue.BaseValueConstant for row in self.rows
                                 if all(matches(expr,inputs) for expr in row.Expressions)]
@@ -124,6 +124,14 @@ class FifthDamageTests(unittest.TestCase):
         self.tick()
         self.check(True)
         self.seat.active = False
+        self.tick()
+        self.check(False)
+
+    def test_monitor_sixth_uses_four_player_damage_and_reverts(self):
+        self.game.NumPlayers = self.game.MaxPlayers = self.game.EffectiveNumPlayers = 6
+        self.tick()
+        self.check(True)
+        self.game.MaxPlayers = 5
         self.tick()
         self.check(False)
 

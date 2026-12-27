@@ -121,7 +121,7 @@ def _player_metrics(pc, world):
             or (hasattr(world, "CommittedPersistentLevel") and not _level(world, True)[0])):
         return {}
     members = world.GRI.PRIArray
-    if not 1 <= len(members) <= 5:
+    if not 1 <= len(members) <= 6:
         return {}
     def identity(pri):
         # Two SDK wrappers can refer to the same player.

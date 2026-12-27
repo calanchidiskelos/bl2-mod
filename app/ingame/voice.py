@@ -74,7 +74,7 @@ def _roster(pc):
     game,gri = world.Game,world.GRI
     if (world.NetMode not in (0,2) or game.Class.Name!="WillowCoopGameInfo"
             or getattr(pc,"bReturningToMenu",False) or len(world.PreparingLevelNames)
-            or game.TravelCountdownTime or not 1<=len(gri.PRIArray)<=5
+            or game.TravelCountdownTime or not 1<=len(gri.PRIArray)<=6
             or game.NumPlayers!=len(gri.PRIArray) or (world.NetMode==0 and game.NumPlayers!=1)):
         raise ValueError
     host = _member(pc,world)

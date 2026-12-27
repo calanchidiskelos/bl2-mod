@@ -131,7 +131,7 @@ def _roster(s):
            and s._read(world + 0x370, 1) == b"\x02" and not s._uint(world + 0x284) & 0x80000, _HOST)
     gri = _obj(s, s._uint(world + 0x36C), "WillowGameReplicationInfo")
     _check(s._uint(gri + 0xE0) == world, _HOST)
-    start, count = _array(s, gri + 0x1C4, 2, 5)
+    start, count = _array(s, gri + 0x1C4, 2, 6)
     _check(party_size.valid_host_size(pc,world,gri,count),_HOST)
     players = s._unpack(f"{count}I", start)
     host = s._uint(pc + 0x194)

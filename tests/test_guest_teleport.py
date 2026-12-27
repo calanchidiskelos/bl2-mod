@@ -109,12 +109,12 @@ class GuestTravelTests(unittest.TestCase):
 
     def test_exact_english_commands_only(self):
         for action in ("","help","go","next","prev","list","list 2","quest","quest 2","echo",
-                       "team","team 2","ride 3","exit","fast","1","94","999"):
+                       "team","team 2","team 3","ride 3","exit","fast","1","94","999"):
             with self.subTest(action=action):
                 self.assertTrue(tp.Guests.is_command(("!tp "+action).rstrip()))
         self.assertTrue(self.tp.is_command(" \t!TP  QueSt\t2 "))
         for invalid in (None,42,"!tp;","!tp\n","!tp\t1\n","!tp\x00","!tp\u00a0list","!tp １２",
-                        "!tp ſast","!tp quest now","!tp help 1","!tp go 2","!tp team 3","!tp 1000",
+                        "!tp ſast","!tp quest now","!tp help 1","!tp go 2","!tp team 4","!tp 1000",
                         "!tp list 0","!tp 01","!tp next 2","!tp 1 x","!tp list"+" "*25,"!tp 1|say a",
                         "!tp lista","!tp aiuto","!tp alleati","!tp missioni","!tp uscite",
                         "!tp stazioni","!tp veicoli","BL2 Mod | !tp next"):
@@ -241,7 +241,7 @@ class GuestTravelTests(unittest.TestCase):
             player.Pawn.Location.Z = 80.
             player.Pawn.GetCollisionHeight = lambda:80.
             player.Pawn.GetCollisionRadius = lambda:40.
-        self.enterContext(patch.object(party_size,"_host",tp.lobby._identity(self.host)[:3]))
+        self.enterContext(patch.object(party_size,"_host",(tp.lobby._identity(self.host)[:3],5)))
         guest.bAwaitingRespawnDontSetCinematicMode = True
         def jump(dest,rotation,flag1,flag2):
             guest.Pawn.Location = dest
@@ -477,7 +477,7 @@ class GuestTravelTests(unittest.TestCase):
 
     def test_deep_pages_never_reuse_ally_numbers_or_authorize_hidden_entries(self):
         points = [replace(point(i,"echo"),label="Registrazione "*10+str(i)) for i in range(1,94)]
-        for page,expected in ((1,(1,2)),(10,(19,20)),(45,(89,90)),(46,(95,96)),(47,(97,))):
+        for page,expected in ((1,(1,2)),(10,(19,20)),(45,(89,90)),(46,(96,97)),(47,(98,))):
             self.guest.TeamMessage.reset_mock()
             self.send(f"!tp echo {page}")
             self.finish(*points)
@@ -497,6 +497,20 @@ class GuestTravelTests(unittest.TestCase):
         self.send("!tp 97")
         self.assertFalse(self.queue)
         self.guest.TeleportPlayer.assert_not_called()
+
+    def test_third_page_reaches_last_of_five_allies(self):
+        self.walking_party()
+        for x in (4000,5300,6600):
+            extra = make_player(self.world,x)
+            extra.Pawn.Physics = 1
+            extra.Pawn.Location.Z = 80.
+            extra.Pawn.GetCollisionHeight = lambda:80.
+            extra.Pawn.GetCollisionRadius = lambda:40.
+        self.enterContext(patch.object(party_size,"_host",None))
+        party_size.authorize(tp.lobby._identity(self.host)[:3],6)
+        self.send("!tp team 3")
+        self.finish()
+        self.assertIn("95 -",self.last_text())
 
     def test_ally_second_page_has_its_own_numbers_and_authorization(self):
         self.walking_party()

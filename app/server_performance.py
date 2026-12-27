@@ -42,7 +42,7 @@ def _validated(data,now):
                                     "raccolta","menu e rianimazione","grado duro","monitor")
                 and _number(data.get("section_ms"),data["frame_mod_ms"])):
             clean.update(section=data["section"],section_ms=data["section_ms"])
-    for key,limit in (("players",5),("ai",256),("ping_ms",1020),("worker_ms",120000)):
+    for key,limit in (("players",6),("ai",256),("ping_ms",1020),("worker_ms",120000)):
         value = data.get(key)
         if _number(value,limit) and (key=="worker_ms" or type(value) is int):
             clean[key] = value

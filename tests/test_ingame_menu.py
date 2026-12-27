@@ -64,7 +64,7 @@ class NativeMenuTests(unittest.TestCase):
         self.assertIn("PARZIALE",page.buttons[0])
         self.assertIn("Blu+",page.message)
         self.assertIn("Blu+",page.tips[0])
-        self.click("Nemici e bottino")
+        self.click("Nemici ×3 e bottino")
         self.request.assert_called_once_with("farm",None)
         page = self.answer("farm",farm=False)
         self.assertIn("OFF",page.buttons[0])
@@ -99,7 +99,7 @@ class NativeMenuTests(unittest.TestCase):
                 self.assertNotIn("Conferma",page.buttons)
                 self.request.assert_not_called()
             self.start(role)
-            for name in ("Nemici e bottino","Raduno con un giocatore","Deathtrap"):
+            for name in ("Nemici ×3 e bottino","Raduno con un giocatore","Deathtrap"):
                 page = self.click(name)
                 self.assertEqual(page.title,"Non disponibile")
                 self.request.assert_not_called()
@@ -166,7 +166,7 @@ class NativeMenuTests(unittest.TestCase):
                 self.request.assert_called_with("party_tp",False)
                 coop = self.display(self.answer("party_tp",role,hosting=True,fifth=True))
                 self.assertEqual(coop.buttons[3],"Teleport per tutti  ·  OFF")
-                self.assertEqual(coop.buttons[:2],("Host permanente  ·  ON","Quinto giocatore  ·  ON"))
+                self.assertEqual(coop.buttons[:2],("Host permanente  ·  ON","Posti extra  ·  ON"))
 
     def test_commands_only_f8_five_four_five_is_separate_from_teleport(self):
         self.start("host",party_tp=True)
@@ -250,7 +250,7 @@ class NativeMenuTests(unittest.TestCase):
         self.request.assert_not_called()
 
     def test_guest_cannot_arm_permanent_host_or_fifth_slot_from_f8(self):
-        for index,label in enumerate(("Host permanente","Quinto giocatore")):
+        for index,label in enumerate(("Host permanente","Posti extra")):
             with self.subTest(label=label):
                 home = self.start("guest")
                 self.assertEqual(home.buttons[4],"Missioni e gestione mod")
@@ -300,15 +300,15 @@ class NativeMenuTests(unittest.TestCase):
         self.assertIn("armi bianche e verdi",page.tips[0])
         self.assertIn("dal blu in su",page.tips[0])
         self.assertIn("Bottino casuale extra",page.tips[0])
-        self.assertEqual(page.buttons[:3],("Nemici e bottino ×3  ·  OFF","Raduno con un giocatore  ·  OFF",
+        self.assertEqual(page.buttons[:3],("Nemici ×3 e bottino ×2  ·  OFF","Raduno con un giocatore  ·  OFF",
                                            "Deathtrap ×100  ·  OFF"))
-        self.click("Nemici e bottino")
-        self.request.assert_called_once_with("farm",ui.FarmSettings(3,3,True,True,True))
+        self.click("Nemici ×3 e bottino")
+        self.request.assert_called_once_with("farm",ui.FarmSettings(3,2,True,True,True))
         self.assertEqual(self.m.awaiting,"farm")
         self.assertNotIn("Conferma",self.m.page.buttons)
         page = self.display(self.answer("farm","solo",farm=True))
-        self.assertEqual(page.buttons[0],"Nemici e bottino ×3  ·  ON")
-        self.click("Nemici e bottino")
+        self.assertEqual(page.buttons[0],"Nemici ×3 e bottino ×2  ·  ON")
+        self.click("Nemici ×3 e bottino")
         self.request.assert_called_with("farm",None)
         page = self.display(self.answer("farm","solo",farm=False))
         self.assertTrue(page.buttons[0].endswith("OFF"))
@@ -327,7 +327,7 @@ class NativeMenuTests(unittest.TestCase):
         self.request.assert_not_called()
         self.start(line="bl2 farm on")
         self.click("Conferma")
-        self.request.assert_called_once_with("farm",ui.FarmSettings())
+        self.request.assert_called_once_with("farm",ui.FarmSettings(loot=2))
         self.start(line="bl2 farm off",farm=True)
         self.request.assert_not_called()
         self.click("Conferma")

@@ -26,6 +26,7 @@ from . import container_loot
 from .container_loot import ContainerLoot
 from .dialog_skip import DialogSkip
 from .enemy_drops import EnemyDrops
+from .menu import _FARM
 from . import arena_gather, hosting, guest_teleport
 from .hosting import Hosting
 from .lobby import Lobby
@@ -241,7 +242,7 @@ class Runtime:
         self._containers = ContainerLoot(weak)
         self._sharing_seen = set()
         self._next_credit = {}
-        self._enemy_drops = EnemyDrops()
+        self._enemy_drops = EnemyDrops(base=_FARM.loot)
         self._drop_rules = None
         self._entry = None
         self._collect_for = None
@@ -454,6 +455,8 @@ class Runtime:
                    (not job.enable or not self._interrupt.is_set()),"Richiesta lobby scaduta.")
             job.message = self.lobby.toggle(get_pc(),job.enable,expected=job.expected,
                                             separate_host=job.separate_host)
+            if job.separate_host:
+                return job.message
         except Exception as exc:
             job.error = _message(exc)
         finally:
@@ -1012,7 +1015,7 @@ class Runtime:
             _check(isinstance(value,_ServerJob) and self._hosting and not self._hosting.waiting_until,
                    "Recupero sospeso. Verifica Host permanente.")
         party_stamp = None
-        separate_host = action=="fifth" and isinstance(value,_ServerJob) and self._hosting is not None
+        separate_host = action=="fifth" and isinstance(value,_ServerJob)
         if isinstance(value,_ServerJob):
             stamp,ready = hosting._identity(data)
             _check(ready and stamp[:4]==value.identity and monotonic()-pressed<5.,

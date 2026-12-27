@@ -57,7 +57,7 @@ def _roster(pc):
         key = owner._get_address()
         _require(key and key not in owners)
         owners[key] = owner
-    _require(owners.get(pc._get_address())==pc and 1<=len(owners)<=5
+    _require(owners.get(pc._get_address())==pc and 1<=len(owners)<=6
              and game.NumPlayers==len(owners) and (world.NetMode==2 or len(owners)==1))
     return manager,owners
 

@@ -1,4 +1,4 @@
-"""Extend only the four-player damage branches while the fifth seat is open."""
+"""Extend only the four-player damage branches while extra seats are open."""
 from time import monotonic
 
 from .lobby import _identity
@@ -10,9 +10,9 @@ _ATTRS = ("D_Attributes.GameProperties.NumberOfPlayers",
           "D_Attributes.Balance.PlayThroughCount")
 _EQUAL, _AT_LEAST = 0, 5  # Engine.AttributeExpression.EComparisonOperator
 _ROWS = (3,7,11,15)
-_ON = "Danni nemici · verificate le quattro regole per il quinto posto."
+_ON = "Danni nemici · verificate le quattro regole per i posti extra."
 _OFF = "Danni nemici · correzione del quinto posto disattivata."
-_WAIT = "Danni nemici · tabella per cinque non confermata."
+_WAIT = "Danni nemici · tabella per i posti extra non confermata."
 _RETRY = "Danni nemici · ripristino da verificare."
 
 
@@ -124,8 +124,9 @@ class FifthDamage:
                 return self._report(_OFF)
             pc = get_pc()
             game = pc.WorldInfo.Game
-            if (_identity(pc)!=session or game.MaxPlayers!=5 or not 1<=game.NumPlayers<=5
-                    or game.EffectiveNumPlayers>5 or pc.bReturningToMenu):
+            if (_identity(pc)!=session or game.MaxPlayers not in (5,6)
+                    or not 1<=game.NumPlayers<=game.MaxPlayers
+                    or game.EffectiveNumPlayers>game.MaxPlayers or pc.bReturningToMenu):
                 raise ValueError
             if len(pc.WorldInfo.PreparingLevelNames):
                 return

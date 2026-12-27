@@ -22,7 +22,7 @@ _ROLES = {"solo":"In singolo", "host":"Host", "guest":"Ospite"}
 _HOST = "Solo l’host con almeno un compagno può usare questa funzione."
 _SOLO = "Entra in una mappa a piedi, in singolo o da host."
 _GROUP = "La modifica riguarda tutta la squadra."
-_FARM = FarmSettings(enemies=3, loot=3, randomize=True, variants=True, collect=True)
+_FARM = FarmSettings(enemies=3, loot=2, randomize=True, variants=True, collect=True)
 _ROBOT = Tuning(100,100,10)
 _STOPS = (("Uscite e stazioni", {"exit","fast"}), ("Catch-A-Ride", {"ride"}))
 _HELP = ("bl2 stato   ·   bl2 loot   ·   bl2 registro\n"
@@ -192,7 +192,7 @@ class Menu:
     def _who(self):
         s = self.state
         return "  ·  ".join(filter(None,(_ROLES.get(s.role,"Menu o caricamento"),s.character,
-                                       "Host permanente" if s.hosting else "","5 posti" if s.fifth else "")))
+                                       "Host permanente" if s.hosting else "","Posti extra" if s.fifth else "")))
 
     def _main(self):
         s = self.state
@@ -208,12 +208,12 @@ class Menu:
         if s.farm_warning:
             hint = s.farm_warning
         return self._page("BL2 Mod",self._who()+"\n"+hint,[
-            ("Nemici e bottino ×3  ·  "+_farm_flag(s),partial(self._toggle,"farm",None if s.farm else _FARM)),
+            ("Nemici ×3 e bottino ×2  ·  "+_farm_flag(s),partial(self._toggle,"farm",None if s.farm else _FARM)),
             ("Raduno con un giocatore  ·  "+_flag(s.gate),partial(self._toggle,"gate",not s.gate)),
             ("Deathtrap ×100  ·  "+_flag(robot),partial(self._toggle,"robot",None if robot else _ROBOT)),
             ("Spostamenti",self._movement),("Missioni e gestione mod",self._more)],
             shortcuts=s.role in ("solo","host") and not (s.farm_warning or (gate_notice and not s.gate)),tips=(
-                s.farm_warning or "Nemici e risorse da ×3 a ×7. Bonus per élite e Badass. Raccolta a 360°. "
+                s.farm_warning or "Nemici ×3–×7 e bottino ×2–×7. Bonus per élite e Badass. Raccolta a 360°. "
                 "Bottino casuale extra. Anche armi bianche e verdi, altro equipaggiamento dal blu in su.",
                 ("Spegnendo il raduno disattivi anche Host permanente." if s.hosting and s.gate else "") or
                 (s.gate_note if s.gate else "") or "Basta un giocatore. BL2 ricontrolla anche un compagno già dentro la zona. "
@@ -249,16 +249,16 @@ class Menu:
             "Visualizza le offerte, cerca le missioni ignote o attiva l’accettazione durante i dialoghi.",
             "Gestisci i bonus del Grado Duro e controlla le mod attive, il bottino e le ultime operazioni.",
             "Disattiva le modifiche in corso. Le missioni già accettate restano nel diario.",
-            "Gestisci l’host permanente, il quinto posto, il teleport degli ospiti e la chat.",
+            "Gestisci l’host permanente, i posti extra, il teleport degli ospiti e la chat.",
             "Salta le battute dei personaggi e le comunicazioni ECHO durante il gioco. I filmati restano attivi."))
 
     def _coop(self):
         s = self.state
         detail = "\n".join(filter(None,(s.hosting_note,s.fifth_note)))
         return self._page("Cooperativa",detail or
-            "Solo l’host può attivare le mod. Il quinto posto è sperimentale.",[
+            "Solo l’host può attivare le mod. Posti sperimentali · 5 a mano, 6 col Monitor.",[
             ("Host permanente  ·  "+_flag(s.hosting),partial(self._instant,"hosting",not s.hosting,self._coop)),
-            ("Quinto giocatore  ·  "+_flag(s.fifth),partial(self._instant,"fifth",not s.fifth,self._coop)),
+            ("Posti extra  ·  "+_flag(s.fifth),partial(self._instant,"fifth",not s.fifth,self._coop)),
             ("Silenzia voce  ·  "+_flag(s.voice_muted),partial(self._instant,"voice_muted",not s.voice_muted,self._coop)),
             ("Teleport per tutti  ·  "+_flag(s.party_tp),partial(self._instant,"party_tp",not s.party_tp,self._coop)),
             ("Chat · Solo comandi  ·  "+_flag(s.commands_only),
@@ -276,7 +276,7 @@ class Menu:
     def _status(self):
         s = self.state
         text = (self._who()+f"   ·   Silenzia voce {_flag(s.voice_muted)}"
-                f"\nNemici e bottino ×3 {_farm_flag(s)}   ·   Raduno con un giocatore {_flag(s.gate)}"
+                f"\nNemici ×3 e bottino ×2 {_farm_flag(s)}   ·   Raduno con un giocatore {_flag(s.gate)}"
                 f"   ·   Teleport per tutti {_flag(s.party_tp)}"
                 f"\nMissioni automatiche {_flag(s.missions)}   ·   Viaggio con E {_flag(s.exit_key)}"
                 f"   ·   Salta dialoghi {_flag(s.dialog_skip)}"
@@ -360,11 +360,11 @@ class Menu:
     def _farm_switch(self,enable):
         if enable==self.state.farm:
             return self._notice("Nemici e bottino","Lo stato richiesto è già impostato.",self._main)
-        text = ("Nemici e bottino ×3 con varianti, raccolta delle risorse e bottino casuale extra. "
+        text = ("Nemici ×3 e bottino ×2 con varianti, raccolta delle risorse e bottino casuale extra. "
                 "Anche armi bianche e verdi, altro equipaggiamento dal blu in su.\n"
                 "Backup dei personaggi locali prima dell’attivazione.")
         if self.state.role=="host":
-            text += " "+_GROUP+" ×6 in quattro, ×7 in cinque."
+            text += " "+_GROUP+" Bottino +1 per giocatore, fino a ×7 in sei."
         return self._confirm("farm",_FARM if enable else None,
             "Attivare Nemici e bottino?" if enable else "Disattivare Nemici e bottino?",
             text if enable else "Ripristina le regole del gioco per i prossimi rilasci.",self._main)

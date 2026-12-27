@@ -179,7 +179,14 @@ class SharedHostTests(unittest.TestCase):
                     self.assertEqual(count,connected)
                     self.assertEqual([live.group_multiplier(base,count) for base in (1,2,3)],expected)
             with self.assertRaises(PatchError):
-                live.group_multiplier(3,6)
+                live.group_multiplier(3,7)
+            with patch.dict(s.memory,{s.gri+0x1C8:6}):
+                self.denied()
+                party_size.authorize((s.pc,s.world,s.gri),6)
+                count = live.party_size(s,self.player)
+                self.assertEqual(count,6)
+                self.assertEqual([live.group_multiplier(base,count) for base in (1,2,3)],[1,7,7])
+                party_size.authorize((s.pc,s.world,s.gri))
             for offset,value in ((s.gri+0x1C8,6),(s.gri+0x1CC,4),(s.world+0x370,3),
                                  (0x12010,s.pri),(s._uint(0x12010)+0x1C4,0x100)):
                 with self.subTest(field=offset),patch.dict(s.memory,{offset:value}):
