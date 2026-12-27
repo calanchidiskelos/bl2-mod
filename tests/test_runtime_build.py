@@ -113,8 +113,11 @@ assert not workers()
 assert sdk.hooks.remove_hook.call_count == sdk.hooks.add_hook.call_count-1 > 0
 assert not sdk.commands.remove_command.called
 sdk.reset_mock()
-sdk.hooks.add_hook.side_effect = None
+# The real adapter may return False for the first subscription and still
+# deliver the PRE callback several seconds later on the game thread.
+sdk.hooks.add_hook.side_effect = lambda event,phase,ident,fn: ident != "bl2_mod.start"
 ui = startup()
+sdk.logging.info.assert_any_call("BL2 Mod | Attendo il primo fotogramma di gioco.")
 sdk.logging.error.assert_not_called()
 try:
     assert len(workers())==1

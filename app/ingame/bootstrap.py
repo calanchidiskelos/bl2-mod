@@ -53,8 +53,11 @@ class _Launch:
 
     def __init__(self, api):
         self.api = api
+        # During early startup BL2 can queue the callback before the target
+        # function exists. A false return alone does not mean it was rejected.
+        # Only begin() can confirm delivery. The Monitor supervises its timeout.
         if not hooks.add_hook(*_FIRST_FRAME, self.begin):
-            raise RuntimeError("Evento di avvio non disponibile.")
+            logging.info("BL2 Mod | Attendo il primo fotogramma di gioco.")
 
     def begin(self, obj, args, ret, func):
         if self.attempted:
