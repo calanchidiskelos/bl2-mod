@@ -981,7 +981,7 @@ class EnemyDropTests(unittest.TestCase):
 
     def test_server_resources_from_two_to_seven_with_normal_drop_untouched(self):
         from ingame.menu import _FARM
-        self.assertEqual((_FARM.loot, _FARM.enemies), (2,3))
+        self.assertEqual((_FARM.loot, _FARM.enemies), (2,2))
         self.enterContext(patch.object(party_size,"_host",None))
         party_size.authorize((self.pc.addr,self.world.addr,self.world.GRI.addr),6)
         drops = d.EnemyDrops(base=_FARM.loot)
