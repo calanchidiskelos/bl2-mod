@@ -18,6 +18,23 @@ _TAIL = (("p95_ms", "P95", " ms"), ("p99_ms", "P99", " ms"), ("over33", "Oltre 3
 _WORK = (("deaths", "Morti rilevate", ""), ("pending_loot", "Picco bonus in attesa", ""),
          ("ai_spawns", "Comparse IA", ""), ("ai_spawn_peak", "Picco IA per fotogramma", ""),
          ("scan_ms", "Ricerca gruppi", " ms"), ("worker_ms", "Ciclo in background", " ms"))
+_MATCH = (("Squadra", (("playing", "Ospiti attivi"), ("kills", "Uccisioni confermate"),
+                      ("second_wind", "Second Wind"), ("revive", "Rianimazioni ricevute"),
+                      ("travel_ok", "Teleport riusciti"), ("travel_fail", "Teleport falliti"))),
+          ("Raccolta automatica", (("pickup_attempts", "Tentativi"), ("pickups", "Raccolte confermate"),
+                                    ("collected", "Attribuite ai giocatori"), ("reserve_used", "Da riserva"),
+                                    ("shared_attempts", "Tentativi di condivisione"),
+                                    ("shared", "Benefici altrui a campione"))))
+_BONUS = (("Bottino bonus", (("bosses", "Boss idonei"), ("bonus_resources", "Risorse aggiunte"),
+                           ("gear_blue", "Da tabella blu"), ("gear_purple", "Da tabella viola"))),
+          ("Equipaggiamento bonus", (("gear_weapons", "Armi"), ("gear_launchers", "    di cui lanciarazzi"),
+                                     ("gear_shields", "Scudi"), ("gear_grenades", "Mod granate"),
+                                     ("gear_mods", "Mod di classe"), ("gear_relics", "Reliquie"))))
+_SERVICES = {"teleport": "Teleport", "lobby": "Lobby", "damage": "Danni", "travel": "Viaggio",
+             "quest": "Missioni", "gate": "Raduno", "dialog": "Dialoghi", "loot": "Raccolta",
+             "revive": "Rianimazione", "voice": "Voce", "rank": "Grado Duro", "bonus": "Bottino bonus"}
+_FAULTS = {1: ("In pausa", GOLD), 2: ("In pausa", GOLD), 3: ("Sospeso", RED), 4: ("Verifica", RED)}
+_MODULES = {"enemies": "nemici", "loot": "bottino", "chance": "rilascio standard", "collect": "raccolta"}
 
 
 def _number(value, digits=0, unit=""):
@@ -35,6 +52,31 @@ def _guest_rows(pings):
             yield "—", "—"
         else:
             yield _number(pair[0], 0, " ms"), _number(pair[1], 0, " ms")
+
+
+def _service_rows(report):
+    # A missing reading must never look like successful execution in 0 ms.
+    costs, faults = report.get("costs", {}), report.get("faults", {})
+    for key in _SERVICES:
+        value = _number(costs.get(key), 2)
+        status = _FAULTS.get(faults.get(key))
+        if status is None:
+            status = ("OK", GREEN) if value != "—" and "faults" in report else ("—", DIM)
+        yield key, value, *status
+
+
+def _match_notice(report):
+    warnings = []
+    missing = [name for key, name in _MODULES.items() if key in report.get("missing", ())]
+    if missing:
+        warnings.append("Moduli mancanti  ·  " + ", ".join(missing))
+    if 4 in report.get("faults", {}).values():
+        warnings.append("Verifica  ·  Ripristino da controllare")
+    if warnings:
+        return "     /     ".join(warnings), GOLD
+    if not any(key in report for key in ("stats", "costs", "faults", "playing", "errors", "recoveries")):
+        return "In attesa delle statistiche della partita.", DIM
+    return "Totali dall’avvio delle mod. I picchi si riferiscono all’ultimo intervallo di 10 s. Il trattino indica un dato assente.", DIM
 
 
 @dataclass(frozen=True)
@@ -258,14 +300,14 @@ class Panel:
         self.system.pack(fill="x", pady=(px(3), 0))
 
         self.pages, self.tabs = [], []
-        for i, title in enumerate(("Andamento", "Rete e mod", "Scatti", "Registro")):
+        for i, title in enumerate(("Andamento", "Rete e mod", "Scatti", "Registro", "Partita")):
             page = tk.Frame(body, bg=BG)
             page.place(relwidth=1, relheight=1)
             self.pages.append(page)
             tab = button(nav, title, lambda n=i: self._show_page(n))
             tab.pack(side="left", padx=(0, px(6)))
             self.tabs.append(tab)
-        overview, details, incidents, history = self.pages
+        overview, details, incidents, history, match = self.pages
         self._show_page(0)
         self.reason = label(overview, color=GOLD, bold=True)
         self.reason.configure(wraplength=px(930), height=2)
@@ -353,6 +395,51 @@ class Panel:
                               "100 misure. Le attività concomitanti sono indizi da verificare.")
         self.rows = self.incidents = ()
         self.parsed = {}
+        self._match_layout(match, px, label, cells)
+
+    def _match_layout(self, parent, px, make_label, cells):
+        def label(*args, **kwargs):
+            widget = make_label(*args, **kwargs)
+            widget.configure(bd=0)
+            return widget
+
+        self.match_notice = label(parent, size=14)
+        self.match_notice.pack(side="bottom", fill="x", pady=(px(6), 0))
+        grid = tk.Frame(parent, bg=BG)
+        grid.pack(fill="both", expand=True)
+        team, bonus, services = cells(grid, ("", "", ""), True)
+        self.match_counts, self.match_services = {}, {}
+        self.match_snapshot = None
+        for card, groups in ((team, _MATCH), (bonus, _BONUS)):
+            card.columnconfigure(0, weight=1)
+            row = 0
+            for title, fields in groups:
+                label(card, title, 16, TEXT, True).grid(row=row, column=0, columnspan=2, sticky="w",
+                                                        pady=(px(7) if row else 0, px(3)))
+                row += 1
+                for key, text in fields:
+                    card.rowconfigure(row, weight=1)
+                    label(card, text, 14).grid(row=row, column=0, sticky="w")
+                    value = label(card, size=14, color=TEXT, bold=True)
+                    value.grid(row=row, column=1, sticky="e")
+                    self.match_counts[key] = value
+                    row += 1
+        hint = label(bonus, "Le tabelle indicano la fonte del bonus.\nLa rarità effettiva può variare.", 13)
+        hint.grid(row=row, column=0, columnspan=2, sticky="w", pady=(px(7), 0))
+        services.columnconfigure(0, weight=1)
+        label(services, "Servizio", 16, TEXT, True).grid(row=0, column=0, sticky="w")
+        label(services, "Picco (ms)", 14).grid(row=0, column=1, sticky="e")
+        label(services, "Stato", 14).grid(row=0, column=2, sticky="e", padx=(px(13), 0))
+        for row, (key, name) in enumerate(_SERVICES.items(), 1):
+            services.rowconfigure(row, weight=1)
+            label(services, name, 14).grid(row=row, column=0, sticky="w")
+            value = label(services, size=14, color=TEXT, bold=True)
+            value.grid(row=row, column=1, sticky="e")
+            status = label(services, size=14, bold=True)
+            status.grid(row=row, column=2, sticky="e", padx=(px(13), 0))
+            self.match_services[key] = value, status
+        self.service_totals = label(services, size=14, color=TEXT, bold=True)
+        self.service_totals.grid(row=len(_SERVICES)+1, column=0, columnspan=3, sticky="w", pady=(px(7), 0))
 
     def _show_page(self, selected):
         self.pages[selected].lift()
@@ -412,7 +499,28 @@ class Panel:
                 ms = duration if text != "—" else 0
                 bar.configure(bg=RED if ms >= 16.67 else GOLD if ms >= 8 else GREEN)
                 bar.place(relheight=1, relwidth=min(1., ms/16.67))
+        self._render_match(report)
         self._history(rows or ("Nessuna misura registrata.",))
+
+    def _render_match(self, report):
+        # Validated reports are immutable between game samples. Avoid touching
+        # the new widgets on each one-second CPU and memory poll.
+        if report == self.match_snapshot:
+            return
+        stats = report.get("stats", {})
+        for key, widget in self.match_counts.items():
+            self._set(widget, _number((report if key == "playing" else stats).get(key)))
+        for key, duration, state, color in _service_rows(report):
+            value, indicator = self.match_services[key]
+            self._set(value, duration)
+            if indicator["text"] != state:
+                indicator.configure(text=state, fg=color)
+        self._set(self.service_totals, "Errori " + _number(report.get("errors"))
+                  + " · Riprese " + _number(report.get("recoveries")))
+        text, color = _match_notice(report)
+        if self.match_notice["text"] != text:
+            self.match_notice.configure(text=text, fg=color)
+        self.match_snapshot = report
 
     def _history(self, rows):
         if rows == self.rows:

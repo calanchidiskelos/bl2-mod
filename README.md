@@ -2,13 +2,21 @@
 
 Menu interno sperimentale per **Borderlands 2 su Steam, Windows, build 9218157**. Sul PC che ospita la partita usa **BL2 Mod Server 0.8.46**. Per l’installazione standard sul PC di gioco resta disponibile la **0.8.11**. Le due versioni hanno strumenti di aggiornamento separati.
 
-## SDK BL2 Mod · anteprima 0.9.3
+## SDK BL2 Mod · anteprima 0.9.4
 
-Il Monitor 0.9.3 richiede **cinque posti totali**, con quattro ospiti nella squadra principale e l’host in una squadra separata. La versione stabile servita dall’Updater resta la 0.8.46. Le indicazioni sul profilo a cinque posti e sul driver si riferiscono all’anteprima.
+Il Monitor 0.9.4 richiede **cinque posti totali**, con quattro ospiti nella squadra principale e l’host in una squadra separata. La versione stabile servita dall’Updater resta la 0.8.46. Le indicazioni sul profilo a cinque posti e sul driver si riferiscono all’anteprima.
 
 Il [driver nativo](native/SDK.md) gestisce le registrazioni delle mod e la consegna ai gestori. UnrealSDK fornisce ancora le chiamate sincrone del motore, la console interna e gli oggetti di gioco. Per abilitare il driver sul server, estrai la [console 0.3.0](native/README.md) in `%LOCALAPPDATA%\Programs\BL2 Mod\Indipendente\0.3.0` prima di avviare il gioco. Il server controlla l’hash della DLL a 32 bit. Se manca o non è valida, conserva il collegamento precedente. Cerca **Driver nativo 1 attivo** nel registro di gioco per verificare il caricamento.
 
 **Verifica.cmd** controlla le registrazioni fuori dalla partita. **Collegamento.cmd** confronta il profilo attivo con quello a cinque posti e controlla i nomi delle funzioni dichiarate dal gioco in sola lettura. La presenza di una funzione non certifica la consegna dell’evento. I moduli attivi della console senza UnrealSDK richiedono una sessione separata con al massimo quattro partecipanti.
+
+### Novità della 0.9.4
+
+In **Prestazioni → Partita** trovi i totali dall’avvio delle mod e i picchi dei singoli controlli nell’ultimo intervallo. I contatori riguardano gli eventi osservabili dal server. Un boss entra nel conteggio se è idoneo al bonus. Blu e viola indicano la tabella di provenienza. Un lanciarazzi conta anche fra le armi. Le raccolte confermate richiedono che BL2 attribuisca ancora il pacco al giocatore al momento del controllo. Gli aumenti degli alleati sono misurati a campione per categoria, al massimo ogni cinque secondi.
+
+Lo stato **OK** indica che il controllo periodico ha risposto senza eccezioni. Controlla l’attivazione delle mod separatamente con `!mods` o nel Monitor. In caso di errore il server isola il servizio interessato. Riprende i controlli dopo 2 e poi 8 secondi. Al terzo errore ravvicinato o se il ripristino fallisce, li sospende fino al riavvio. Le richieste di salto e l’accettazione di missioni restano operazioni singole. Per i raduni compatibili caricati a partita in corso, il server può chiedere a BL2 di ricontrollare una presenza già rilevata nell’area. I requisiti della missione restano in vigore.
+
+**Bottino bonus.** Per i nemici con molta salute il riferimento privilegia gli avversari comuni di pari livello. Quando l’host è separato, la stima di riserva considera gli ospiti idonei. Dal livello 12 le tabelle compatibili possono variare la categoria dopo due bonus uguali e favorire un lanciarazzi dopo sette bonus senza. La prima risorsa extra dà priorità alle cure con salute fino al 40% o ai razzi con munizioni fino al 25%, verificando a turno le necessità dei giocatori. Restano esclusi gli oggetti di missione.
 
 ## Server su un secondo PC
 
@@ -16,7 +24,7 @@ Il [driver nativo](native/SDK.md) gestisce le registrazioni delle mod e la conse
 
 ### Prestazioni in cooperativa
 
-Nell’anteprima 0.9.3 apri **Prestazioni** per confrontare gli ultimi campioni. Il grafico mostra FPS, massimi e P99. Il P99 è la durata entro cui si è concluso il 99% dei fotogrammi, arrotondata al mezzo millisecondo superiore. **Rete e mod** mostra il ping per posto anonimo e la differenza assoluta rispetto al campione precedente. Il trattino indica una misura assente. La variazione tra due letture non misura la perdita di pacchetti. I nomi degli ospiti e gli indirizzi restano fuori dal registro.
+Nell’anteprima 0.9.4 apri **Prestazioni** per confrontare gli ultimi campioni. Il grafico mostra FPS, massimi e P99. Il P99 è la durata entro cui si è concluso il 99% dei fotogrammi, arrotondata al mezzo millisecondo superiore. **Rete e mod** mostra il ping per posto anonimo e la differenza assoluta rispetto al campione precedente. Il trattino indica una misura assente. La variazione tra due letture non misura la perdita di pacchetti. I nomi degli ospiti e gli indirizzi restano fuori dal registro.
 
 Il server valuta il carico ogni secondo. Sotto 58 FPS o con almeno tre fotogrammi oltre 33 ms in un secondo riduce il lavoro differibile. Sotto 50 FPS o con almeno tre fotogrammi oltre 50 ms applica il livello più prudente. Attende due rilevazioni consecutive prima di salire e cinque per scendere di un livello. Le verifiche di accesso, le rianimazioni e i viaggi continuano. Il Monitor registra anche le pause da 1,5 secondi nella stessa mappa durante il campionamento, separandole dalle misure dei normali fotogrammi.
 
@@ -32,7 +40,7 @@ Nel registro di **Prestazioni**, «monitor» misura il controllo di sessione sul
 
 ### Pulizia automatica della memoria
 
-La 0.9.3 suddivide i controlli delle cache in tre passaggi sotto carico. Se tre picchi oltre 33 ms si ripetono a un minuto di distanza nella stessa mappa, evita di eseguire questa pulizia nei 750 ms prima e dopo il successivo picco previsto. La ricorrenza non identifica automaticamente la causa. Il timer di pulizia di BL2 e i file originali del gioco restano invariati.
+La 0.9.4 suddivide i controlli delle cache in tre passaggi sotto carico. Se tre picchi oltre 33 ms si ripetono a un minuto di distanza nella stessa mappa, evita di eseguire questa pulizia nei 750 ms prima e dopo il successivo picco previsto. La ricorrenza non identifica automaticamente la causa. Il timer di pulizia di BL2 e i file originali del gioco restano invariati.
 
 Durante la partita la mod libera gradualmente i dati scaduti dei comandi di teleport, i riferimenti deboli ai nemici scomparsi e i promemoria scaduti della raccolta. Conserva gli arrivi in corso, le prenotazioni valide, le protezioni contro i premi doppi e i dati necessari ai ripristini. La pulizia riguarda la memoria privata delle mod. Non rimuove oggetti dalla mappa, non anticipa la scadenza delle risorse di BL2 e non forza una raccolta globale della memoria.
 
@@ -176,17 +184,17 @@ In **Strage di banditi**, se attivi il raduno dopo un ingresso rifiutato, BL2 Mo
 | 4 | ×2 | 2 |
 | 5 | ×2 | 2 |
 
-Il profilo Server 0.9.3 conta anche l’host. I moltiplicatori di nemici e bottino compatibili restano entrambi a ×2, indipendentemente dal numero di ospiti. Il gioco può già variare i valori di partenza. Se raddoppiano sia i nemici sia le risorse per ciascuno, si possono ottenere quattro volte le risorse complessive. Il totale comprende il rilascio normale. Il bonus di rarità per salute resta separato. Gli oggetti di missione sono esclusi.
+Il profilo Server 0.9.4 conta anche l’host. I moltiplicatori di nemici e bottino compatibili restano entrambi a ×2, indipendentemente dal numero di ospiti. Il gioco può già variare i valori di partenza. Se raddoppiano sia i nemici sia le risorse per ciascuno, si possono ottenere quattro volte le risorse complessive. Il totale comprende il rilascio normale. Il bonus di rarità per salute resta separato. Gli oggetti di missione sono esclusi.
 
 La mod applica il moltiplicatore agli incontri comuni riconosciuti, anche misti con Badass. Esclude boss, unici e incontri di missione riconosciuti. Il gioco può limitare i nemici simultanei, gli spazi delle casse e le rarità disponibili al livello corrente. Aumentare sia i nemici sia le estrazioni può generare molto bottino e ridurre le prestazioni.
 
-**Rinforzi graduali sul server.** Il moltiplicatore aumenta il limite totale di ciascun gruppo compatibile. La quota di nemici simultanei parte da quella di BL2. A gruppo attivo e con i posti occupati, la mod apre al massimo un posto aggiuntivo per controllo, a distanza di almeno un secondo. Un controllo in ritardo non accumula posti arretrati. BL2 conserva le proprie ondate, i passaggi fra calma e allerta e la scelta dei punti di comparsa. Le ondate del gioco possono ancora iniziare insieme. Nella 0.9.3 la mod distribuisce i posti extra fra i gruppi in attesa, al massimo uno ogni 1, 1,5 o 2,5 secondi in base al carico. La ricerca dei nuovi gruppi in gioco procede a blocchi e può richiedere più cicli.
+**Rinforzi graduali sul server.** Il moltiplicatore aumenta il limite totale di ciascun gruppo compatibile. La quota di nemici simultanei parte da quella di BL2. A gruppo attivo e con i posti occupati, la mod apre al massimo un posto aggiuntivo per controllo, a distanza di almeno un secondo. Un controllo in ritardo non accumula posti arretrati. BL2 conserva le proprie ondate, i passaggi fra calma e allerta e la scelta dei punti di comparsa. Le ondate del gioco possono ancora iniziare insieme. Nella 0.9.4 la mod distribuisce i posti extra fra i gruppi in attesa, al massimo uno ogni 1, 1,5 o 2,5 secondi in base al carico. Con l’host nella squadra separata, la 0.9.4 moltiplica l’intervallo per 2, 1,6, 1,35, 1,15 o 1 con rispettivamente zero, uno, due, tre o quattro ospiti attivi. Se manca un campione recente usa il solo carico. Il totale ×2 resta invariato. La ricerca dei nuovi gruppi in gioco procede a blocchi e può richiedere più cicli.
 
 Durante un cambio mappa, **IN ATTESA** indica che BL2 Mod aspetta la nuova zona per un massimo di un minuto. Il pannello mostra **PARZIALE** quando una funzione è inattiva e indica quale. In quel caso controlla il resoconto prima di spegnere e riaccendere la mod. Se il ripristino risulta incompleto, riavvia BL2.
 
 **Risorse dei nemici.** BL2 esegue i propri tiri di bottino. La mod può regolare alcuni pesi di base e aggiungere un singolo tiro di equipaggiamento compatibile. Conta le mazzette, le munizioni, le cure e l’eridio appena rilasciati. Il profilo automatico del Monitor mantiene il fattore ×2 anche con quattro ospiti. Se non escono risorse normali, chiede lo stesso numero di pacchi e un bonus. Non copia equipaggiamenti, personalizzazioni, oggetti già a terra o ricompense di missione riconosciute.
 
-**Pacchi bonus.** A ogni slot extra la mod assegna il 20% alla tabella dedicata dei razzi, il 20% alle cure istantanee e il resto alle munizioni generiche. Solo nel primo slot di ogni nemico, 5 punti percentuali sono riservati a un bastoncino di eridio. Se la tabella scelta manca, è protetta o non produce un oggetto valido, prova le munizioni generiche e infine il denaro. Si tratta di probabilità di tentativo. BL2 decide se generare l’oggetto e se un compagno può raccoglierlo. Anche la tabella generica può dare razzi.
+**Pacchi bonus.** In assenza di una priorità per cure o razzi, a ogni slot extra la mod assegna il 20% alla tabella dedicata dei razzi, il 20% alle cure istantanee e il resto alle munizioni generiche. Solo nel primo slot di ogni nemico, 5 punti percentuali sono riservati a un bastoncino di eridio. Se la tabella scelta manca, è protetta o non produce un oggetto valido, prova le munizioni generiche e infine il denaro. Si tratta di probabilità di tentativo. BL2 decide se generare l’oggetto e se un compagno può raccoglierlo. Anche la tabella generica può dare razzi.
 
 **Denaro.** La mod conserva le mazzette originali. Per ogni mazzetta ha il 50% di probabilità di sostituire metà delle sole copie extra, arrotondata per difetto, con altrettanti pacchi bonus. Il numero totale previsto resta invariato.
 
@@ -276,6 +284,12 @@ Fermati a piedi e scrivi nella chat normale di BL2. Ogni comando riguarda solo c
 
 | Comando dell’ospite | Effetto |
 | --- | --- |
+| `!back` | Torna una volta vicino al punto di partenza dell’ultimo salto confermato, nella stessa mappa ed entro 120 secondi. |
+| `!stuck` | Cerca un punto libero nelle immediate vicinanze senza sostituire il punto di ritorno. |
+| `!ammo` | Mostra le scorte personali e i pacchi in attesa. Devono essere ancora presenti nella stessa mappa. |
+| `!ping` | Mostra il tuo ultimo ping replicato da BL2. |
+| `!stats` | Mostra solo le tue uccisioni, raccolte, rianimazioni ricevute e i tuoi salti. Un nuovo personaggio o una nuova connessione possono azzerare i contatori personali. |
+| `!mods` | Riepiloga le principali opzioni del server. |
 | `!tp go` | Se il rombo verificato è uno solo, salta subito. Altrimenti mostra le destinazioni disponibili. |
 | `!tp` o `!tp help` | Riepiloga i comandi e i filtri in tre messaggi privati. |
 | `!tp list` | Mostra due mete della mappa per pagina. La prima riga indica la pagina corrente e il comando successivo. |
@@ -292,7 +306,7 @@ Fermati a piedi e scrivi nella chat normale di BL2. Ogni comando riguarda solo c
 
 Ogni pagina occupa al massimo tre dei sei messaggi visibili in chat. I filtri mantengono i numeri della lista generale. Puoi selezionare solo le due mete mostrate nell’ultima pagina. Se la disponibilità cambia, richiedi un nuovo elenco. I numeri dal 91 al 94 sono riservati ai compagni.
 
-In **!tp quest** il simbolo **~** indica un rombo senza un punto di arrivo già verificato. Selezionalo con un’arma equipaggiata. Su tutte le mappe la mod cerca fino a 32 posizioni vicino all’altezza del rombo, entro un breve limite di tempo. Controlla il terreno e lo spazio per il personaggio ed evita di saltare oltre gli eventi di missione rilevati. Se non trova un arrivo adatto, resti dove sei. La ricerca riguarda gli obiettivi ordinari compatibili e non garantisce l’accesso a ogni rombo.
+In **!tp quest** il simbolo **~** indica un rombo senza un punto di arrivo già verificato. Selezionalo con un’arma equipaggiata. Su tutte le mappe la mod cerca fino a 32 posizioni vicino all’altezza del rombo, entro un breve limite di tempo. Controlla il terreno e lo spazio per il personaggio ed evita di saltare oltre gli eventi di missione rilevati. La 0.9.4 distribuisce le prove anche su piattaforme laterali entro 1.600 unità dal rombo e 300 di dislivello, rispettando eventuali limiti inferiori di missione. La ricerca si ferma dopo circa 5 ms. Se manca un arrivo adatto, resti dove sei. Il messaggio distingue terreno assente, passaggio stretto, altro giocatore, evento di missione e tempo scaduto. In caso di tempo scaduto riprova. Se la zona è lontana avvicinati a piedi, poi riprova con `!tp go`. La ricerca riguarda gli obiettivi ordinari compatibili e non garantisce l’accesso a ogni rombo.
 
 Resta fermo durante il controllo. Dopo un cambio di mappa la mod distingue gli indicatori rimasti attivi da un filmato ancora in corso. La risposta indica se BL2 segnala un menu, un duello, un caricamento o un blocco dei comandi.
 
@@ -303,6 +317,8 @@ Il server usa il comando di teletrasporto del controller dell’ospite e control
 L’host calcola gli arrivi nella mappa corrente e ricontrolla personaggio, livello, posizione e obiettivo. Non accetta nomi di altri giocatori, coordinate o destinazioni che richiedono una conferma di missione. Un salto può comunque saltare un evento. In caso di combattimento, collisioni o caricamento rimanda il salto. Funzione sperimentale. L’inoltro della chat e la sincronizzazione del movimento vanno verificati con un ospite reale.
 
 ### Lotta per la vita
+
+Nella 0.9.4 la verifica della seconda opportunità segue anche i danni prolungati, le granate e le evocazioni riconosciute. Per ripetere una notifica manca ancora il recupero e BL2 deve avere attribuito l’uccisione al personaggio a terra. I PE condivisi da soli non bastano. La mod aspetta la conferma del recupero e controlla la rimozione del proprio bonus alla velocità.
 
 Con **Host permanente** attivo, la velocità di Lotta per la vita rimane quella definita da BL2. Quando il giocatore a terra può muoversi, la mod chiede al gioco di aggiungere un modificatore personale a `FootSpeed`. Se la base è 150, il bonus aggiunge 290 prima delle percentuali. Se la base è ancora 440 ma il gioco ha ridotto la velocità corrente a 150, un modificatore neutro chiede di ricalcolare i bonus attivi. In questo modo una base di 440 con un bonus attivo del 25% produce 550, in assenza di altri effetti. Con una base sconosciuta la mod si astiene.
 

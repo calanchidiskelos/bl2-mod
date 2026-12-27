@@ -420,8 +420,14 @@ class DenScale:
         self._scan_until = None
         self._last_slot = None
         self._metrics = (0, 0.)
+        self._playing = None
         self._scale = 1
         self._randomize = False
+
+    def set_party(self,playing):
+        # Slow only the release of extra slots for a smaller active party.
+        # Never change the native player count, damage table or total budget.
+        self._playing = playing if self._fixed and type(playing) is int and 0<=playing<=4 else None
 
     def set_pressure(self, level):
         """Pace extra slots only, without changing the encounter total."""
@@ -437,6 +443,8 @@ class DenScale:
         """One shared turn for the oldest full den. No catch-up after a stall."""
         now = monotonic()
         delay = _SLOT_DELAYS[self._pressure]
+        if self._playing is not None:
+            delay *= (2.,1.6,1.35,1.15,1.)[self._playing]
         if self._last_slot is not None and now-self._last_slot < delay:
             return None
         eligible = (r for r in self._records.values() if r.waiting_since is not None

@@ -189,6 +189,134 @@ class ReviveTests(unittest.TestCase):
         self.update(elapsed=.14)
         p.KilledEnemy.assert_not_called()
 
+    def test_elemental_and_grenade_burst_matches_out_of_order_events(self):
+        p,g,a = self.fight()
+        other = Actor("WillowAIPawn",p.WorldInfo,IsEnemy=lambda _:True,GetHealth=lambda:0.)
+        b = SimpleNamespace(Killer=p.Controller,KilledPawn=other,DamageType="Grenade")
+        self.mod.dying_enemy(a.KilledPawn,a.Killer)
+        self.mod.dying_enemy(other,b.Killer)
+        self.mod.wind_started(p,other)
+        self.mod.confirmed_kill(g,b)
+        self.mod.confirmed_kill(g,a)
+        self.update(elapsed=.13)
+        p.KilledEnemy.assert_called_once_with(a.KilledPawn)
+
+    def test_gone_or_false_death_does_not_mask_another_confirmed_kill(self):
+        p,g,a = self.fight()
+        targets = [Actor("WillowAIPawn",p.WorldInfo,IsEnemy=lambda _:True,GetHealth=lambda:0.)
+                   for _ in range(12)]
+        for target in targets:
+            self.mod.dying_enemy(target,a.Killer)
+            self.mod.confirmed_kill(g,SimpleNamespace(Killer=a.Killer,KilledPawn=target))
+        self.assertEqual(len(self.mod._injuries[id(p)].deaths),revive._KILL_LIMIT)
+        targets[0].bDeleteMe = True
+        targets[1].GetHealth = lambda:1.
+        self.update(elapsed=.13)
+        self.update(elapsed=.17)
+        p.KilledEnemy.assert_called_once_with(targets[2])
+
+    def test_delayed_replication_requires_agreement_before_kill_retry(self):
+        p,g,a = self.fight()
+        p.PlayerReplicationInfo.InjuredState = 1
+        self.mod.dying_enemy(a.KilledPawn,a.Killer)
+        self.mod.confirmed_kill(g,a)
+        self.update(elapsed=.15)
+        p.KilledEnemy.assert_not_called()
+        p.PlayerReplicationInfo.InjuredState = 2
+        self.update(elapsed=.05)
+        p.KilledEnemy.assert_called_once_with(a.KilledPawn)
+
+    def test_summon_requires_same_owner_and_explicit_direct_credit(self):
+        for reason in ("ok","other","indirect","changed","controlled","deleted","wrong_world"):
+            with self.subTest(reason=reason):
+                p,g,a = self.fight()
+                bot = Actor("WillowAIController",p.WorldInfo)
+                bot.Pawn = Actor("WillowAIPawn",p.WorldInfo,Controller=bot,PlayerMaster=p.Controller)
+                if reason=="controlled":
+                    bot.Pawn.ThoughtlockMaster = p.Controller
+                if reason=="wrong_world":
+                    bot.Pawn.WorldInfo = self.player().WorldInfo
+                self.mod.dying_enemy(a.KilledPawn,bot)
+                if reason=="other": a.Killer = self.player().Controller
+                if reason=="indirect": a.Killer = bot
+                if reason=="changed": bot.Pawn.PlayerMaster = self.player().Controller
+                if reason=="deleted": bot.Pawn.bDeleteMe = True
+                self.mod.confirmed_kill(g,a)
+                self.update(elapsed=.17)
+                if reason=="ok":
+                    p.KilledEnemy.assert_called_once_with(a.KilledPawn)
+                else:
+                    p.KilledEnemy.assert_not_called()
+                self.mod.on_recovered(p)
+
+    def test_earlier_attempt_does_not_survive_assist_or_ownership_change(self):
+        p,g,a = self.fight()
+        self.mod.dying_enemy(a.KilledPawn,a.Killer)
+        self.mod.confirmed_kill(g,a)
+        p.bBeingRevived = True
+        self.update(elapsed=.03)
+        p.bBeingRevived = False
+        self.update(elapsed=.11)
+        p.KilledEnemy.assert_not_called()
+        self.mod.dying_enemy(a.KilledPawn,a.Killer)
+        self.mod.confirmed_kill(g,a)
+        p.PlayerReplicationInfo = p.Controller.PlayerReplicationInfo = self.player().PlayerReplicationInfo
+        self.update(elapsed=.16)
+        p.KilledEnemy.assert_not_called()
+
+    def test_player_must_be_alive_after_second_wind_for_counter_to_increment(self):
+        p,g,a = self.fight()
+        self.mod.on_recovery = Mock()
+        p.GetHealth = lambda:0.
+        self.mod.wind_started(p,reason=1)
+        self.mod.wind_started(p,reason=1)
+        self.mod.on_recovered(p)
+        self.update(elapsed=.05)
+        self.mod.on_recovery.assert_not_called()
+        p.InjuredState = p.PlayerReplicationInfo.InjuredState = 0
+        self.update(elapsed=.11)
+        self.mod.on_recovery.assert_not_called()
+        p.GetHealth = lambda:10.
+        for _ in range(6):
+            self.update(elapsed=.11)
+            self.mod.on_recovered(p)
+        self.mod.on_recovery.assert_called_once_with("second_wind",p.Controller)
+        self.assertFalse(self.mod._recoveries)
+
+    def test_confirmed_ally_revive_and_failed_assist_are_distinct(self):
+        self.mod.on_recovery = Mock()
+        for cause in ("canceled","respawn","stale","valid"):
+            p,g,a = self.fight()
+            p.GetHealth = lambda:25.
+            p.bBeingRevived = True
+            self.update(elapsed=.05)
+            p.bBeingRevived = False
+            if cause=="canceled":
+                self.update(elapsed=.05)
+            if cause=="respawn":
+                p.bAwaitingRespawn = True
+            if cause=="stale":
+                p.Controller.Pawn = None
+            p.InjuredState = p.PlayerReplicationInfo.InjuredState = 0
+            self.mod.on_recovered(p)
+            self.update(elapsed=.1)
+            if cause=="valid":
+                self.mod.on_recovery.assert_called_once_with("revive",p.Controller)
+            else:
+                self.mod.on_recovery.assert_not_called()
+
+    def test_second_wind_counter_never_counts_a_failed_notification_as_a_revive(self):
+        p,g,a = self.fight()
+        self.mod.on_recovery = Mock()
+        self.mod.dying_enemy(a.KilledPawn,a.Killer)
+        self.mod.confirmed_kill(g,a)
+        self.update(elapsed=.17)
+        self.update(elapsed=1.)
+        p.GetHealth = lambda:50.
+        p.InjuredState = p.PlayerReplicationInfo.InjuredState = 0
+        self.mod.on_recovered(p)
+        self.mod.on_recovery.assert_not_called()
+
     def test_credit_never_crosses_assist_travel_duel_respawn_or_timeout(self):
         for name in ("assist","travel","duel","respawn","timeout","destroyed","alive","disabled","stance"):
             with self.subTest(reason=name):
@@ -356,6 +484,43 @@ class ReviveTests(unittest.TestCase):
         self.mod.on_recovered(pawn)
         self.assertEqual(pc.CanThrowGrenadesWhileInDownState,1.)
         pc.RemoveModifier.assert_called_once_with(own,revive._GRENADE,False)
+
+    def test_late_reinserted_modifiers_are_removed_by_identity_only(self):
+        pawn,pc,stack = self.grenade_player()
+        pawn.GroundSpeedBaseValue = pawn.GroundSpeed = 150.
+        self.update()
+        effect, = stack
+        speed, = pawn.GroundSpeedModifierStack
+        pawn.InjuredState,pawn.GroundSpeedBaseValue = 0,440.
+        self.mod.on_recovered(pawn)
+        shield,skill = Modifier("Scale",.25),Modifier("Pre",1.)
+        self.foot.AddAttributeModifier(pawn,shield)
+        self.foot.AddAttributeModifier(pawn,speed)
+        pc.AddModifier(skill,revive._GRENADE,False)
+        pc.AddModifier(effect,revive._GRENADE,False)
+        with patch.object(pc,"RemoveModifier",return_value=False):
+            self.assertEqual(self.update(elapsed=.1),revive._RETRY)
+        self.assertEqual(pawn.GroundSpeedModifierStack,[shield])
+        self.assertEqual(pawn.GroundSpeed,550.)
+        self.assertEqual(stack,[skill,effect])
+        self.update(elapsed=.5)
+        self.assertEqual(stack,[skill])
+        self.assertEqual(pc.CanThrowGrenadesWhileInDownState,1.)
+        self.assertFalse(self.mod._recoveries)
+
+    def test_bad_counter_callback_cannot_block_cleanup(self):
+        pawn,pc,stack = self.grenade_player()
+        pc.bReturningToMenu = False
+        pawn.GetHealth = lambda:50.
+        self.mod.on_recovery = Mock(side_effect=RuntimeError("unavailable"))
+        self.update()
+        self.mod.wind_started(pawn,reason=1)
+        pawn.InjuredState = pawn.PlayerReplicationInfo.InjuredState = 0
+        self.mod.on_recovered(pawn)
+        self.update(elapsed=.2)
+        self.assertFalse(stack)
+        self.assertFalse(self.mod._injuries)
+        self.mod.on_recovery.assert_called_once_with("second_wind",pc)
 
     def test_permission_rollback_when_add_throws_refuses_or_does_not_update_value(self):
         for reason in ("error","refused","unchanged"):

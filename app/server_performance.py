@@ -19,6 +19,14 @@ _SECTIONS = ("teleport","lobby e viaggio","missioni e raduno","dialoghi",
              "raccolta","menu e rianimazione","grado duro","monitor","telemetria","bottino")
 
 
+_SERVICES = ("teleport","lobby","damage","travel","quest","gate","dialog","loot",
+             "revive","voice","rank","bonus")
+_TOTALS = ("kills","second_wind","revive","travel_ok","travel_fail","shared","collected",
+           "gear_blue","gear_purple","gear_weapons","gear_launchers","gear_shields",
+           "gear_grenades","gear_mods","gear_relics","bonus_resources","bosses",
+           "pickup_attempts","pickups","shared_attempts","reserve_used")
+
+
 def _number(value,limit):
     return type(value) in (float,int) and 0<=value<=limit and math.isfinite(value)
 
@@ -67,6 +75,22 @@ def _validated(data,now):
                         or type(pair[1]) is int and 0<=pair[1]<=1020) for pair in pings)
             and sum(pair[0]>0 for pair in pings)<clean["players"]):
         clean["pings"] = [pair[:] for pair in pings]
+    if (type(data.get("playing")) is int and 0<=data["playing"]<=4
+            and data["playing"]<clean.get("players",0)):
+        clean["playing"] = data["playing"]
+    for key in ("errors","recoveries"):
+        if type(data.get(key)) is int and 0<=data[key]<2**31:
+            clean[key] = data[key]
+    for field,keys,minimum,limit in (("stats",_TOTALS,0,2**31-1),("faults",_SERVICES,1,4)):
+        values = data.get(field)
+        if type(values) is dict:
+            clean[field] = {key:values[key] for key in keys if type(values.get(key)) is int
+                            and minimum<=values[key]<=limit}
+    costs = data.get("costs")
+    if type(costs) is dict:
+        clean["costs"] = {key:round(costs[key],2) for key in _SERVICES if _number(costs.get(key),60000)}
+    if type(data.get("missing")) is list:
+        clean["missing"] = [key for key in ("enemies","loot","chance","collect") if key in data["missing"]]
     return clean
 
 

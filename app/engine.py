@@ -434,7 +434,12 @@ class Engine:
             if self.single_active:
                 self.single.tick(steam)
             elif self.missions.active:
-                self.missions.tick(steam)
+                try:
+                    self.missions.tick(steam)
+                except Exception:
+                    # An interrupted acceptance may already have reached BL2.
+                    # Never send it again, or stop unrelated host services.
+                    self.missions.stop("Secondarie sospese. Controlla il diario prima di riattivarle.")
             menu = bl2_sdk.menu(steam) if quests and not self.missions_active else None
             notes = self._notes
             if self.gate_active:

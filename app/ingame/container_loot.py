@@ -1,5 +1,5 @@
 """Proximity pickup of loose resources and exposed contents of opened containers."""
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from math import isfinite
 from time import monotonic
 
@@ -27,6 +27,9 @@ _AMMO_POOLS = {
     for path in _AMMO if path.endswith("_"+drop)
 }
 _POOL_PATHS = frozenset(_AMMO_POOLS.values())
+_HUD_AMMO = ((("Rockets","rocket_launcher"),("Gren","grenade_protean"),("SR","sniper_rifle")),
+             (("AR","combat_rifle"),("SMG","patrol_smg"),("SG","combat_shotgun"),("Pistol","repeater_pistol")))
+_ROCKET_POOL = "d_resourcepools.ammopools.ammo_rocket_launcher_pool"
 _RESERVE_LIMIT = 64
 _LIFETIME = 120.
 _RESERVED = "Riserva munizioni · primo pacco in attesa di un nuovo controllo."
@@ -227,7 +230,7 @@ def _ammo_pools(pc):
     return by_name
 
 
-def _full(pool):
+def _counts(pool):
     """Read effective limits only for the ammo being considered."""
     try:
         # The SDK may expose MaxValue as an attribute wrapper.
@@ -239,11 +242,35 @@ def _full(pool):
             value = pool.GetCurrentValue()
         if type(limit) not in (float,int):
             limit = pool.GetMaxValue(False)
-        return (type(value) in (float,int) and type(limit) in (float,int)
-                and isfinite(value) and isfinite(limit) and value>=limit>0)
+        if (type(value) in (float,int) and type(limit) in (float,int)
+                and isfinite(value) and isfinite(limit) and value>=0 and limit>0):
+            return value,limit
     except Exception:
         # Unknown layouts and invalidated SDK objects retain native checks.
-        return False
+        return None
+
+
+def _full(pool):
+    pair = _counts(pool)
+    return bool(pair and pair[0]>=pair[1])
+
+
+def _unique_counts(pools,name):
+    # A second pool for the same resource makes both the HUD and need unknown.
+    matches = pools.get(name,())
+    if len(matches)==1:
+        return _counts(matches[0])
+
+
+def _ammo_line(pools,group):
+    parts = []
+    for label,suffix in group:
+        pair = _unique_counts(pools,"d_resourcepools.ammopools.ammo_"+suffix+"_pool")
+        value = "?"
+        if pair and max(pair)<10000 and pair[1]>=1:
+            value = f"{int(pair[0])}/{int(pair[1])}"
+        parts.append(f"{label} {value}")
+    return " ".join(parts)
 
 
 def _permission(pc,pickup,path,capacity):
@@ -354,6 +381,7 @@ class PartyPickup:
         self._weak = weak
         self._pending = []
         self._suspended = False
+        self.shared_attempts = 0
 
     @staticmethod
     def _set(changes,obj,attr,old,value):
@@ -481,7 +509,10 @@ class PartyPickup:
                 if not any(live[i]==pickup for i in range(min(slot,len(live)-1),
                                                          max(-1,slot-_MAX_ATTEMPTS),-1)):
                     return False
+            extended = bool(self.stack[-1])
             player.PickupPickupable(pickup,False)
+            if extended:
+                self.shared_attempts += 1
             return True
         finally:
             self.end()
@@ -492,7 +523,61 @@ class ContainerLoot:
     def __init__(self,weak=None):
         self._weak = weak
         self.party = PartyPickup(weak)
+        self.on_pickup = None
+        self._stats = dict(pickup_attempts=0,pickups=0,reserve_used=0)
         self._reset(None)
+
+    def stats(self):
+        return dict(self._stats,shared_attempts=self.party.shared_attempts)
+
+    def _claim_refs(self,player,pickup):
+        if self._weak_ok:
+            try:
+                return self._weak(player),self._weak(player.Pawn),self._weak(pickup)
+            except Exception:
+                pass
+
+    def _record(self,refs,key,pending):
+        self._stats["pickup_attempts"] += 1
+        if not refs:
+            return
+        try:
+            # A silent failure, deleted object or a teammate claiming the pack
+            # cannot be credited to this collector. Never retry for telemetry.
+            player,body,pickup = (ref() for ref in refs)
+            if (player is None or body is None or pickup is None or player.bDeleteMe
+                    or body.bDeleteMe or player.Pawn!=body or pickup._get_address()!=key
+                    or pickup.PickedUpByActor not in (body,player)):
+                return
+            self._stats["pickups"] += 1
+            if pending:
+                self._stats["reserve_used"] += 1
+            self._reserve.pop(key,None)
+            self._unseen.discard(key)
+            if self.on_pickup is not None:
+                self.on_pickup(player)
+        except Exception:
+            pass
+
+    def ammo_lines(self,host,owner,identity):
+        """Private chat response. Count pending checks, never promise inventory."""
+        try:
+            if identity and _current(host,identity):
+                for player,guest in _collectors(host):
+                    if owner!=player:
+                        continue
+                    pools = _ammo_pools(owner)
+                    note = "Reserve inactive."
+                    if self._identity==identity and self._weak_ok:
+                        now = monotonic()
+                        pending = [row[5] for row in self._reserve.values()
+                                   if row[4]==guest and row[0]>now]
+                        rockets = sum(_AMMO_POOLS.get(path)==_ROCKET_POOL for path in pending)
+                        note = f"Pending packs {len(pending)} | Rockets {rockets} | Map only"
+                    return (*(_ammo_line(pools,group) for group in _HUD_AMMO),note)
+        except Exception:
+            pass
+        return ("Ammo unavailable. Try again on foot outside menus.",)
 
     def _reset(self,identity):
         self._identity = identity
@@ -548,7 +633,15 @@ class ContainerLoot:
             return
         self._reserve[key] = (now+_LIFETIME,*refs,guest,path)
         if len(self._reserve)>_RESERVE_LIMIT:
-            self._reserve.popitem(last=False)
+            # Evict an expired record first. Otherwise rotate the largest
+            # personal share so one player cannot crowd out another's packs.
+            rows = self._reserve.items()
+            victim = next((k for k,row in rows if row[0]<=now),None)
+            if victim is None:
+                counts = Counter(row[4] for row in self._reserve.values())
+                victim = max(rows,key=lambda pair:counts[pair[1][4]])[0]
+            del self._reserve[victim]
+            self._unseen.discard(victim)
         return True
 
     def _pending(self,pc,sample,key,pickup,now):
@@ -731,11 +824,13 @@ class ContainerLoot:
                 # SDK return is not proof that a pack really was consumed.
                 if deferred and deferred[2] in _AMMO:
                     self._hold(key,pickup,*deferred,now)
+                refs = self._claim_refs(player,pickup)
                 self._retry[key] = now+_COOLDOWN
                 if not self.party.take(get_pc,identity,player,pickup,expected,slot):
                     self._retry.pop(key,None)
                     self._reserve.pop(key,None)
                     continue
+                self._record(refs,key,pending)
                 if pending:
                     self._requests += 1
                     redeemed = True

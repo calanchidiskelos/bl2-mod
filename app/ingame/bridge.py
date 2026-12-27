@@ -13,6 +13,7 @@ from .panel import Panel
 from .panel_input import PRESS, RELEASE, PanelInput
 from .rank50 import Rank50
 from .revive import Revive
+from .session_tools import ServiceGuard
 from .voice import Voice
 from .pacing import Pacing, Window
 
@@ -172,7 +173,11 @@ class Bridge:
         self._frames = _HostFrames()
         self._menu_report_after = 0.
         self._deferred_loot = False
+        self.guard = ServiceGuard(log)
+        self.runtime.service_paused = self.guard.paused
         self.revive = Revive()
+        if hasattr(runtime,"counters"):
+            self.revive.on_recovery = runtime.counters.credit
         self.voice = Voice()
         self.rank50 = Rank50()
         self.fifth_damage = FifthDamage()
@@ -380,7 +385,8 @@ class Bridge:
             if message is None and route!="squadra":
                 message = getattr(args,"Msg",None)
             if not limited and (type(message) is not str or len(message)>32
-                    or not message.strip(" \t").lower().startswith("!tp")):
+                    or not message.strip(" \t").lower().startswith(
+                        ("!tp","!back","!stuck","!ping","!ammo","!mods","!stats"))):
                 return
             if route in ("server","delivery","squadra"):
                 kind = getattr(args,"Type",None)
@@ -454,6 +460,8 @@ class Bridge:
             self.revive.dying_enemy(pawn,getattr(args,"Killer",None))
 
     def _kill_credit(self,game,args):
+        if self.server is not None and hasattr(self.runtime,"counters"):
+            self.runtime.counters.killed(game,args)
         if self.wind_available:
             note = self.revive.confirmed_kill(game,args)
             if isinstance(note,str) and note:
@@ -463,7 +471,7 @@ class Bridge:
         self.revive.wind_started(pawn,getattr(args,"aTargetPawn",None))
 
     def _wind_started(self,pawn,args):
-        self.revive.wind_started(pawn)
+        self.revive.wind_started(pawn,reason=getattr(args,'Reason',None))
 
     def _injured(self,pawn,args):
         note = self.revive.on_injured(pawn)
@@ -606,6 +614,12 @@ class Bridge:
         since = report["end"]-report["seconds"]
         report["worker_ms"] = self.runtime.worker_peak(since)
         report.update(self.runtime.scan_metrics(since))
+        playing = report.get("playing")
+        self.runtime._active_guests = (report["end"],playing) if type(playing) is int else None
+        if hasattr(type(self.runtime),"stats"):
+            report.update(self.guard.snapshot())
+            report["stats"] = self.runtime.stats()
+            report["missing"] = list(getattr(self.server.last,"farm_missing",()))
         self.server.client.metrics = report
         # Time spent here falls inside the *next* render interval.
         self._frames.section(start,"telemetria")
@@ -617,7 +631,8 @@ class Bridge:
         if not self.drop_depth and self.sdk is not None and hasattr(type(self.runtime),"pump_drops"):
             start = monotonic_ns() if self._frames.start is not None else None
             try:
-                pending, note = self.runtime.pump_drops(self._pc,self.sdk,self._frames.pacing.level)
+                pending, note = self.guard.call("bonus",self.runtime.pump_drops,
+                                               self._pc,self.sdk,self._frames.pacing.level) or (0,None)
                 self._frames.window.pending = max(self._frames.window.pending,pending)
                 if note:
                     self.log.warning("BL2 Mod | Bottino nemici | "+note)
@@ -631,6 +646,9 @@ class Bridge:
         if self.server is not None or self._frames.zone is not None:
             try:
                 self.menu.host_frames = self._frames.sample(self.server,self.controls.opened)
+                if self._frames.start is None or (self._frames.start==self._frames.last
+                                                   and self._frames.report is None):
+                    self.runtime._active_guests = None
                 self.runtime.pressure = self._frames.pacing.level
                 self.runtime.skip_sweep_at = self._frames.pacing.avoid
                 if self._frames.report and self.sdk is not None:
@@ -639,6 +657,7 @@ class Bridge:
                 # Missing monitor state must never close F8 or interrupt rendering.
                 observe_ai = self._frames.observe_ai
                 self._frames = _HostFrames()
+                self.runtime._active_guests = None
                 self.runtime.pressure = 0
                 self.runtime.skip_sweep_at = 0.
                 self._frames.observe_ai = observe_ai
@@ -904,27 +923,29 @@ class Bridge:
             return
         self.last_poll = now
         started = monotonic_ns() if self._frames.start is not None else None
-        self.runtime.service_guests(self._pc)
+        call = self.guard.call
+        call("teleport",self.runtime.service_guests,self._pc)
         mark = self._frames.section(started,"teleport")
-        lobby_note = self.runtime.service_lobby(self._pc)
-        damage_note = self.fifth_damage.update(self._pc,self.sdk,self.runtime.lobby)
+        lobby_note = call("lobby",self.runtime.service_lobby,self._pc)
+        damage_note = call("damage",self.fifth_damage.update,self._pc,self.sdk,self.runtime.lobby)
         if damage_note:
             self.log.info("BL2 Mod | "+damage_note)
         if isinstance(lobby_note,str) and lobby_note:
             self.log.info("BL2 Mod | Lobby | "+lobby_note)
             self._notice(lobby_note)
-        travel_note = self.runtime.service_travel(self._pc)
+        travel_note = call("travel",self.runtime.service_travel,self._pc,
+                           restore=lambda:self.runtime._fast_travel.cancel())
         if travel_note:
             self.log.info("BL2 Mod | Viaggio con E | "+str(travel_note))
         mark = self._frames.section(mark,"lobby e viaggio")
-        self.runtime.service_quest(self._pc,self.sdk)
-        check = self.runtime.service_gate(self._pc,self.sdk)
+        call("quest",self.runtime.service_quest,self._pc,self.sdk)
+        check = call("gate",self.runtime.service_gate,self._pc,self.sdk)
         if check:
             self.log.info("BL2 Mod | Raduno | "+str(check))
             self._notice(str(check))
         mark = self._frames.section(mark,"missioni e raduno")
         if not (self.controls.opened or self.menu.visible or self.target or self.pending):
-            self.runtime.service_dialog_skip(self._pc)
+            call("dialog",self.runtime.service_dialog_skip,self._pc)
             mark = self._frames.section(mark,"dialoghi")
             # Yield one service turn at most. Never defer chat, revives,
             # team changes, travel or the native pickup callbacks.
@@ -933,7 +954,7 @@ class Bridge:
                 self._deferred_loot = True
             else:
                 self._deferred_loot = False
-                note = self.runtime.service_loot(self._pc)
+                note = call("loot",self.runtime.service_loot,self._pc)
                 if note:
                     self.log.info("BL2 Mod | "+str(note))
             mark = self._frames.section(mark,"raccolta")
@@ -967,14 +988,17 @@ class Bridge:
                 self._notice(reply.message)
         state = self.menu.state
         enabled = bool(state and state.hosting is True and state.role in ("solo","host"))
-        note = self.revive.update(self.sdk,enabled)
+        note = call("revive",self.revive.update,self.sdk,enabled,
+                    restore=lambda:self.revive.update(self.sdk,False))
         if note:
             self.log.info("BL2 Mod | "+note)
-        note = self.voice.update(self._pc,self.runtime.voice_muted is True)
+        note = call("voice",self.voice.update,self._pc,self.runtime.voice_muted is True,
+                    restore=lambda:self.voice.update(self._pc,False))
         if note:
             self.log.info("BL2 Mod | "+note)
         mark = self._frames.section(mark,"menu e rianimazione")
-        note = self.rank50.update(self._pc,self.sdk,self.runtime.rank50 is True)
+        note = call("rank",self.rank50.update,self._pc,self.sdk,self.runtime.rank50 is True,
+                    restore=lambda:self.rank50.update(self._pc,self.sdk,False))
         if note:
             self.log.info("BL2 Mod | "+note)
         mark = self._frames.section(mark,"grado duro")

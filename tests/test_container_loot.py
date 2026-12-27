@@ -551,6 +551,108 @@ class ContainerLootTests(unittest.TestCase):
         self.take.assert_called_once()
         self.assertIn("0/64",self.collector.summary(self.identity))
 
+    def test_private_ammo_lines_only_report_current_owner_and_pending_checks(self):
+        guest,other = self.team(3)
+        self.collector = loot.ContainerLoot(weakref.ref)
+        for player in (self.pc,guest,other):
+            player.HasRoomInInventoryFor.return_value = False
+        self.pool(guest,"Rocket_Launcher",8.,8.)
+        self.pool(other,"Rocket_Launcher",2.,9.)
+        self.pool(guest,"Repeater_Pistol",9999.,9999.)
+        self.pool(guest,"Grenade_Protean",0.,6.)
+        self.ground("GD_Ammodrops.Pickups.AmmoDrop_Rocket_Launcher",1500)
+        self.ground(AMMO,1500)
+        self.step()
+        def lines(player):
+            return self.collector.ammo_lines(self.pc,player,self.identity)
+        shown = lines(guest)
+        self.assertEqual(len(shown),3)
+        self.assertTrue(all(line.isascii() and len(line)<=58 for line in shown))
+        self.assertIn("Rockets 8/8",shown[0])
+        self.assertIn("Gren 0/6",shown[0])
+        self.assertIn("Pistol 9999/9999",shown[1])
+        self.assertIn("Pending packs 2 | Rockets 1",shown[2])
+        self.assertIn("Rockets 2/9",lines(other)[0])
+        self.assertIn("Pending packs 0",lines(other)[2])
+        self.assertIn("Pending packs 0",lines(self.pc)[2])
+        self.now += 121.
+        self.assertIn("Pending packs 0",lines(guest)[2])
+        self.assertEqual(len(self.collector._reserve),2)
+        guest.PickupPickupable.assert_not_called()
+        self.world.GRI.PRIArray.remove(guest.PlayerReplicationInfo)
+        self.assertIn("unavailable",lines(guest)[0])
+
+    def test_private_ammo_does_not_guess_ambiguous_or_invalid_values(self):
+        self.world.NetMode = 0
+        self.pool(self.pc,"Rocket_Launcher",1.,8.)
+        self.pool(self.pc,"Rocket_Launcher",2.,8.)
+        self.pool(self.pc,"Grenade_Protean",float("nan"),8.)
+        self.pool(self.pc,"Repeater_Pistol",100000.,100000.)
+        lines = self.collector.ammo_lines(self.pc,self.pc,self.identity)
+        self.assertEqual(lines[0],"Rockets ? Gren ? SR ?")
+        self.assertIn("Pistol ?",lines[1])
+        self.assertIn("inactive",lines[2])
+        self.take.assert_not_called()
+
+    def test_personal_reserve_rotates_largest_share_first_without_touching_ground_loot(self):
+        guest, = self.team()
+        self.collector = loot.ContainerLoot(weakref.ref)
+        self.pc.HasRoomInInventoryFor.return_value = False
+        guest.HasRoomInInventoryFor.return_value = False
+        held = self.ground(AMMO,1500)
+        for _ in range(68):
+            self.ground(AMMO)
+        self.step()
+        self.step()
+        self.assertEqual(len(self.pickups),69)
+        self.assertEqual(len(self.collector._reserve),64)
+        self.assertIn(held.addr,self.collector._reserve)
+        self.take.assert_not_called()
+        guest.PickupPickupable.assert_not_called()
+
+    def test_pickup_stats_confirm_owner_only_and_survive_map_reset(self):
+        guest, = self.team()
+        self.pc.HasRoomInInventoryFor.return_value = False
+        pack = self._hold_ammo(guest)
+        pack.Inventory.DefinitionData.ItemDefinition.bUseCoopRange = False
+        guest.HasRoomInInventoryFor.return_value = True
+        self.collector.on_pickup = Mock(side_effect=RuntimeError("telemetry"))
+        self.step()
+        self.assertEqual(self.collector.stats(),dict(pickup_attempts=1,pickups=0,
+                                                     reserve_used=0,shared_attempts=1))
+        self.collector.on_pickup.assert_not_called()
+        guest.PickupPickupable.side_effect = lambda p,*args:setattr(p,"PickedUpByActor",guest.Pawn)
+        self.step(2.5)
+        self.step(2.5)
+        self.collector.on_pickup.assert_called_once_with(guest)
+        self.assertFalse(self.collector._reserve)
+        self.collector.update(self.get_pc,None)
+        self.assertEqual(self.collector.stats(),dict(pickup_attempts=2,pickups=1,
+                                                     reserve_used=1,shared_attempts=2))
+        self.assertEqual(loot.ContainerLoot().stats()["pickups"],0)
+        self.take.assert_not_called()
+
+    def test_competing_claim_is_never_attributed_to_requester(self):
+        guest, = self.team()
+        self.collector = loot.ContainerLoot(weakref.ref)
+        self.item()
+        self.collector.on_pickup = Mock()
+        self.take.side_effect = lambda p,*args:setattr(p,"PickedUpByActor",guest.Pawn)
+        self.step()
+        self.collector.on_pickup.assert_not_called()
+        self.assertEqual(self.collector.stats()["pickups"],0)
+        self.assertEqual(self.collector.stats()["pickup_attempts"],1)
+
+    def test_expired_weak_identity_never_counts_as_proven_pickup(self):
+        pickup = self.item()
+        self.collector = loot.ContainerLoot(lambda obj:(lambda:None) if obj is pickup else weakref.ref(obj))
+        self.collector.on_pickup = Mock()
+        self.take.side_effect = lambda p,*args:setattr(p,"PickedUpByActor",self.pawn)
+        self.step()
+        self.collector.on_pickup.assert_not_called()
+        self.assertEqual(self.collector.stats()["pickups"],0)
+        self.take.assert_called_once_with(pickup,False)
+
     def test_explicit_full_inventory_never_asks_bl2_to_process_a_denial(self):
         guest, = self.team()
         self.pc.HasRoomInInventoryFor.return_value = False

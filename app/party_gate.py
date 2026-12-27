@@ -396,7 +396,7 @@ class PartyGate:
 
     def tick(self, steam):
         with self._lock:
-            return self._run(steam) if self.active else _OFF
+            return self._run(steam,allow_guest=steam.get("recheck_team") is True) if self.active else _OFF
 
     def _candidates(self, s, world, zone, levels):
         layers = frozenset((p, s._uint(p+0x20), s._path(p)) for p in levels)
@@ -484,7 +484,7 @@ class PartyGate:
                         _check(_host(s) == host and _zone(s,host[0])==zone,_NEW_SESSION)
                         levels = stations._levels(s,host[0],zone[0])
                         _check(_in_zone(s,target.obj,levels) and s._uint(target.region+0x28) in levels)
-                        if target.switch(s, False, self._changed, host) and manual:
+                        if target.switch(s, False, self._changed, host) and (manual or allow_guest):
                             entry = _missed_entry(s,target,host,zone,True,allow_guest=allow_guest)
                             if entry:
                                 entries.append(entry)

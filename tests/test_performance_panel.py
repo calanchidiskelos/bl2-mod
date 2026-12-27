@@ -20,6 +20,66 @@ def record(**changes):
 
 
 class PanelTests(unittest.TestCase):
+    def test_match_tab_uses_the_validated_totals_not_the_history_or_the_host(self):
+        class Widget(dict):
+            def __init__(self, parent, **kw):
+                super().__init__(**kw)
+
+            configure = dict.update
+            pack = grid = place = lift = rowconfigure = columnconfigure = Mock()
+
+        for name in ("Frame", "Label", "Button"):
+            self.enterContext(patch.object(panel.tk, name, Widget))
+        self.enterContext(patch.object(panel, "_Plot"))
+        self.enterContext(patch.object(panel, "ScrolledText"))
+        ui = panel.Panel(None)
+        ui.scale, ui.window = 1, Mock()
+        ui._layout()
+        ui._history = Mock()
+        self.assertEqual([tab["text"] for tab in ui.tabs], ["Andamento", "Rete e mod", "Scatti", "Registro", "Partita"])
+        ui.tabs[-1]["command"]()
+        self.assertEqual(ui.tabs[-1]["bg"], panel.GOLD)
+        values = {key: i for i, key in enumerate(perf._TOTALS)}
+        report = perf._validated(dict(end=15, peak_at=10, seconds=10, zone="Ice_P", slow=0, players=5,
+                                      playing=2, fps=60, peak_ms=20, mod_ms=0, drop_ms=1, stats=values,
+                                      costs={"bonus": 2.03}, faults={"voice": 3}, errors=3, recoveries=1), 15)
+        ui.update({}, report, (), "")
+        self.assertEqual({k: w["text"] for k, w in ui.match_counts.items()},
+                         {k: str(n) for k, n in dict(values, playing=2).items()})
+        self.assertEqual(ui.service_totals["text"], "Errori 3 · Riprese 1")
+        self.assertEqual(ui.match_services["bonus"][0]["text"], "2,03")
+        self.assertEqual(ui.match_services["voice"][1]["text"], "Sospeso")
+        with patch.object(panel, "_service_rows", side_effect=AssertionError):
+            ui.update(dict(cpu=33), report, (), "")
+        ui.update({}, {}, (record(),), "")
+        self.assertTrue(all(w["text"] == "—" for w in ui.match_counts.values()))
+        self.assertEqual(ui.match_services["voice"][1]["text"], "—")
+        self.assertIn("In attesa", ui.match_notice["text"])
+
+    def test_match_distinguishes_missing_and_zero_cost_and_keeps_faults_without_measurements(self):
+        row = dict(costs={"gate": 0, "loot": 1.25}, faults={"teleport": 1, "loot": 2, "rank": 3, "revive": 4})
+        data = {key: (ms, state, color) for key, ms, state, color in panel._service_rows(row)}
+        self.assertEqual(set(data), set(perf._SERVICES))
+        self.assertEqual(data["gate"], ("0,00", "OK", panel.GREEN))
+        self.assertEqual(data["voice"], ("—", "—", panel.DIM))
+        self.assertEqual(data["teleport"], ("—", "In pausa", panel.GOLD))
+        self.assertEqual(data["loot"], ("1,25", "In pausa", panel.GOLD))
+        self.assertEqual(data["rank"], ("—", "Sospeso", panel.RED))
+        self.assertEqual(data["revive"], ("—", "Verifica", panel.RED))
+        self.assertEqual(next(panel._service_rows(dict(costs={"teleport": 0}))), ("teleport", "0,00", "—", panel.DIM))
+
+    def test_match_renders_only_known_modules_and_distinguishes_restoration_from_pause(self):
+        report = dict(faults={"dialog": 4}, missing=["enemies", "loot", "chance", "collect", "guest_name"])
+        text, color = panel._match_notice(report)
+        self.assertEqual(color, panel.GOLD)
+        self.assertIn("nemici, bottino, rilascio standard, raccolta", text)
+        self.assertNotIn("guest_name", text)
+        self.assertIn("Ripristino", text)
+        normal, color = panel._match_notice(dict(faults={}, missing=[]))
+        self.assertEqual(color, panel.DIM)
+        self.assertIn("10 s", normal)
+        self.assertNotIn("Ripristino", normal)
+
     def test_old_log_uses_same_frame_only_and_handles_midnight(self):
         point = panel._point(record())
         self.assertEqual((point.fps, point.peak, point.p99), (59.9, 44., None))

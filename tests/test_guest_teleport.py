@@ -107,6 +107,198 @@ class GuestTravelTests(unittest.TestCase):
     def last_text(self):
         return self.guest.TeamMessage.call_args.args[1]
 
+    def finish_local(self,*barriers):
+        self.tp.finish(self.get_pc,self.queue.pop(0),teleport.LocalRoute(barriers))
+
+    def test_short_commands_exact_only_and_private_info_never_consumes_a_selection(self):
+        for action in ("ammo","mods","stats","ping","back","stuck"):
+            self.assertTrue(self.tp.is_command("  !"+action.upper()+"\t"))
+            for bad in ("!"+action+" 1","!tp "+action,"!"+action+"\n","!"+action+";foo"):
+                self.assertFalse(self.send(bad))
+        self.send("!tp list")
+        self.finish(point(1200))
+        self.guest.Pawn.Velocity.X = 240
+        self.tp.info = Mock(return_value=["abc"*26,"two","three","four"])
+        for action in ("ammo","mods","stats","ping"):
+            self.guest.TeamMessage.reset_mock()
+            self.send("!"+action)
+            self.tp.info.assert_called_with(self.host,self.guest,action)
+            self.tp.receive(self.get_pc,self.guest,"!ping",self.session,self.queue.append)
+            self.assertEqual(self.guest.TeamMessage.call_count,3)
+            longest = 68 if action=="ammo" else 60
+            self.assertEqual(max(len(c.args[1]) for c in self.guest.TeamMessage.call_args_list),longest)
+            self.assertTrue(self.last_text().endswith("three"))
+        self.assertEqual(self.tp.info.call_count,4)
+        self.assertFalse(self.queue)
+        self.guest.Pawn.Velocity.X = 0
+        self.send("!tp 1")
+        self.finish(point(1200))
+        self.guest.TeleportPlayer.assert_called_once()
+        self.host.TeamMessage.assert_not_called()
+        self.other.TeamMessage.assert_not_called()
+
+    def test_info_fails_privately_when_unavailable_and_rejects_foreign_or_busy_senders(self):
+        self.tp.info = Mock(side_effect=[RuntimeError("private"),"private\nother",()])
+        for _ in range(3):
+            self.send("!stats")
+            self.assertIn(tp._REPLIES["no_info"],self.last_text())
+        self.guest.PlayerReplicationInfo.bGFxMenuOpen = True
+        self.send("!ping")
+        self.assertIn(tp._REPLIES["menu"],self.last_text())
+        self.guest.PlayerReplicationInfo.bGFxMenuOpen = False
+        self.world.GRI.ActiveDuels = [True]
+        self.send("!mods")
+        self.assertIn(tp._REPLIES["duel"],self.last_text())
+        self.world.GRI.ActiveDuels = []
+        self.world.GRI.PRIArray.remove(self.guest.PlayerReplicationInfo)
+        self.send("!ammo")
+        self.assertEqual(self.tp.info.call_count,3)
+        self.assertNotIn("private",str(self.guest.TeamMessage.call_args_list))
+        self.assertFalse(self.queue)
+
+    def test_results_count_one_confirmed_jump_or_failure_never_a_list_or_retry(self):
+        self.tp.on_result = Mock()
+        self.send("!tp go")
+        self.finish(point(800),point(900))
+        self.tp.on_result.assert_not_called()
+        self.rejected()
+        self.send("!tp 1")
+        self.finish(point(800))
+        self.assertEqual(self.guest.TeleportPlayer.call_count,2)
+        self.tp.on_result.assert_called_once_with(self.guest,True)
+        self.tp.on_result.side_effect = RuntimeError("counter")
+        self.send("!tp go")
+        self.guest.PlayerReplicationInfo.bGFxMenuOpen = True
+        self.finish(point(900))
+        self.tp.on_result.assert_called_with(self.guest,False)
+        self.assertEqual(self.tp.on_result.call_count,2)
+        self.assertIn(tp._REPLIES["menu"],self.last_text())
+
+    def test_back_uses_actual_departure_once_for_same_guest_and_stuck_does_not_overwrite(self):
+        pawn = self.walking_party()
+        self.send("!tp go")
+        pawn.Location.X = 85.
+        self.finish(replace(point(800),landing=(800,10,80)))
+        self.send("!back",self.other)
+        self.assertFalse(self.queue)
+        self.send("!stuck")
+        self.finish_local()
+        self.assertGreater(tp.dist((800,10,80),tp._xyz(pawn.Location)),60)
+        self.assertLess(tp.dist((800,10,80),tp._xyz(pawn.Location)),120)
+        self.send("!back")
+        self.finish_local()
+        self.assertEqual(tp._xyz(pawn.Location),(85.,1.,88.))
+        self.send("!back")
+        self.assertIn(tp._REPLIES["no_back"],self.last_text())
+        self.assertFalse(self.queue)
+        self.other.TeleportPlayer.assert_not_called()
+        self.host.TeleportPlayer.assert_not_called()
+
+    def test_return_is_not_saved_on_sync_failure_and_does_not_survive_session_or_expiry(self):
+        self.walking_party()
+        self.guest.ClientSetLocation.return_value = False
+        self.send("!tp go")
+        self.finish(point(800))
+        self.assertFalse(self.tp._back)
+        self.guest.ClientSetLocation.return_value = None
+        self.send("!tp go")
+        self.finish(point(1200))
+        self.now += tp._BACK_TTL-3
+        self.send("!back")
+        self.now += 1.1
+        self.finish_local()
+        self.assertIn(tp._REPLIES["no_back"],self.last_text())
+        self.tp.service_arrivals(self.get_pc,self.session)
+        self.assertFalse(self.tp._back)
+        self.send("!tp go")
+        self.finish(point(1500))
+        self.session = self.session[0],object()
+        self.send("!back")
+        self.assertFalse(self.queue or self.tp._back)
+
+    def test_stuck_cannot_cross_a_wall_trigger_or_unsupported_floor_or_reuse_normal_scan(self):
+        for failure in ("wall","floor","trigger","menu","duel","stale","scan","air","unarmed"):
+            with self.subTest(failure=failure):
+                pawn = self.walking_party()
+                self.send("!stuck")
+                if failure=="wall":
+                    pawn.Weapon.obstacle.return_value = self.world
+                if failure=="floor":
+                    pawn.Weapon.ground.side_effect = lambda start:impact(self.world,start,-200.)
+                if failure=="menu":
+                    self.guest.PlayerReplicationInfo.bGFxMenuOpen = True
+                if failure=="duel":
+                    self.world.GRI.PotentialDuels = [True]
+                if failure=="stale":
+                    self.now += 6.
+                if failure=="air":
+                    pawn.Physics = 2
+                if failure=="unarmed":
+                    pawn.Weapon = None
+                if failure=="trigger":
+                    self.finish_local(((40.,1.,80.),(300.,300.,160.)))
+                elif failure=="scan":
+                    self.finish(point(900))
+                else:
+                    self.finish_local()
+                self.world.GRI.PotentialDuels = []
+                self.guest.PlayerReplicationInfo.bGFxMenuOpen = False
+                self.guest.TeleportPlayer.assert_not_called()
+                self.guest.ClientSetLocation.assert_not_called()
+
+    def test_occupied_direct_landing_uses_one_alternative_only_after_route_and_space_checks(self):
+        pawn = self.walking_party()
+        blocked = (1800.,1.,80.)
+        target = replace(point(1800),landing=blocked,alternate=True)
+        for invalid in (replace(target,alternate=False),replace(target,radius=20),
+                        replace(target,barriers=(((900.,1.,80.),(100.,500.,500.)),))):
+            self.send("!tp go")
+            self.finish(invalid)
+            self.guest.TeleportPlayer.assert_not_called()
+        pawn.Weapon.obstacle.return_value = self.other.Pawn
+        self.send("!tp go")
+        self.finish(target)
+        self.guest.TeleportPlayer.assert_not_called()
+        pawn.Weapon.obstacle.return_value = self.host.Pawn
+        self.send("!tp go")
+        self.finish(target)
+        self.guest.TeleportPlayer.assert_called_once()
+        self.assertGreater(tp.dist(tp._xyz(pawn.Location),blocked),116.)
+        self.assertIn(tp._REPLIES["adjusted"],self.last_text())
+        self.guest.ClientSetLocation.assert_called_once()
+
+    def test_go_can_reach_a_far_platform_near_an_elevated_marker_within_probe_budget(self):
+        target = self.mission_probe()
+        pawn = self.guest.Pawn
+        def platform(start):
+            gap = tp.dist((start.X,start.Y),target.position[:2])
+            return impact(self.world if 880<=gap<=1540 else None,start,850.)
+        pawn.Weapon.ground.side_effect = platform
+        self.send("!tp go")
+        self.finish(target)
+        self.guest.TeleportPlayer.assert_called_once()
+        self.assertEqual(pawn.Location.Z,940.)
+        self.assertLessEqual(pawn.FindSpot.call_count,32)
+        self.assertLessEqual(tp.dist(target.position,tp._xyz(pawn.Location)),1600.)
+        self.assertIn(tp._REPLIES["approach"],self.last_text())
+
+    def test_marker_explains_timeout_and_never_bypasses_tight_zone_with_a_far_landing(self):
+        target = replace(self.mission_probe(),radius=96)
+        pawn = self.guest.Pawn
+        def slow(start):
+            self.now += .006
+            return impact(None,start,0.)
+        pawn.Weapon.ground.side_effect = slow
+        self.send("!tp go")
+        self.finish(target)
+        self.assertIn(tp._REPLIES["timeout"],self.last_text())
+        self.guest.TeleportPlayer.assert_not_called()
+        pawn.Weapon.ground.side_effect = lambda start:impact(self.world,start,1120.)
+        self.send("!tp go")
+        self.finish(target)
+        self.guest.TeleportPlayer.assert_called_once()
+        self.assertLessEqual(tp.dist(target.position,tp._xyz(pawn.Location)),96.)
+
     def test_exact_english_commands_only(self):
         for action in ("","help","go","next","prev","list","list 2","quest","quest 2","echo",
                        "team","team 2","team 3","ride 3","exit","fast","1","94","999"):

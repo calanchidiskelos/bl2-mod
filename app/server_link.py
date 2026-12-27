@@ -310,7 +310,11 @@ class Client:
                 return
             if "metrics" in extra:
                 try:
-                    valid = len(json.dumps(extra["metrics"],allow_nan=False))<=1800
+                    size = len(json.dumps(extra["metrics"],allow_nan=False))
+                    envelope = dict(format=_RECORD,token=self.token,time=now,message=text,
+                                    candidate=candidate,network=extra.get("network",""))
+                    base = len(json.dumps(envelope,ensure_ascii=False).encode("utf-8"))
+                    valid = size<=2700 and size+base+16<=4096
                 except (TypeError,ValueError,RecursionError):
                     valid = False
                 if not valid:

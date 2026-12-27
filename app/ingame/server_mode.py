@@ -5,6 +5,7 @@ import mod_features
 import server_link
 from . import container_loot, hosting, lobby, server_frontend
 from .menu import _FARM
+from .session_tools import active_guests
 
 
 _PLAN = mod_features.server_plan(_FARM)
@@ -156,6 +157,12 @@ def _player_metrics(pc, world, pacing=None):
     metrics = {"players": count}
     if pacing is not None and host_id is not None and len(readings)<=4:
         metrics["pings"] = pacing.peers(readings)
+        try:
+            count_active = active_guests(host,world,members)
+            if count_active is not None:
+                metrics["playing"] = count_active
+        except Exception:
+            pass
     if host_id is not None and highest:
         # UE3 replicates Ping as a byte in four-millisecond units.
         metrics["ping_ms"] = highest * 4

@@ -30,6 +30,7 @@ from .menu import _FARM
 from . import arena_gather, hosting, guest_teleport
 from .hosting import Hosting
 from .lobby import Lobby
+from .session_tools import Counters
 
 
 @dataclass(frozen=True)
@@ -234,12 +235,19 @@ class Runtime:
         self.lobby = Lobby()
         self._fast_travel = FastTravel()
         self._host_menu = HostMenu()
+        self.counters = Counters(weak)
+        self._active_guests = None
+        self.service_paused = lambda name:False
+        self._pacing_warning = ""
         self.guest_tp = guest_teleport.Guests()
+        self.guest_tp.info = self._guest_info
+        self.guest_tp.on_result = self.counters.teleport
         self._party_session = self._party_resume = None
         self.chat_filter_available = False
         self._session_options = {}
         self._guest_result = None
         self._containers = ContainerLoot(weak)
+        self._containers.on_pickup = self.counters.pickup
         self._sharing_seen = set()
         self._next_prune = 0.
         self._prune_stage = 0
@@ -316,12 +324,44 @@ class Runtime:
         """Host request only. The game thread verifies bonuses for each player."""
         return "rank50" in self._session_options and not self._closing and not self._stopping
 
+    def _guest_info(self,pc,owner,action):
+        # Called only by Guests after validation of the original sender.
+        if action=="stats":
+            return self.counters.lines(owner)
+        if action=="ping":
+            value = owner.PlayerReplicationInfo.Ping
+            if type(value) is int and 0<value<=255:
+                return f"Your ping: {value*4} ms"
+            return "Ping unavailable."
+        if action=="ammo":
+            return self._containers.ammo_lines(pc,owner,self._collect_for)
+        if action=="mods":
+            def on(enabled):
+                return "ON" if enabled else "OFF"
+            def status(name,enabled):
+                return "PAUSED" if self.service_paused(name) else on(enabled)
+            return (f"TP {status('teleport',self._party_session)} | Travel {status('travel',self._exit_key)}"
+                    f" | Gate {status('gate',self._core.gate_active)}",
+                    f"Farm {on(self._core.farm_active)} | Pickup {on(self._collect_for)} | Rank {on(self.rank50)}",
+                    f"Commands only {on(self.commands_only)} | Voice mute {on(self.voice_muted)}")
+        return ()
+
+    def stats(self):
+        result = dict(kills=0,second_wind=0,revive=0,travel_ok=0,travel_fail=0,shared=0,collected=0)
+        result.update(self.counters.totals)
+        for module in (self._enemy_drops,self._containers):
+            if hasattr(type(module),"stats"):
+                result.update(module.stats())
+        return result
+
     def guest_command(self,get_pc,owner,text):
         if self._party_session is None or self._role=="waiting" or self._closing or self._stopping:
             if self._party_session is None and self._party_resume is None and not (self._closing or self._stopping):
                 self.guest_tp.inactive(text)
             return False
         def submit(job):
+            if self.service_paused("teleport"):
+                return False
             with self._lock:
                 if (self._busy or self._closing or self._stopping or self._guest_result is not None
                         or self._party_session is not job.session or self._interrupt.is_set()):
@@ -339,7 +379,8 @@ class Runtime:
                 if (steam.get("status")=="running" and steam.get("pid")==os.getpid()
                         and bl2_sdk.role(steam)=="host"):
                     steam["role"] = "host"
-                    points = teleport.guest_points(steam,job.host,job.guest,job.origin)
+                    options = {"local":True} if getattr(job,"action",None) in ("back","stuck") else {}
+                    points = teleport.guest_points(steam,job.host,job.guest,job.origin,**options)
         except Exception:
             points = None
         self._guest_result = job,points
@@ -632,6 +673,7 @@ class Runtime:
             if after.keys()!=before.keys():
                 return
             gains = sum(after[k]>v for k,v in before.items())
+            self.counters.totals["shared"] += gains
             key = "aumenti",category,gains,len(before)
             if key not in self._sharing_seen:
                 self._sharing_seen.add(key)
@@ -775,7 +817,7 @@ class Runtime:
         m = c.mission_status
         hosting_note = self._hosting.note if self._hosting else ""
         notes = tuple(filter(None,(*report.farm.values(),report.gate,report.info,m.last,m.note,
-                                   hosting_note,self.lobby.status)))
+                                   hosting_note,self.lobby.status,self._pacing_warning)))
         if self._dialog_skip:
             notes += (f"Salta dialoghi · Richieste inviate a BL2 dall’attivazione · {self._dialog.requests}. "
                       "Alcune battute possono continuare sui PC dei compagni.",)
@@ -926,13 +968,32 @@ class Runtime:
                 elif self._role=="solo" and c.gate_active:
                     self._host_gate(data,False)
                 note = self._hosting.backup() or note
+            # Optional pacing and diagnostics must never stop the host or
+            # intercept the core session and authority checks in poll().
             enemies = getattr(c,"_mods",{}).get("enemies")
+            self._pacing_warning = ""
             if enemies is not None and hasattr(type(enemies),"set_pressure"):
-                enemies.set_pressure(self.pressure)
+                try:
+                    enemies.set_pressure(self.pressure)
+                    if hasattr(type(enemies),"set_party"):
+                        snapshot = self._active_guests
+                        count = snapshot[1] if snapshot and 0<=monotonic()-snapshot[0]<=15 else None
+                        enemies.set_party(count if self._hosting and self._role=="host" else None)
+                except Exception:
+                    self._pacing_warning = "Ritmo dei rinforzi non verificato."
             report = c.poll(data) if c.active else c.report()
+            # A ticket is created only on the first confirmed change of a gate.
+            # _gate.tick clears it before the next scan. Do not queue repeats.
+            if (self._hosting and self._role=="host" and c.gate_active and self._entry is None
+                    and data.get("recheck_team") is True and getattr(c,"arena_entry",None)):
+                self._recheck(True,report)
             enemies = getattr(c,"_mods",{}).get("enemies")
             if enemies is not None and hasattr(type(enemies),"metrics"):
-                self._scans.append((monotonic(),*enemies.metrics()))
+                try:
+                    groups,elapsed = enemies.metrics()
+                    self._scans.append((monotonic(),groups,elapsed))
+                except Exception:
+                    self._pacing_warning = self._pacing_warning or "Misura dei gruppi non disponibile."
             if self._hosting and "Ripristino" in report.gate:
                 # Preserve the warning and do not auto-start this gate again.
                 self._next_gate = float("inf")

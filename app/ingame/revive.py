@@ -11,6 +11,9 @@ _GRENADE = "CanThrowGrenadesWhileInDownState"
 _CRAWL = 150.
 _WALK = 440.
 _INTERVAL = 2.
+_KILL_WINDOW = .5
+_KILL_DELAY = .12
+_KILL_LIMIT = 8
 _ON = "Lotta per la vita · bonus personale, sprint richiesto sull’host e rianimazione in 2,5 s."
 _BONUS = "Lotta per la vita · bonus di movimento individuale confermato."
 _PERMITTED = "Lotta per la vita · permesso granate verificato sull’host. Il comando dipende dal client."
@@ -162,15 +165,32 @@ class _Grenades:
         return _UNCONFIRMED if self.remove() else _RETRY
 
 
+class _Death:
+    """Pair nested Died/Killed callbacks by victim, independently of damage type."""
+    __slots__ = ("ref","when","confirmed","notified","minion")
+
+    def __init__(self,ref,when,minion):
+        self.ref,self.when,self.minion = ref,when,minion
+        self.confirmed = self.notified = False
+
+
 class _Injury:
     """Only weak references survive callbacks. Never save or write player stats."""
     def __init__(self,pawn,weak):
         self.ref = weak(pawn)
-        self.credit = None
+        self.deaths = []
+        self.assisted = None
+        self.outcome = None
+        self.notified = None
+        self.audit = None
         self.resolved = self.retried = False
         self.grenades = _Grenades(pawn,weak)
         self.mod = self.original_base = None
         self.attempted = self.retiring = self.applying = self.paused = False
+
+    def recent(self,now):
+        self.deaths[:] = [d for d in self.deaths if 0<=now-d.when<_KILL_WINDOW and d.ref() is not None]
+        return self.deaths
 
     def remove(self,pawn,sdk):
         if self.applying:
@@ -235,9 +255,66 @@ class _Injury:
             self.applying = False
 
 
+class _Recovery:
+    """Brief, weak audit of completed cleanup. Never restore a saved speed."""
+    def __init__(self,entry,now):
+        self.ref = entry.ref
+        self.owner,self.pri = entry.grenades.owner,entry.grenades.pri
+        self.foot,self.permission = entry.mod,entry.grenades.mod
+        self.kind = entry.outcome
+        self.started,self.next = now,now
+
+    def clear(self,sdk):
+        # The engine can rebuild a cached stack at the end of the frame.
+        # Only retire modifiers whose original weak handle still resolves.
+        removed = True
+        try:
+            mod = self.permission() if self.permission else None
+            if mod is not None:
+                pc = self.owner()
+                if pc and not pc.bDeleteMe and mod in pc.CanThrowGrenadesWhileInDownStateModifierStack:
+                    pc.RemoveModifier(mod,_GRENADE,False)
+                    removed = mod not in pc.CanThrowGrenadesWhileInDownStateModifierStack
+        except Exception:
+            removed = False
+        # An unavailable grenade stack cannot delay removal of a movement bonus.
+        mod = self.foot() if self.foot else None
+        if mod is not None:
+            pawn = self.ref()
+            if pawn and not pawn.bDeleteMe and mod in pawn.GroundSpeedModifierStack:
+                attr = sdk.find_object("AttributeDefinition",_FOOT)
+                attr.RemoveAttributeModifier(pawn,mod)
+                if mod in pawn.GroundSpeedModifierStack:
+                    return False
+        return removed
+
+    def record(self,callback):
+        if not self.kind or callback is None:
+            return
+        pc,pawn,pri = self.owner(),self.ref(),self.pri()
+        if (pc is None or pawn is None or pri is None or pc.bDeleteMe or pawn.bDeleteMe or pri.bDeleteMe
+                or pc.Pawn!=pawn or pawn.Controller!=pc or pawn.PlayerReplicationInfo!=pri
+                or pc.PlayerReplicationInfo!=pri or pri.Owner!=pc or pc.WorldInfo!=pawn.WorldInfo
+                or pri.WorldInfo!=pc.WorldInfo or pc.WorldInfo.NetMode!=2 or pc.WorldInfo.PreparingLevelNames
+                or pc.bReturningToMenu or getattr(pc,"bIsInHolding",False)
+                or getattr(pawn,"bAwaitingRespawn",False) or getattr(pawn,"bAwaitingInjuredRespawn",False)
+                or getattr(pawn,"bIsDead",False) or pri.InjuredDeadState or getattr(pawn,"InjuredDeadState",0)
+                or not pri.bSaveGameLoaded or getattr(pri,"bIsInactive",False)):
+            self.kind = None
+            return
+        if pawn.InjuredState!=0 or pri.InjuredState!=0 or pawn.bBeingRevived:
+            return  # ClearPlayerInjuredState may precede the replicated flags.
+        health = pawn.GetHealth()
+        if type(health) in (float,int) and isfinite(health) and health>0:
+            kind,self.kind = self.kind,None  # Deduplicate before a reentrant observer.
+            callback(kind,pc)
+
+
 class Revive:
     """No strong SDK references across ticks. A disable bypasses the polling delay."""
-    def __init__(self):
+    def __init__(self,on_recovery=None):
+        self.on_recovery = on_recovery
+        self._recoveries = []
         self._enabled = self._suspended = False
         self._next = 0.
         self._address = self._weak = None
@@ -299,57 +376,90 @@ class Revive:
             return self._once(_SKIP)
 
     @staticmethod
-    def _eligible_wind(pawn,pc,world):
-        # Never turn shared experience, teammate kills, duels or a
-        # partially replicated transition into a personal recovery.
+    def _eligible_wind(pawn,pc,world,*,recording=False):
+        # A kill may land during the transition to FFYL. Accept a pending PRI
+        # at entry only, never request recovery until both copies agree.
         return (world.NetMode==2 and pc==pawn.Controller and pawn.WorldInfo==world
-                and pawn.InjuredState==2 and pawn.PlayerReplicationInfo.InjuredState==2
+                and pawn.InjuredState==2 and pawn.PlayerReplicationInfo.InjuredState in ((1,2) if recording else (2,))
                 and pawn.InjuredPreDeathState==0 and not pawn.bCausePlayerDeath
                 and not pawn.bBeingRevived and not pc.bReturningToMenu
                 and not pc.bCinematicMode and not pawn.PlayerReplicationInfo.bIsSaving
                 and pawn.PlayerReplicationInfo.bSaveGameLoaded
+                and not getattr(pawn,"bAwaitingRespawn",False)
+                and not getattr(pawn,"bAwaitingInjuredRespawn",False)
                 and not any(world.GRI.ActiveDuels) and not any(world.GRI.PotentialDuels)
                 and not world.Game.TravelCountdownTime and not world.Game.TravelPostCountdownTime)
 
     def dying_enemy(self,target,pc):
-        """Record the original, hostile kill on this injury, before BL2 processes it."""
+        """Track hostile victims. XP, a last-hit guess or proximity never qualify."""
         if not self._injuries or pc is None:
             return
         try:
+            minion = None
+            if pc.Class.Name!="WillowPlayerController":
+                # A summon may originate the damage. Its master must later be
+                # explicitly credited by GameInfo.Killed as the player killer.
+                source = pc.Pawn
+                if (source is None or source.Class.Name!="WillowAIPawn" or source.bDeleteMe
+                        or source.Controller!=pc or source.WorldInfo!=target.WorldInfo
+                        or source==target or getattr(source,"ThoughtlockMaster",None) is not None):
+                    return
+                pc = source.PlayerMaster
+                if pc is None or pc.Class.Name!="WillowPlayerController":
+                    return
+                minion = self._pointer(source)
             pawn = pc.Pawn
             entry = self._injuries.get(pawn._get_address())
-            if (entry is None or entry.ref()!=pawn or entry.resolved or entry.retiring
-                    or entry.retried or not self._ready(pawn)
-                    or not self._eligible_wind(pawn,pc,target.WorldInfo)
+            if (entry is None or entry.ref()!=pawn or entry.grenades.owner()!=pc
+                    or entry.grenades.pri()!=pc.PlayerReplicationInfo
+                    or entry.resolved or entry.retiring or entry.retried or not self._ready(pawn)
+                    or not self._eligible_wind(pawn,pc,target.WorldInfo,recording=True)
                     or target.Class.Name!="WillowAIPawn" or target.bDeleteMe
                     or target.IsEnemy(pawn) is not True):
                 return
-            # A burst must not replace the confirmed credit awaiting its next tick.
             now = monotonic()
-            if entry.credit is not None and entry.credit[2] and now-entry.credit[0]<.5:
+            deaths = entry.recent(now)
+            if any(d.ref()==target for d in deaths):
                 return
-            entry.credit = (now,self._pointer(target),False)
+            if len(deaths)>=_KILL_LIMIT:
+                # Never displace an accepted kill or a native notification.
+                slot = next((d for d in deaths if not d.confirmed and not d.notified),None)
+                if slot is None:
+                    return
+                deaths.remove(slot)
+            deaths.append(_Death(self._pointer(target),now,minion))
         except Exception:
             return
 
-    def wind_started(self,pawn,target=None):
+    def wind_started(self,pawn,target=None,*,reason=None):
         if not self._injuries:
             return
         try:
             entry = self._injuries.get(pawn._get_address())
-            if entry is None or entry.ref()!=pawn:
+            if entry is None or entry.ref()!=pawn or entry.retiring:
                 return
-            if target is None:
-                # A native Second Wind has begun. Never replay its effects.
-                entry.resolved = True
-            elif entry.credit is None or entry.credit[1]()!=target:
+            if target is not None:
+                # A normal notification can arrive between Died and Killed.
+                # Suppress only that exact target, including repeated events.
+                for death in entry.deaths:
+                    if death.ref()==target:
+                        death.notified = True
+                        entry.notified = monotonic()
+                        break
                 return
-            entry.credit = None
+            if reason==0:
+                return  # Clearing a reason is not a completed recovery.
+            entry.resolved = True
+            entry.deaths.clear()
+            # SetSecondWindReason signals intent. Count only once the same
+            # character is actually alive. Avoid classifying unknown reasons.
+            if reason==1 and not isinstance(reason,bool):
+                entry.outcome = "second_wind"
         except Exception:
             return
 
     def confirmed_kill(self,game,args):
-        """Only the host's kill event for the exact AI and same killer counts."""
+        """Pair the death with server credit to this player for this exact victim."""
         if not self._injuries:
             return
         try:
@@ -358,47 +468,70 @@ class Revive:
                 return
             pawn = pc.Pawn
             entry = self._injuries.get(pawn._get_address())
-            if (not entry or entry.ref()!=pawn or entry.resolved or entry.retried
-                    or entry.retiring or not entry.credit or entry.credit[2]):
+            if (not entry or entry.ref()!=pawn or entry.grenades.owner()!=pc
+                    or entry.grenades.pri()!=pc.PlayerReplicationInfo or entry.resolved
+                    or entry.retried or entry.retiring or not entry.deaths):
                 return
-            when,ref,_ = entry.credit
-            target = ref()
-            if (target is not None and target==args.KilledPawn and target.WorldInfo.Game==game
-                    and self._eligible_wind(pawn,pc,target.WorldInfo)
-                    and 0<=monotonic()-when<.5):
-                entry.credit = (monotonic(),ref,True)
-                return "Second Wind · uccisione personale confermata, attendo la risposta di BL2."
+            now = monotonic()
+            target = args.KilledPawn
+            for death in entry.recent(now):
+                if death.notified or death.confirmed or death.ref()!=target:
+                    continue
+                if death.minion is not None:
+                    source = death.minion()
+                    if (source is None or source.bDeleteMe or source.PlayerMaster!=pc
+                            or source.WorldInfo!=target.WorldInfo
+                            or getattr(source,"ThoughtlockMaster",None) is not None):
+                        return
+                if (target.WorldInfo.Game==game and self._ready(pawn)
+                        and self._eligible_wind(pawn,pc,target.WorldInfo,recording=True)):
+                    death.confirmed,death.when = True,now
+                    return "Second Wind · uccisione personale confermata, attendo la risposta di BL2."
         except Exception:
             return
 
     def _second_wind(self,pawn,entry):
-        if not entry.credit:
-            return
-        when,ref,confirmed = entry.credit
-        age = monotonic()-when
-        if 0<=age<(.12 if confirmed else .5):
-            return
-        entry.credit = None
-        if not confirmed or not 0<=age<.5 or entry.retried or entry.resolved:
-            return
+        now = monotonic()
         try:
-            target = ref()
-            if (target is None or target.bDeleteMe or target.Class.Name!="WillowAIPawn"
-                    or not self._eligible_wind(pawn,entry.grenades.owner(),target.WorldInfo)
-                    or str(pawn.GetStateName()).lower()!="injured"
-                    or not target.GetHealth()<=0):
+            if (entry.retried or entry.resolved or pawn.bBeingRevived
+                    or entry.grenades.pri()!=pawn.PlayerReplicationInfo):
+                entry.deaths.clear()
                 return
-            # The native handler owns health, timers, skills and transitions.
-            # Invalidate first: KilledEnemy can synchronously re-enter recovery.
-            entry.retried = True
-            pawn.KilledEnemy(target)
-            if entry.retiring or pawn.InjuredState==0:
-                return "Second Wind · recupero confermato dopo uccisione personale."
-            return "Second Wind · notifica ripetuta una volta, recupero non ancora confermato."
+            for death in entry.recent(now):
+                if death.notified or not death.confirmed or now-death.when<_KILL_DELAY:
+                    continue
+                target = death.ref()
+                if (target is None or target.bDeleteMe or target.Class.Name!="WillowAIPawn"
+                        or target.WorldInfo!=pawn.WorldInfo):
+                    continue
+                if not self._eligible_wind(pawn,entry.grenades.owner(),target.WorldInfo):
+                    # A changing PRI may catch up briefly after a DOT kill.
+                    if not self._eligible_wind(pawn,entry.grenades.owner(),target.WorldInfo,recording=True):
+                        entry.deaths.clear()
+                    return
+                health = target.GetHealth()
+                if type(health) not in (float,int) or not isfinite(health) or health>0:
+                    death.notified = True
+                    continue
+                if str(pawn.GetStateName()).lower()!="injured" or entry.resolved or entry.retiring:
+                    entry.deaths.clear()
+                    return
+                # BL2 owns health, timers, skills and transitions. Invalidate
+                # before dispatch because this may reenter the recovery hook.
+                entry.retried = True
+                entry.notified = now
+                entry.deaths.clear()
+                pawn.KilledEnemy(target)
+                if pawn.InjuredState==0:
+                    return "Second Wind · recupero confermato dopo uccisione personale."
+                return "Second Wind · notifica ripetuta una volta, recupero non ancora confermato."
         except Exception:
+            entry.deaths.clear()
             return "Second Wind · stato non verificabile, nessuna ulteriore richiesta."
 
     def _finish(self,key,entry,pawn):
+        if not entry.retiring:
+            self._remember(entry,pawn)
         entry.retiring = True
         removed = entry.grenades.remove()
         if pawn is not None and not pawn.bDeleteMe and not entry.remove(pawn,self._sdk):
@@ -407,6 +540,62 @@ class Revive:
             return _RETRY
         if self._injuries.get(key) is entry:
             del self._injuries[key]
+        if entry.audit is not None:
+            audit,entry.audit = entry.audit,None
+            self._recoveries.append(audit)
+            self._record(audit)
+
+    def _remember(self,entry,pawn):
+        """Snapshot only the handles we created, before their removal."""
+        now = monotonic()
+        if self.on_recovery is not None and pawn is not None and self._enabled and not self._suspended:
+            try:
+                assisted = pawn.bBeingRevived or (entry.assisted is not None and 0<=now-entry.assisted<.2)
+                if not entry.outcome and assisted:
+                    entry.outcome = "revive"
+                elif (not entry.outcome and entry.notified is not None
+                      and 0<=now-entry.notified<_KILL_WINDOW):
+                    entry.outcome = "second_wind"
+            except Exception:
+                entry.outcome = None
+        if entry.mod is not None or entry.grenades.mod is not None or entry.outcome:
+            entry.audit = _Recovery(entry,now)
+
+    def _record(self,audit):
+        try:
+            pawn = audit.ref()
+            if (not self._enabled or self._suspended or pawn is None
+                    or pawn._get_address() in self._injuries):
+                audit.kind = None
+            audit.record(self.on_recovery)
+        except Exception:
+            # A report must never interfere with cleanup or gameplay.
+            audit.kind = None
+
+    def _verify(self):
+        """Recheck on a later frame and again after the native stance change."""
+        now = monotonic()
+        pending,self._recoveries = self._recoveries,[]
+        warning = None
+        for audit in pending:
+            if now<audit.next:
+                self._recoveries.append(audit)
+                continue
+            age = now-audit.started
+            if not 0<=age<=.65:
+                audit.kind = None
+            if audit.kind:
+                self._record(audit)
+            try:
+                removed = audit.clear(self._sdk)
+            except Exception:
+                removed = False
+            if not removed:
+                warning = self._once(_RETRY) or warning
+            if 0<=age<.45 or not removed:
+                audit.next = now+(.1 if removed else .5)
+                self._recoveries.append(audit)
+        return warning
 
     def on_recovered(self,pawn):
         """Clear immediately, even if another injury occurs before the next tick."""
@@ -432,7 +621,8 @@ class Revive:
                 if not ready:
                     problem = self._finish(key,entry,pawn)
                 else:
-                    if entry.credit:
+                    entry.assisted = monotonic() if pawn.bBeingRevived else None
+                    if entry.deaths:
                         wind = self._second_wind(pawn,entry)
                         if wind:
                             notice = wind
@@ -479,8 +669,9 @@ class Revive:
         """Call on the game thread. Returns a log line at most once per event per activation."""
         self._sdk = sdk
         note = self._definition(sdk,enabled)
+        audit = self._verify() if self._recoveries else None
         movement = self._service() if self._injuries else None
-        return note or movement
+        return note or audit or movement
 
     def _definition(self,sdk,enabled):
         enabled = enabled is True

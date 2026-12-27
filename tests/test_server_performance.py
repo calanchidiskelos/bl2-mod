@@ -23,6 +23,21 @@ class PerformanceTests(unittest.TestCase):
         self.sample = dict(zone="Ice_P",end=100.,peak_at=98.,seconds=10.,fps=59.5,
             peak_ms=109.,slow=1,mod_ms=9.,drop_ms=.7,worker_ms=12.,players=2,ai=13,ping_ms=168)
 
+    def test_session_counters_have_strict_keys_and_no_player_data(self):
+        self.sample.update(playing=1,stats=dict(kills=9,shared=True,gear_blue=-1,player="private"),
+                           errors=4,recoveries=False,costs=dict(voice=1.234,rank=float("nan"),owner=1),
+                           faults=dict(loot=4,gate=1,dialog=0,player=3),missing=["collect","unknown"])
+        row = perf._validated(self.sample,100.)
+        self.assertEqual(row["playing"],1)
+        self.assertEqual(row["stats"],dict(kills=9))
+        self.assertEqual(row["errors"],4)
+        self.assertNotIn("recoveries",row)
+        self.assertEqual(row["costs"],dict(voice=1.23))
+        self.assertEqual(row["faults"],dict(loot=4,gate=1))
+        self.assertEqual(row["missing"],["collect"])
+        self.assertNotIn("private",str(row))
+        self.assertNotIn("playing",perf._validated(dict(self.sample,playing=2),100.))
+
     def test_one_anonymous_record_per_window_and_session(self):
         self.clock.return_value = 95
         self.load.return_value = dict(cpu=93.,game_cpu=199.,free_mb=800)

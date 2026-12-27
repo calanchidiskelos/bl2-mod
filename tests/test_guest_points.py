@@ -30,6 +30,55 @@ class GuestPointTests(unittest.TestCase):
     def read(self):
         return tp.guest_points(self.steam,self.host,self.guest,self.origin)
 
+    def local(self):
+        return tp.guest_points(self.steam,self.host,self.guest,self.origin,local=True)
+
+    def test_recovery_checks_roster_and_map_without_building_destination_lists(self):
+        with patch.object(tp,"_points") as scan:
+            self.assertEqual(self.local(),tp.LocalRoute(()))
+            scan.assert_not_called()
+        self.assertEqual(self.s.calls,[False])
+        route = tp._local_route
+        def changed(*args):
+            result = route(*args)
+            self.s.memory[self.s.gri+0x1C8] = 1
+            return result
+        with patch.object(tp,"_local_route",side_effect=changed),self.assertRaises(PatchError):
+            self.local()
+
+    def test_guest_approach_is_allowed_only_for_the_fresh_unprotected_route(self):
+        target, = self.read()
+        self.assertTrue(target.alternate)
+        with patch.object(tp.travel_stations,"stations",side_effect=self._unknown_trigger):
+            target, = self.read()
+        self.assertFalse(target.alternate)
+        with patch.object(tp.travel_stations,"stations",side_effect=self._unknown_trigger),self.assertRaises(PatchError):
+            self.local()
+
+    @staticmethod
+    def _unknown_trigger(s,world,level,*,triggers):
+        triggers.extend([(level,0)]*1024)
+        return ()
+
+    def test_local_route_and_lateral_move_keep_pending_event_bounds_and_reject_damaged_data(self):
+        from test_travel_route import Route
+        s = Route()
+        identity = ((s.stamp,s.level,0,s._path(s.level)),0,s.pawn,s.world,s.gri)
+        selection = tp._selection(s,identity)
+        s.mem[s.brush+0x60] = (3400.,430.,200.)
+        route = tp._local_route(s,identity,selection)
+        self.assertEqual(route.barriers,(((3400.,430.,200.),(180.,260.,260.)),))
+        target, = tp._points(s,identity,s.origin,[])
+        self.assertTrue(target.alternate)
+        self.assertEqual(target.barriers,route.barriers)
+        s.mem[s.brush+0x6C] = (180.,float("nan"),260.)
+        with self.assertRaises(PatchError):
+            tp._local_route(s,identity,selection)
+        target, = tp._points(s,identity,s.origin,[])
+        self.assertFalse(target.alternate)
+        s.mem[s.event+0xA4] = 1
+        self.assertEqual(tp._local_route(s,identity,selection),tp.LocalRoute(()))
+
     def test_scan_uses_guest_position_and_cylinder_but_host_mission(self):
         s = self.s
         s.fill(s._uint(s.other+0x434)+0x210,(98.,47.))

@@ -336,6 +336,38 @@ class BridgeTests(unittest.TestCase):
             self.log.info.assert_any_call("BL2 Mod | Teleport per tutti | "+status)
         self.assertNotIn("private", str(self.log.info.call_args_list))
 
+    def test_one_failed_service_does_not_cancel_the_other_periodic_services(self):
+        self.runtime.service_guests.side_effect = ValueError("private")
+        self.runtime.service_loot.return_value = None
+        self.ui._tick(None,None)
+        self.runtime.service_gate.assert_called_once()
+        self.runtime.service_loot.assert_called_once()
+        self.runtime.drain.assert_called_once()
+        self.assertEqual(self.ui.guard.snapshot()["faults"],dict(teleport=1))
+        self.assertNotIn("private",str(self.log.warning.call_args_list))
+
+    def test_all_shortcuts_also_reach_guest_service_in_normal_chat(self):
+        self.runtime.commands_only = False
+        self.runtime.guest_command.return_value = True
+        for text in ("!back","!ammo","!ping"," !stats ","!STUCK","!mods"):
+            self.assertIs(self.ui._guest_chat(self.pc,Record(msg=text)),self.block)
+            self.runtime.guest_command.assert_called_with(self.ui._pc,self.pc,text)
+        self.assertIsNone(self.ui._guest_chat(self.pc,Record(msg="hello")))
+        self.assertEqual(self.runtime.guest_command.call_count,6)
+
+    def test_recovery_and_kill_observers_are_separate(self):
+        self.ui.server = Record()
+        self.ui.wind_available = False
+        game,kill = object(),object()
+        self.ui._kill_credit(game,kill)
+        self.runtime.counters.killed.assert_called_once_with(game,kill)
+        self.ui.revive.on_recovery("revive",self.pc)
+        self.runtime.counters.credit.assert_called_once_with("revive",self.pc)
+        with patch.object(self.ui.revive,"wind_started") as observe:
+            self.ui._wind_started(self.pc,Record(Reason=1))
+            observe.assert_called_once_with(self.pc,reason=1)
+        self.ui.server = None
+
     def test_dialog_skip_runs_on_game_tick_outside_panel_and_map_preview(self):
         service = self.runtime.service_dialog_skip
         self.press("F8")

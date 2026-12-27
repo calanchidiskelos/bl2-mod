@@ -129,6 +129,21 @@ class RuntimeTest(unittest.TestCase):
         self.app._emit("tick","")
         self.assertEqual(self.app.drain(), (first,))
 
+    def test_unavailable_pacing_does_not_stop_normal_poll(self):
+        class Broken:
+            def set_pressure(self,level):
+                raise RuntimeError
+            def metrics(self):
+                raise RuntimeError
+        self.core._mods = dict(enemies=Broken())
+        self.core.farm_active = True
+        self.app._monitor()
+        result = self.wait("tick")
+        self.assertTrue(result.farm)
+        self.assertTrue(self.core.tick.is_set())
+        self.assertFalse(self.core.stopped.is_set())
+        self.assertTrue(any("Ritmo" in row for row in result.notes))
+
     def test_idle_until_requested_and_replies_are_frozen(self):
         self.probe.assert_not_called()
         self.assertEqual(self.app.drain(),())

@@ -187,6 +187,16 @@ class BanditEntryTests(unittest.TestCase):
         self.assertEqual(s.writes, [(self.flag, 0x80)])
         self.assertIsNone(self.mod.arena_entry)
 
+    def test_monitored_team_rechecks_one_missed_entry_on_fresh_stream(self):
+        with patch.dict(self.s.memory,{self.s.stream+0x44:0}):
+            self.mod.start(self.steam)
+        live = dict(self.steam,recheck_team=True)
+        self.mod.tick(live)
+        self.assertEqual(self.mod.arena_entry,self.entry)
+        self.mod.tick(live)
+        self.assertIsNone(self.mod.arena_entry)
+        self.assertEqual(self.s.writes,[(self.flag,0x80)])
+
     def test_failed_write_does_not_authorize_an_entry(self):
         self.s.reject = self.flag
         self.mod.start(self.steam)

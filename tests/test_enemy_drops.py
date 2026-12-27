@@ -233,6 +233,135 @@ class EnemyDropTests(unittest.TestCase):
         self.spawn.assert_not_called()
         return note
 
+    def weighted_pool(self,tier):
+        pool = self.pool(tier)
+        for row in pool.BalancedItems:
+            row.bDropOnDeath = True
+            row.Probability = Record(BaseValueConstant=1.,BaseValueAttribute=None,
+                                     InitializationDefinition=None,BaseValueScaleConstant=1.)
+        weapons = pool.BalancedItems[0].ItmPoolDefinition
+        weapons.BalancedItems = []
+        for family,weight in d._WEAPONS:
+            child = self.pool(weapons.path.replace("_All_","_"+family+"_"))
+            child.bAutoReadyItems = child.bShopsHaveInfiniteQuantity = False
+            probability = Record(BaseValueConstant=weight,BaseValueScaleConstant=1.,
+                                 BaseValueAttribute=None,InitializationDefinition=None)
+            weapons.BalancedItems.append(Record(InvBalanceDefinition=None,ItmPoolDefinition=child,
+                                               Probability=probability,bDropOnDeath=True))
+        return pool,weapons.BalancedItems[-1].ItmPoolDefinition
+
+    def test_verified_bonus_favors_launchers_without_new_roll_or_new_rarity(self):
+        pawn = self.boss()
+        pool,launcher = self.weighted_pool(d._RARE)
+        history = self.drops._gear
+        for _ in range(7):
+            history.record("WillowWeapon",False,d._RARE)
+        weapon = self.boss_weapon()
+        weapon.DefinitionData.BalanceDefinition.path = "GD_Weap_Launchers.A_Weapons.RL_Torgue_3"
+        self.roll.side_effect = lambda *args:(True,[weapon])
+        self.assertIn("1/1",self.boss_drop(pawn))
+        self.roll.assert_called_once_with(launcher,14,0,self.pc,[],None,1.,False)
+        self.assertEqual(len(self.pickups),1)
+        self.assertEqual(history.misses,0)
+        self.drops.prune(None)
+        stats = self.drops.stats()
+        self.assertEqual([stats[k] for k in ("gear_blue","gear_purple","gear_weapons",
+                                             "gear_launchers","bosses")],[8,0,8,1,1])
+        stats["gear_launchers"] = 99
+        self.assertEqual(self.drops.stats()["gear_launchers"],1)
+        self.assertEqual(d.EnemyDrops().stats()["gear_launchers"],0)
+
+    def test_bonus_diversity_respects_disabled_blocked_and_unknown_branches(self):
+        history = d._GearHistory()
+        history.misses = 7
+        for tier in (d._RARE,d._VERY_RARE):
+            pool,launcher = self.weighted_pool(tier)
+            def selected(stage=14,blocked=()):
+                return d._boss_pool(self.sdk,tier,blocked,history,stage)
+            self.assertIs(selected(),launcher)
+            self.assertIs(selected(stage=11),pool)
+            self.assertIs(selected(blocked=(launcher.addr,)),pool)
+            row = pool.BalancedItems[0].ItmPoolDefinition.BalancedItems[-1]
+            row.Probability.BaseValueScaleConstant = 0.
+            self.assertIs(selected(),pool)
+            row.Probability.BaseValueScaleConstant = 1.
+            row.InvBalanceDefinition = Object("WeaponBalanceDefinition")
+            self.assertIs(selected(),pool)
+            row.InvBalanceDefinition = None
+            row.ItmPoolDefinition = self.pool(_MISSION)
+            self.assertIs(selected(),pool)
+
+    def test_streak_uses_only_enabled_alternatives_at_same_tier(self):
+        history = d._GearHistory()
+        pool,_ = self.weighted_pool(d._VERY_RARE)
+        for row in pool.BalancedItems[2:]:
+            row.Probability.BaseValueConstant = 0.
+        history.record("WillowWeapon",False,d._VERY_RARE)
+        self.assertIs(d._boss_pool(self.sdk,d._VERY_RARE,(),history,14),pool)
+        history.record("WillowWeapon",False,d._VERY_RARE)
+        self.assertIs(d._boss_pool(self.sdk,d._VERY_RARE,(),history,14),
+                      pool.BalancedItems[1].ItmPoolDefinition)
+        pool.BalancedItems[1].bDropOnDeath = False
+        self.assertIs(d._boss_pool(self.sdk,d._VERY_RARE,(),history,14),pool)
+
+    def test_split_boss_reference_uses_eligible_guest_median_only_as_arena_fallback(self):
+        self.rules = self.party(3)
+        self.pri.Team = Record(TeamIndex=2)
+        self.player.GetMaxHealth = lambda:2000.
+        def guest(hp):
+            return Record(Pawn=Record(GetMaxHealth=lambda:hp)),(1,2,3)
+        group = [(self.pc,None),guest(50.),guest(150.),guest(float("nan"))]
+        with patch.object(d.container_loot,"_collectors",return_value=group):
+            note = self.boss_drop(self.boss(1000.))
+            self.assertIn("riferimento 100 ",note)
+            self.assertIn("3/3",note)
+            self.drops._health[14] = (450.,400.,300.)
+            self.assertIn("riferimento 400 ",self.boss_drop(self.boss(1000.)))
+            self.drops._health.clear()
+            group.clear()
+            self.assertIn("riferimento 2000 ",self.boss_drop(self.boss(1000.)))
+        self.assertEqual(self.drops.stats()["bosses"],3)
+        self.assertEqual(self.drops.stats()["gear_blue"],3)
+        self.assertEqual(self.drops.stats()["gear_purple"],2)
+
+    def test_adaptive_supply_prefers_one_guest_and_throttles_under_load(self):
+        self.rules = self.party(3)
+        self.pri.Team = Record(TeamIndex=2)
+        self.player.GetHealth = Mock(side_effect=AssertionError("idle host"))
+        first = Record(Pawn=Record(GetHealth=lambda:10.,GetMaxHealth=lambda:100.))
+        second = Record(Pawn=Record(GetHealth=lambda:90.,GetMaxHealth=lambda:100.))
+        rocket = Object("AmmoResourcePool",CurrentValue=2.,MaxValue=8.,
+                        Definition=Object("ResourcePoolDefinition",d.container_loot._ROCKET_POOL))
+        second.ResourcePoolManager = Record(ResourcePools=[rocket])
+        group = [(self.pc,None),(first,(1,2,3)),(second,(4,5,6))]
+        stockpile = self.drops._supplies
+        roster = frozenset(pri.addr for pri in self.world.GRI.PRIArray)
+        with patch.object(d,"monotonic",return_value=100.) as clock, \
+                patch.object(d.container_loot,"_collectors",return_value=group) as scan:
+            self.assertEqual(stockpile.need(self.pc,self.identity,roster),d._HEAL)
+            self.assertEqual(stockpile.need(self.pc,self.identity,roster),d._HEAL)
+            self.assertIsNone(stockpile.need(self.pc,self.identity,frozenset()))
+            scan.assert_called_once_with(self.pc)
+            clock.return_value += 2.
+            self.assertEqual(stockpile.need(self.pc,self.identity,roster),d._ROCKET)
+            self.pump(2)
+            clock.return_value += 10.
+            self.assertIsNone(stockpile.need(self.pc,self.identity,roster))
+            self.assertEqual(scan.call_count,2)
+            self.player.GetHealth.assert_not_called()
+
+    def test_supply_hint_only_converts_generic_first_bonus_without_extra_rolls(self):
+        self.draw.return_value = .50
+        self.roll.side_effect = lambda *args:(True,[self.item(self.balances[_SMG[1]])])
+        with patch.object(d,"_need",return_value=d._ROCKET):
+            self.assertEqual(self.kill(),(0,4,4,0))
+        self.assertEqual([c.args[0].path for c in self.roll.call_args_list],
+                         [d._ROCKET,_ALWAYS,_ALWAYS,_ALWAYS])
+        self.assertEqual(self.drops.stats()["bonus_resources"],4)
+        self.draw.return_value = .42
+        self.assertEqual(d._bonus_sources(True,d._HEAL)[0],d._STICK)
+        self.assertEqual(d._bonus_sources(False,d._HEAL)[0],_ALWAYS)
+
     def test_boss_uses_previous_common_hp_median_at_exact_boundaries_without_training(self):
         self.drops._session = self.identity,frozenset()
         history = (80.,100.,450.)
@@ -1600,9 +1729,12 @@ class EnemyDropTests(unittest.TestCase):
         del second
         self.assertIsNone(ref())
         self.assertEqual(len(self.pickups),3)
+        self.assertEqual(self.drops.stats()["bonus_resources"],3)
         self.assertEqual(self.pump(2),(2,""))
+        self.assertEqual(self.drops.stats()["bonus_resources"],4)
         self.assertEqual(self.pump(1),(0,""))
         self.assertEqual(len(self.pickups),6)
+        self.assertEqual(self.drops.stats()["bonus_resources"],6)
         for pickup in self.pickups[3:]:
             self.assertEqual(pickup.Location,Record(X=800.,Y=1.,Z=0.))
         self.assertEqual(self.player.Location,Record(X=910.,Y=500.,Z=50.))

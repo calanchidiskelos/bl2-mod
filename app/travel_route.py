@@ -214,13 +214,18 @@ def _approaches(s,world,level,sectors,targets,size,pawn):
     return best
 
 
-def review(s,identity,origin,points,triggers,size):
+def review(s,identity,origin,points,triggers,size,*,alternates=False):
     """Keep the original diamond for T. Only a confirmed jump can use an approach."""
     (_,level,_,path),_,pawn,world,gri = identity
     candidates = {p.objective for p in points if p.allowed and p.category=="objective"
                   and p.objective and not p.station_actor and p.kind!="Passaggio di Tannis"}
     probes = {p.objective for p in points if p.probe}
-    if not triggers or not (candidates or probes):
+    if not triggers:
+        if alternates:
+            return tuple(replace(p,alternate=True) if p.allowed and not p.notice
+                         and p.kind!="Passaggio di Tannis" and not p.station_actor else p for p in points)
+        return points
+    if not (candidates or probes):
         return points
     try:
         tracker = s._uint(gri+0x354)
@@ -240,6 +245,15 @@ def review(s,identity,origin,points,triggers,size):
     sectors = set(_sectors(s,world,level,path))
     uncertain = set()
     events = tuple(_crossings(s,world,sectors,triggers,mission,stage,candidates|probes,uncertain))
+    if alternates and len(triggers)<1024:
+        # An ordinary landing may later be occupied. A sideways alternative
+        # must respect the same mission events as the original objective.
+        guard = {obj:tuple(sorted({bounds for ref,_,_,_,bounds in events if ref==obj}))
+                 for obj in candidates-uncertain}
+        points = tuple(replace(p,alternate=True,barriers=guard[p.objective])
+                       if p.allowed and not p.notice and not p.station_actor
+                       and p.objective in guard and len(guard[p.objective])<=64
+                       and p.kind!="Passaggio di Tannis" else p for p in points)
     if probes:
         # There is no landing yet. Preserve all relevant bounds, even for a
         # dialogue alone or a volume off the line to the marker itself. Only

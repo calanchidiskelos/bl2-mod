@@ -46,6 +46,13 @@ class Point:
     turnin_actor: int = field(default=0,repr=False)
     probe: bool = field(default=False,repr=False)
     barriers: tuple = field(default=(),repr=False)
+    alternate: bool = field(default=False,repr=False)
+
+
+@dataclass(frozen=True)
+class LocalRoute:
+    """Pending mission volumes, never an address or a client-supplied destination."""
+    barriers: tuple
 
 
 @dataclass(frozen=True)
@@ -471,7 +478,7 @@ def _points(s, identity, origin, echoes=None):
     # A positive search limit is assigned only to verified local targets. Never
     # upgrade an invalid actor or a protected transition when the mesh is missing.
     ready = tuple(replace(p,reason=describe(p),probe=bool(limit and _probe_target(p))) for p,limit in points)
-    return travel_route.review(s,identity,origin,ready,triggers,_size)
+    return travel_route.review(s,identity,origin,ready,triggers,_size,alternates=echoes is not None)
 
 
 def _anchor(s, ref, world=None):
@@ -560,7 +567,33 @@ def _guest_state(s,host,guest,origin):
     return identity,pos,(roster,players,slots,height,_selection(s,identity))
 
 
-def guest_points(steam,host,guest,origin):
+def _local_route(s,identity,selection):
+    """A short recovery or return needs route guards, but not loot, navmesh or ECHO scans."""
+    (_,level,_,path),_,_,world,_ = identity
+    mission = selection[2]
+    if not mission:
+        return LocalRoute(())
+    levels = travel_stations._levels(s,world,level)
+    triggers = []
+    travel_stations.stations(s,world,level,triggers=triggers)
+    _check(len(triggers)<1024)
+    bounds = set()
+    if triggers:
+        status,stage = selection[6]
+        _check(status in (1,3))
+        if stage:
+            objectives = set(travel_stations._pointers(s,stage+0x3C,512))
+            _check(len(objectives)<=32 and objectives<=selection[3])
+            sectors = set(travel_route._sectors(s,world,level,path))
+            uncertain = set()
+            events = travel_route._crossings(s,world,sectors,triggers,mission,stage,objectives,uncertain)
+            bounds.update(event[-1] for event in events)
+            _check(not uncertain and len(bounds)<=64)
+    _check(levels==travel_stations._levels(s,world,level))
+    return LocalRoute(tuple(sorted(bounds)))
+
+
+def guest_points(steam,host,guest,origin,*,local=False):
     """Resolve a verified guest's current destinations in one read-only worker session."""
     try:
         pid,folder = steam["pid"],steam["folder"]
@@ -575,12 +608,14 @@ def guest_points(steam,host,guest,origin):
             _check(s.pid==pid)
             identity,pos,state = _guest_state(s,host,guest,origin)
             echoes = []
-            points = _points(s,identity,pos,echoes)
+            points = _local_route(s,identity,state[-1]) if local else _points(s,identity,pos,echoes)
             current,observed,final = _guest_state(s,host,guest,origin)
             _check(s.pid==pid==steam["pid"] and steam["folder"]==folder
                    and steam.get("role")=="host" and steam.get("status")=="running"
                    and steam.get("build")=="9218157" and current==identity and final==state
                    and dist(observed,pos)<100 and _echoes_present(s,echoes))
+            if local:
+                return points
             return tuple(p for p in points if probe_candidate(p) or
                          (type(p) is Point and p.allowed is True and not p.probe and p.kind!=_TANNIS
                           and not p.notice and _vector(p.position) and _vector(p.landing)))
