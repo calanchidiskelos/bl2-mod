@@ -86,8 +86,11 @@ class Events:
             if result is not None or self.closed:
                 return result
 
+    def is_owner(self):
+        return get_ident() == self._thread
+
     def require_owner(self):
-        if get_ident() != self._thread:
+        if not self.is_owner():
             raise RuntimeError("Operazione richiesta da un thread diverso.")
 
     def close(self):

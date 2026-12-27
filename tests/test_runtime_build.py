@@ -87,23 +87,35 @@ local_session.probe = Mock()
 def workers():
     return [t for t in threading.enumerate() if t.name=="BL2 Mod"]
 
+def startup():
+    result = {}
+    loader = threading.Thread(target=lambda: result.update(runpy.run_path(sys.argv[2])))
+    loader.start()
+    loader.join()
+    launch = result["_bl2_mod"]
+    assert launch.instance is None and not workers()
+    name,phase,_,begin = sdk.hooks.add_hook.call_args.args
+    assert name.endswith(":PostRender") and phase is sdk.hooks.Type.PRE
+    begin(None,None,None,None)
+    begin(None,None,None,None)
+    return launch.instance
+
 with patch("bl2_mod.bridge.Panel",side_effect=RuntimeError("test")):
-    assert "_bl2_mod" not in runpy.run_path(sys.argv[2])
+    assert startup() is None
     assert not workers()
     sdk.logging.error.assert_called_once()
     sdk.logging.error.reset_mock()
 
 # A missing mandatory event must roll back only the callbacks already bound.
 sdk.hooks.add_hook.side_effect = lambda event,*_: event != "WillowGame.WillowUIInteraction:InputKey"
-assert "_bl2_mod" not in runpy.run_path(sys.argv[2])
+assert startup() is None
 assert not workers()
 assert sdk.hooks.remove_hook.call_count == sdk.hooks.add_hook.call_count-1 > 0
 assert not sdk.commands.remove_command.called
 sdk.reset_mock()
 sdk.hooks.add_hook.side_effect = None
-result = runpy.run_path(sys.argv[2])
+ui = startup()
 sdk.logging.error.assert_not_called()
-ui = result["_bl2_mod"]
 try:
     assert len(workers())==1
     sdk.find_enum.assert_not_called()

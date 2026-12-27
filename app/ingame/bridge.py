@@ -255,7 +255,11 @@ class Bridge:
     def shutdown(self,*,exiting=False):
         if self.stopped:
             return
-        self.events.require_owner()
+        # The interpreter can be finalized on the loader thread. Stop workers
+        # there, but never call into the game or detach native hooks from it.
+        owner = self.events.is_owner()
+        if not exiting:
+            self.events.require_owner()
         self.stopped = True
         try:
             self._restore(exiting)
@@ -263,11 +267,12 @@ class Bridge:
             try:
                 self.runtime.close(timeout=1.)
             finally:
-                try:
-                    self.events.close()
-                finally:
-                    if isinstance(self.sdk, GameObjects):
-                        self.sdk.close()
+                if owner:
+                    try:
+                        self.events.close()
+                    finally:
+                        if isinstance(self.sdk, GameObjects):
+                            self.sdk.close()
 
     def _restore(self,exiting):
         def attempt(name, fn, *args):

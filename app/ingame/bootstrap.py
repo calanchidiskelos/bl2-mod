@@ -43,6 +43,32 @@ class _Compatibility:
         commands.remove_command(name)
 
 
+_FIRST_FRAME = ("WillowGame.WillowGameViewportClient:PostRender", hooks.Type.PRE, "bl2_mod.start")
+
+
+class _Launch:
+    """The loader imports us on its own thread. Start on BL2's first frame."""
+    instance = None
+    attempted = False
+
+    def __init__(self, api):
+        self.api = api
+        if not hooks.add_hook(*_FIRST_FRAME, self.begin):
+            raise RuntimeError("Evento di avvio non disponibile.")
+
+    def begin(self, obj, args, ret, func):
+        if self.attempted:
+            return
+        self.attempted = True
+        try:
+            # Remove the one-shot PRE callback. Gameplay uses POST.
+            hooks.remove_hook(*_FIRST_FRAME)
+            self.instance = self.api.start(_Compatibility(self.api))
+            atexit.register(self.instance.shutdown, exiting=True)
+        except Exception:
+            logging.error("Avvio di BL2 Mod interrotto al primo fotogramma.\n"+traceback.format_exc())
+
+
 def _start():
     package = Path(__file__).absolute().with_name("bl2_mod.zip")
     if package.stat().st_size>4*1024*1024 or sha256(package.read_bytes()).hexdigest()!="__BUNDLE_SHA__":
@@ -50,9 +76,9 @@ def _start():
     sys.path.insert(0,str(package))
     try:
         import bl2_mod
-        instance = bl2_mod.start(_Compatibility(bl2_mod))
-        atexit.register(instance.shutdown, exiting=True)
-        return instance
+        # Preload the modules here to avoid unzipping them during rendering.
+        from bl2_mod import bridge, runtime, server_mode
+        return _Launch(bl2_mod)
     finally:
         sys.path.remove(str(package))
 

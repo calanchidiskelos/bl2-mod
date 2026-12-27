@@ -1014,6 +1014,17 @@ class BridgeTests(unittest.TestCase):
             post(pawn,None)
         self.ui.log.info.assert_called_once_with("BL2 Mod | Bottino nemici | Élite o Badass | Risorse normali 1 | Aggiunte confermate 7/7")
 
+    def test_finalizer_off_game_thread_only_stops_workers(self):
+        with patch.object(self.ui.events,"is_owner",return_value=False):
+            with self.assertRaises(RuntimeError):
+                self.ui.shutdown()
+            self.assertFalse(self.ui.stopped)
+            self.ui.shutdown(exiting=True)
+            self.runtime.close.assert_called_once_with(timeout=1.)
+            self.driver.forget.assert_not_called()
+            self.driver.release.assert_not_called()
+            self.assertTrue(self.ui.stopped)
+
     def test_failure_to_restore_one_mod_does_not_leave_others_running(self):
         self.ui.fifth_damage.update = Mock(side_effect=ValueError("private"))
         self.ui.rank50.update = Mock()
