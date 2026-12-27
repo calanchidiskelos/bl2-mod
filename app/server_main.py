@@ -178,7 +178,7 @@ class Server:
             activeforeground=TEXT, disabledforeground=DIM, highlightthickness=0, bd=0,
             font=("Segoe UI", -px(15), "bold"), padx=0, pady=px(3), anchor="w")
         label(right, "Mod automatiche", 19, TEXT, True)
-        label(right, "Host permanente · Nemici e bottino ×2–×7 · "
+        label(right, "Host permanente · Nemici e bottino ×2 fissi · "
                      "Secondarie in dialogo · 6 posti sperimentali",
               gap=10, width=400)
         label(right, "Salta dialoghi OFF all’avvio · F8 → 5 → 5\n"

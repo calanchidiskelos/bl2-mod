@@ -218,7 +218,7 @@ class Runtime:
     """One user request at a time. Stop signals can preempt long operations."""
     def __init__(self,probe=None,*,core=None,weak=None):
         self._probe = probe or steam_bl2.probe
-        self._core = core if core is not None else engine.Engine(remember_farm=False)
+        self._core = core if core is not None else engine.Engine(remember_farm=False,fixed_farm=True)
         self._queue = SimpleQueue()
         self._replies = deque(maxlen=32)
         self._lock = Lock()
@@ -242,7 +242,7 @@ class Runtime:
         self._containers = ContainerLoot(weak)
         self._sharing_seen = set()
         self._next_credit = {}
-        self._enemy_drops = EnemyDrops(base=_FARM.loot)
+        self._enemy_drops = EnemyDrops(base=_FARM.loot,fixed=True)
         self._drop_rules = None
         self._entry = None
         self._collect_for = None

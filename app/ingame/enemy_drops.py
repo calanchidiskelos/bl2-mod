@@ -70,7 +70,7 @@ def _eligible_actor(pawn,world):
     return pawn.Class.Name=="WillowAIPawn" and not pawn.bDeleteMe and pawn.WorldInfo==world
 
 
-def _roster(pawn,pc,identity,count,base):
+def _roster(pawn,pc,identity,count,base,fixed):
     """Check the current multiplier and keep identities across the native drop."""
     world = pc.WorldInfo
     if (world is None or world.NetMode not in (0,2) or type(count) is not int or not 2<=count<=7
@@ -83,7 +83,7 @@ def _roster(pawn,pc,identity,count,base):
         return frozenset() if count==base else None
     players = world.GRI.PRIArray
     size = len(players)
-    if ((size!=1 and not valid_size(pc,size)) or group_multiplier(base,size)!=count
+    if ((size!=1 and not valid_size(pc,size)) or group_multiplier(base,size,fixed=fixed)!=count
             or pc.PlayerReplicationInfo not in players):
         return None
     roster = frozenset(_address(p) for p in players)
@@ -672,7 +672,8 @@ def _equipment_bonus(pawn,pc,sdk,draw,resources=None):
 
 
 class EnemyDrops:
-    def __init__(self, *, base=2):
+    def __init__(self, *, base=2, fixed=False):
+        self._fixed = fixed
         self._base = base
         self._active = {}
         self._session = None
@@ -683,7 +684,7 @@ class EnemyDrops:
         if not rules or pc is None or pawn is None:
             return
         identity,count,names,blocked = rules
-        roster = _roster(pawn,pc,identity,count,self._base)
+        roster = _roster(pawn,pc,identity,count,self._base,self._fixed)
         # DropLootOnDeath also fires for players and actors being removed.
         # They provide no evidence of a change of map, host or party.
         if roster is None and not _eligible_actor(pawn,pc.WorldInfo):
@@ -792,7 +793,7 @@ class EnemyDrops:
         if isinstance(record,_GearDraw):
             if (pc is not None and sdk is not None and rules==record.rules
                     and self._awards[_address(pawn)]()==pawn
-                    and _roster(pawn,pc,*rules[:2],self._base)==record.roster):
+                    and _roster(pawn,pc,*rules[:2],self._base,self._fixed)==record.roster):
                 return _equipment_bonus(pawn,pc,sdk,record)
             return
         size,signature,previous,resources,original,tier,roster,sample,draw = record
@@ -805,7 +806,7 @@ class EnemyDrops:
                 or draw and self._awards[_address(pawn)]()!=pawn):
             return
         identity,count,_,blocked = rules
-        if _roster(pawn,pc,identity,count,self._base)!=roster:
+        if _roster(pawn,pc,identity,count,self._base,self._fixed)!=roster:
             self._session = None
             self._health.clear()
             return
@@ -814,6 +815,6 @@ class EnemyDrops:
         if (result or resources is None) and sample and self._session==(identity,roster):
             stage,health = sample
             self._health[stage] = (*self._health.get(stage,())[-14:],health)
-        if draw and self._awards[_address(pawn)]()==pawn and _roster(pawn,pc,identity,count,self._base)==roster:
+        if draw and self._awards[_address(pawn)]()==pawn and _roster(pawn,pc,identity,count,self._base,self._fixed)==roster:
             return _equipment_bonus(pawn,pc,sdk,draw,result)
         return result

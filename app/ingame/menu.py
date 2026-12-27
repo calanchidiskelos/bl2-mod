@@ -213,7 +213,7 @@ class Menu:
             ("Deathtrap ×100  ·  "+_flag(robot),partial(self._toggle,"robot",None if robot else _ROBOT)),
             ("Spostamenti",self._movement),("Missioni e gestione mod",self._more)],
             shortcuts=s.role in ("solo","host") and not (s.farm_warning or (gate_notice and not s.gate)),tips=(
-                s.farm_warning or "Nemici e bottino ×2–×7. Bonus per élite e Badass. Raccolta a 360°. "
+                s.farm_warning or "Nemici e bottino ×2 fissi. Bonus per élite e Badass. Raccolta a 360°. "
                 "Bottino casuale extra. Anche armi bianche e verdi, altro equipaggiamento dal blu in su.",
                 ("Spegnendo il raduno disattivi anche Host permanente." if s.hosting and s.gate else "") or
                 (s.gate_note if s.gate else "") or "Basta un giocatore. BL2 ricontrolla anche un compagno già dentro la zona. "
@@ -364,7 +364,7 @@ class Menu:
                 "Anche armi bianche e verdi, altro equipaggiamento dal blu in su.\n"
                 "Backup dei personaggi locali prima dell’attivazione.")
         if self.state.role=="host":
-            text += " "+_GROUP+" +1 per giocatore, fino a ×7 in sei."
+            text += " "+_GROUP+" ×2 fisso anche in sei."
         return self._confirm("farm",_FARM if enable else None,
             "Attivare Nemici e bottino?" if enable else "Disattivare Nemici e bottino?",
             text if enable else "Ripristina le regole del gioco per i prossimi rilasci.",self._main)

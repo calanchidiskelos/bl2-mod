@@ -516,7 +516,8 @@ def _junk_verified(s,weapons,sources):
 
 
 class GearPools:
-    def __init__(self):
+    def __init__(self, *, fixed=False):
+        self._fixed = fixed
         self._lock = threading.RLock()
         self._clear()
 
@@ -686,7 +687,7 @@ class GearPools:
                         links += extra
                     _check(live.authority(s) == player)
                     count = live.party_size(s,player)
-                    target = live.group_multiplier(quantity,count)
+                    target = live.group_multiplier(quantity,count,fixed=self._fixed)
                 if not changes and not money and not launchers:
                     return "Nessuna tabella compatibile. Bottino invariato."
                 with live._session(steam["folder"], change=True) as s:
@@ -771,7 +772,7 @@ class GearPools:
                     _check(all(c.pool.slot(s,c.row)[1] == c.wanted for c in self._changed))
                     _check(self._player == live.authority(s))
                     count = live.party_size(s,self._player)
-                    target = live.group_multiplier(self._base,count)
+                    target = live.group_multiplier(self._base,count,fixed=self._fixed)
                     if target == self._quantity or not any(c.row == -1 for c in self._changed):
                         # The enemy drop hook also consumes this multiplier in
                         # resource-only sessions with no owned gear rows.

@@ -979,16 +979,16 @@ class EnemyDropTests(unittest.TestCase):
                 self.assertIsNone(self.drops.after(pawn,self.pc,self.sdk,rules))
         self.assertFalse(self.pickups)
 
-    def test_server_resources_from_two_to_seven_with_normal_drop_untouched(self):
+    def test_server_resources_stay_double_with_one_to_six_including_normal_drop(self):
         from ingame.menu import _FARM
         self.assertEqual((_FARM.loot, _FARM.enemies), (2,2))
         self.enterContext(patch.object(party_size,"_host",None))
         party_size.authorize((self.pc.addr,self.world.addr,self.world.GRI.addr),6)
-        drops = d.EnemyDrops(base=_FARM.loot)
+        drops = d.EnemyDrops(base=_FARM.loot,fixed=True)
         for size in (1,2,3,4,5,6,5,1):
             with self.subTest(players=size):
                 identity,_,names,blocked = self.party(size)
-                rules = identity,size+1,names,blocked
+                rules = identity,2,names,blocked
                 self.pickups.clear()
                 pawn = self.enemy()
                 original = snapshot(pawn)
@@ -998,7 +998,7 @@ class EnemyDropTests(unittest.TestCase):
                 drops.after(pawn,self.pc,self.sdk,rules)
                 self.assertEqual(snapshot(pawn),original)
                 self.assertEqual(sum(p.Inventory.DefinitionData.BalanceDefinition==cash
-                                     for p in self.pickups),size+1)
+                                     for p in self.pickups),2)
 
     def test_solo_and_host_multiply_actual_resources_once_and_add_separate_bonus(self):
         self.enterContext(patch.object(party_size,"_host",((self.pc.addr,self.world.addr,self.world.GRI.addr),5)))

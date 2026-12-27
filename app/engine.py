@@ -72,7 +72,8 @@ class Report:
 
 class Engine:
     """Keep local tools separate from rules controlled by the verified host."""
-    def __init__(self, *, remember_farm=True):
+    def __init__(self, *, remember_farm=True, fixed_farm=False):
+        self._fixed_farm = fixed_farm
         from teleport import Navigator
         self._remember_farm = remember_farm
         self.travel = Navigator()
@@ -89,9 +90,9 @@ class Engine:
         self._gate_note = ""
         self._stats = ""
 
-    @staticmethod
-    def _new_modules():
-        return {"enemies":den_scale.DenScale(), "loot":gear_pools.GearPools(),
+    def _new_modules(self):
+        return {"enemies":den_scale.DenScale(fixed=self._fixed_farm),
+                "loot":gear_pools.GearPools(fixed=self._fixed_farm),
                 "chance":drop_chance.DropChance(), "collect":auto_collect.AutoCollect()}
 
     @property

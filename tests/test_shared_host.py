@@ -160,6 +160,13 @@ class SharedHostTests(unittest.TestCase):
                     fn()
         self.assertFalse(s.writes)
 
+    def test_fixed_server_still_requires_a_recognized_count(self):
+        for n in range(1,7):
+            self.assertEqual(live.group_multiplier(2,n,fixed=True),2)
+        for n in (0,7,True,None):
+            with self.assertRaises(PatchError):
+                live.group_multiplier(2,n,fixed=True)
+
     def test_fifth_requires_matching_host_and_scales_only_while_connected(self):
         s = self.s
         for i in range(2,6):

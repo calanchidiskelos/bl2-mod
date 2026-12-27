@@ -347,11 +347,11 @@ def party_size(s, player):
     return count
 
 
-def group_multiplier(base, count):
+def group_multiplier(base, count, *, fixed=False):
     """Scale from the verified roster. Both scales stop at ×7."""
     _require(type(base) is int and 1 <= base <= 3 and type(count) is int and 1 <= count <= 6,
              "Moltiplicatore o gruppo non valido.")
-    return min(7,base + count - 1) if base > 1 else 1
+    return base if fixed or base==1 else min(7,base + count - 1)
 
 
 def _character_path(s,pc):

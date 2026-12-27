@@ -392,7 +392,8 @@ class _Record:
 
 class DenScale:
     """Only an explicit start enables ordinary reinforcements in the current world."""
-    def __init__(self):
+    def __init__(self, *, fixed=False):
+        self._fixed = fixed
         self._lock = threading.RLock()
         self._reset()
 
@@ -477,14 +478,14 @@ class DenScale:
                 _check(steam.get("pid") == self._owner[0] and steam.get("folder") == self._folder
                        and steam.get("build") == "9218157" and steam.get("status") == "running")
                 with live._session(self._folder) as s:
-                    multiplier = live.group_multiplier(self._scale,live.party_size(s,self._player))
+                    multiplier = live.group_multiplier(self._scale,live.party_size(s,self._player),fixed=self._fixed)
                     pending = self._scan(s,multiplier)
                 if pending:
                     with live._session(self._folder, change=True) as s:
                         _check(_process(s) == self._owner and live.authority(s) == self._player)
                         # Discovery can outlast a join or departure. Replan
                         # from the newest verified roster before the first edit.
-                        current = live.group_multiplier(self._scale,live.party_size(s,self._player))
+                        current = live.group_multiplier(self._scale,live.party_size(s,self._player),fixed=self._fixed)
                         if current != multiplier:
                             pending = [*self._records.values(),
                                        *(r for r in pending if r.group.den not in self._records)]
