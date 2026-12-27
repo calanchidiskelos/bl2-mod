@@ -4,7 +4,43 @@ from pathlib import Path
 import sys
 import traceback
 
-from unrealsdk import logging
+import atexit
+import unrealsdk
+from unrealsdk import logging, hooks, commands, unreal
+
+
+class _Compatibility:
+    """Only this adapter knows the third-party entry points and return types."""
+    log = logging
+
+    def __init__(self, api):
+        if api.API_VERSION != 1:
+            raise RuntimeError("Versione API incompatibile.")
+        self.block = api.BLOCK
+        self.objects = api.GameObjects(
+            find_object=unrealsdk.find_object, find_class=unrealsdk.find_class,
+            find_enum=unrealsdk.find_enum, construct_object=unrealsdk.construct_object,
+            make_struct=unrealsdk.make_struct,
+            weak=unreal.WeakPointer)
+
+    def watch(self, name, phase, ident, handler):
+        def callback(obj, args, ret, func):
+            result = handler(obj, args)
+            if result is self.block:
+                return hooks.Block
+            if isinstance(result, tuple) and result[0] is self.block:
+                return hooks.Block, result[1]
+            return result
+        return hooks.add_hook(name, getattr(hooks.Type, phase.name), ident, callback)
+
+    def forget(self, name, phase, ident):
+        hooks.remove_hook(name, getattr(hooks.Type, phase.name), ident)
+
+    def claim(self, name, handler):
+        return not commands.has_command(name) and commands.add_command(name, handler)
+
+    def release(self, name):
+        commands.remove_command(name)
 
 
 def _start():
@@ -14,7 +50,9 @@ def _start():
     sys.path.insert(0,str(package))
     try:
         import bl2_mod
-        return bl2_mod.start()
+        instance = bl2_mod.start(_Compatibility(bl2_mod))
+        atexit.register(instance.shutdown, exiting=True)
+        return instance
     finally:
         sys.path.remove(str(package))
 

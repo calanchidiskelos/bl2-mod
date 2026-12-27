@@ -1,10 +1,13 @@
-"""BL2 Mod. Only start when the installed entry point asks for it."""
+"""BL2 Mod. The game driver is provided by the launcher, never discovered."""
+from .events import BLOCK, Events, Phase
+from .objects import GameObjects
+from .roster import HostFeed
+
+API_VERSION = 1
 
 
-def start():
-    import atexit
-    import unrealsdk
-    from unrealsdk import commands, hooks, logging, unreal
+def start(driver):
+    """Start one verified, synchronous host session. Caller owns shutdown."""
     from .bridge import Bridge
     from .runtime import Runtime
     from .menu import Menu
@@ -12,17 +15,23 @@ def start():
     from .version import VERSION
 
     probe()
-    runtime = Runtime(weak=getattr(unreal,"WeakPointer",None))
+    events = Events(driver)
+    objects = driver.objects
+    if not isinstance(objects, GameObjects):
+        raise TypeError("Servizi di gioco non compatibili.")
+    runtime = Runtime(weak=objects.weak)
     bridge = None
     try:
-        bridge = Bridge(runtime,Menu(runtime),unrealsdk,hooks,commands,unreal,logging)
+        bridge = Bridge(runtime, Menu(runtime), objects, events, driver.log)
         bridge.start()
-        atexit.register(bridge.shutdown,exiting=True)
+        driver.log.info(f"BL2 Mod {VERSION} | F8 pronto | nessuna mod attivata")
     except Exception:
         if bridge is None:
-            runtime.close(timeout=1.)
+            try:
+                runtime.close(timeout=1.)
+            finally:
+                objects.close()
         else:
             bridge.shutdown()
         raise
-    logging.info(f"BL2 Mod {VERSION} | F8 pronto | nessuna mod attivata")
     return bridge

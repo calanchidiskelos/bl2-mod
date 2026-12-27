@@ -147,7 +147,7 @@ class _Grenades:
             mod.Type,mod.Value = kind,1.
             if mod.Type!=kind or mod.Value!=1.:
                 return _UNCONFIRMED
-            self.mod = sdk.unreal.WeakPointer(mod)
+            self.mod = sdk.weak(mod)
             self.busy = True
             try:
                 if (self.mod()==mod and pc.AddModifier(mod,_GRENADE,False) is True
@@ -224,7 +224,7 @@ class _Injury:
             mod.Type,mod.Value = kind,bonus
             if mod.Type!=kind or mod.Value!=bonus:
                 return _SKIP
-            self.mod = sdk.unreal.WeakPointer(mod)
+            self.mod = sdk.weak(mod)
             self.original_base = base
             # Register ownership first, even if native code raises after insertion.
             attr.AddAttributeModifier(pawn,mod)
@@ -411,7 +411,7 @@ class Revive:
                     or not all(_matches(obj,name,original) for name,original,_ in _FIELDS)):
                 self._suspended = True
                 return self._once(_OTHER)
-            weak = getattr(getattr(sdk,"unreal",None),"WeakPointer",None)
+            weak = getattr(sdk,"weak",None)
             self._weak = weak(obj) if weak is not None else None
             self._pointer = weak
             self._address = address

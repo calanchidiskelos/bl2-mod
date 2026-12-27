@@ -2,7 +2,7 @@
 
 Run from the repository with Python 3.12 or later:
 python native/package.py --python ../build-042b/python --licenses ../final-042b/app/licenses.txt
-    --native ../native-build --output ../BL2-Indipendente-0.1.0.zip
+    --native ../native-build --output ../BL2-Indipendente-0.2.0.zip
 """
 import argparse
 import ast
@@ -82,6 +82,32 @@ def modules():
     return {f"app/{name}.py": data for name, data in files.items()}
 
 
+def gameplay():
+    # Use the same builder and allowlist as the server. The launcher and
+    # compatibility driver are deliberately absent from the portable SDK.
+    sys.path.insert(0, str(APP))
+    try:
+        from controls import VERSION
+        from runtime_build import portable_bundle
+        bundle = portable_bundle(VERSION)
+    finally:
+        sys.path.pop(0)
+    with ZipFile(BytesIO(bundle)) as archive:
+        for name in archive.namelist():
+            source = archive.read(name)
+            tree = ast.parse(source, filename=name)
+            for node in ast.walk(tree):
+                if isinstance(node, ast.ImportFrom) and not node.level:
+                    roots = [node.module]
+                elif isinstance(node, ast.Import):
+                    roots = [alias.name for alias in node.names]
+                else:
+                    continue
+                if any(root.split(".")[0] not in sys.stdlib_module_names for root in roots):
+                    raise ValueError(f"Non-portable import in {name}: {roots}")
+    return bundle
+
+
 def package(python, licenses, native):
     files = {
         **desktop_python(python),
@@ -89,7 +115,16 @@ def package(python, licenses, native):
         "app/licenses.txt": notices(licenses),
         "native/README.md": (HERE / "README.md").read_bytes(),
         "Analizza.cmd": CHECK,
+        "Gruppo.cmd": CHECK.replace(b"--check", b"--watch"),
+        "Funzioni.cmd": CHECK.replace(b"--check", b"--features"),
+        "Verifica.cmd": CHECK.replace(b"--check", b"--self-test"),
+        "sdk/bl2_mod.zip": gameplay(),
+        "sdk/README.md": (HERE / "SDK.md").read_bytes(),
     }
+    name = "app/independent.py"
+    if files[name].count(b"__GAMEPLAY_SHA__") != 1:
+        raise ValueError("Missing gameplay pin")
+    files[name] = files[name].replace(b"__GAMEPLAY_SHA__", sha256(files["sdk/bl2_mod.zip"]).hexdigest().encode())
     for arch, digest in DLLS.items():
         files[f"native/{arch}/bl2_core.dll"] = verified(native / arch / "bl2_core.dll", digest)
     out = BytesIO()

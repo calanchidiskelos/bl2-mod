@@ -100,7 +100,7 @@ class FifthDamage:
             elif op!=_AT_LEAST or i not in _ROWS:
                 raise ValueError
         if pending:
-            self._weak = sdk.unreal.WeakPointer(definition)
+            self._weak = sdk.weak(definition)
             if self._weak()!=definition:
                 raise ValueError
             for i in pending:

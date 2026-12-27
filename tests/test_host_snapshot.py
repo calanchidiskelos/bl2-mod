@@ -23,6 +23,11 @@ class Host(Fixture):
         self.memory[self.game+0x34] = self.kind("WillowCoopGameInfo",
                                              ("NumPlayers", "Int", 0x200),
                                              ("EffectiveNumPlayers", "Int", 0x204))
+        self.game_type = self._uint(self.game+0x34)
+        self.memory[self.game_type+0x48] = self.kind("GameInfo",
+                                                    ("MaxPlayers", "Int", 0x208),
+                                                    ("MaxPlayersAllowed", "Int", 0x20C))
+        self.memory.update({self.game+0x208: 6, self.game+0x20C: 8})
         self.pri_type = self.kind("WillowPlayerReplicationInfo")
         self.memory[self.pri_type+0x48] = self.kind("PlayerReplicationInfo",
                                                   ("Team", "Object", 0x210), ("Ping", "Byte", 0x220))
@@ -88,6 +93,7 @@ class HostSnapshotTests(unittest.TestCase):
         result = snapshot.read_host("fixture")
         self.assertEqual(result, dict(players=5, effective_players=5, host_slot=1,
                                       team_indices=[0,2,0,0,0], ping_ms=[40,0,48,52,56],
+                                      max_players=6, max_players_allowed=8,
                                       damage_rules=self.s.values, damage_operators=[0,0,0,5]*4))
         scans = self.s.scans
         for expr in self.s.expressions.values():
@@ -100,9 +106,47 @@ class HostSnapshotTests(unittest.TestCase):
     def test_solo_and_observed_effective_count(self):
         s = self.s
         s.memory.update({s.world+0x370: 0, s.gri+0x1C8: 1, 0x12000: s.pri, s.game+0x200: 1,
-                         s.game+0x204: 4, s.pri+0x210: s.teams[0]})
+                         s.game+0x204: 4, s.pri+0x210: s.teams[0], s.game+0x208: 0, s.game+0x20C: 0})
         result = snapshot.read_host("fixture")
         self.assertEqual((result["players"], result["effective_players"], result["host_slot"]), (1,4,0))
+        self.assertEqual((result["max_players"], result["max_players_allowed"]), (0, 0))
+
+    def test_actual_four_player_capacity_and_extra_damage_coverage_are_independent(self):
+        s = self.s
+        s.memory.update({s.gri+0x1C8: 4, s.game+0x200: 4, s.game+0x204: 4,
+                         s.pri+0x210: s.teams[0], s.game+0x208: 4})
+        for expression in s.expressions.values():
+            expression[1] = 0
+        stock = snapshot.independent_lobby.inspect(snapshot.read_host("fixture"))
+        self.assertTrue(stock["ok"])
+        s.memory[s.game+0x208] = 6
+        extended = snapshot.independent_lobby.inspect(snapshot.read_host("fixture"))
+        self.assertTrue(extended["capacity_ok"])
+        self.assertFalse(extended["damage_ok"])
+        self.assertFalse(extended["ok"])
+        self.assertEqual(s.calls, [False, False])
+        self.assertFalse(s.writes)
+
+    def test_reject_limit_changes_during_scan(self):
+        s = self.s
+        for address in (s.game+0x208, s.game+0x20C):
+            def change_limit(*args):
+                s.memory[address] = 5
+                return [], []
+
+            with self.subTest(field=address), patch.dict(s.memory), \
+                    patch.object(snapshot, "_damage", side_effect=change_limit), self.assertRaises(snapshot.PatchError):
+                snapshot.read_host("fixture")
+        self.assertFalse(s.writes)
+
+    def test_missing_limits_do_not_affect_ordinary_roster_checks(self):
+        s = self.s
+        s.memory.update({s.game_type+0x48: 0, s.gri+0x1C8: 2, s.game+0x200: 2,
+                         s.game+0x204: 2, s.pri+0x210: s.teams[0]})
+        self.assertEqual(snapshot._roster(s, snapshot._reader(s))[3], [0, 0])
+        with self.assertRaises(snapshot.PatchError):
+            snapshot.read_host("fixture")
+        self.assertFalse(s.writes)
 
     def test_sixth_player_can_be_observed_without_writing(self):
         s = self.s

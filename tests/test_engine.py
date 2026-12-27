@@ -1,6 +1,7 @@
 """Exercise the coordinator without any game, disk, Tk window or worker threads."""
 from contextlib import nullcontext
 from pathlib import Path
+import subprocess
 import sys
 from types import SimpleNamespace
 import unittest
@@ -9,6 +10,24 @@ from unittest.mock import Mock, call, patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
 import engine
 from deathtrap import PatchError
+
+
+class HeadlessEngineTests(unittest.TestCase):
+    def test_portable_runner_needs_neither_tk_nor_site_packages(self):
+        script = """
+import sys
+sys.path.insert(0, sys.argv[1])
+sys.modules["tkinter"] = None
+sys.modules["_tkinter"] = None
+import independent_session
+engine = independent_session.engine.Engine(remember_farm=False, fixed_farm=True)
+assert not engine.active
+engine.stop()
+"""
+        app = str(Path(engine.__file__).resolve().parent)
+        probe = subprocess.run([sys.executable, "-I", "-S", "-B", "-c", script, app],
+                               capture_output=True, text=True, timeout=15)
+        self.assertEqual(probe.returncode, 0, probe.stderr)
 
 
 class EngineTests(unittest.TestCase):
@@ -186,7 +205,7 @@ class EngineTests(unittest.TestCase):
         panel.page, panel.root = 9,object()
         panel.busy = panel.escaping = panel.confirming = panel.closing = False
         panel.steam, panel.add, panel.tell = self.steam,Mock(),Mock()
-        with patch.object(engine.messagebox,"askokcancel",return_value=False),patch.object(engine,"Thread") as thread:
+        with patch("tkinter.messagebox.askokcancel",return_value=False),patch.object(engine,"Thread") as thread:
             panel.request_missions()
             thread.assert_not_called()
         with patch.object(engine.mission_auto.mission_offer,"journal",return_value={}):
@@ -372,7 +391,7 @@ class EngineTests(unittest.TestCase):
         panel.page, panel.travel = 8, SimpleNamespace(points=(),can_return=False)
         panel.action_pending = panel.busy = panel.escaping = panel.confirming = panel.closing = False
         panel.root = object()
-        with patch.object(engine.messagebox,"askokcancel",return_value=False) as confirm:
+        with patch("tkinter.messagebox.askokcancel",return_value=False) as confirm:
             panel.request_travel(None)
             panel.request_travel(point)
             panel.travel.points = (point,)

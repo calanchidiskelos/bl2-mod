@@ -29,6 +29,7 @@ class ConsoleTests(unittest.TestCase):
                                       exe="private-exe", build="9218157")
         self.snapshot = self.enterContext(patch.object(cli.host_snapshot, "read_host"))
         self.run_session = self.enterContext(patch.object(independent_session, "run_session"))
+        self.run_action = self.enterContext(patch.object(independent_session, "run_action"))
         lib = self.enterContext(patch.object(cli, "_library")).return_value
         lib.bl2_loot_factor.return_value = 2
         lib.bl2_health_tier.side_effect = lambda mask, hp, base: min(hp // base - 1, 2)
@@ -44,6 +45,29 @@ class ConsoleTests(unittest.TestCase):
         self.assertNotIn("private-", out.getvalue())
         return json.loads(out.getvalue())
 
+    def test_catalog_does_not_require_game_or_dll(self):
+        with patch.object(cli, "_library", side_effect=AssertionError):
+            report = self.call(0, "--features")
+        self.assertEqual([r["id"] for r in report["features"] if r["standalone"]=="module"],
+                         list(independent_session.MODULES))
+        self.probe.assert_not_called()
+        self.run_session.assert_not_called()
+
+    def test_missing_or_wrong_sdk_never_imported(self):
+        with patch.object(cli.importlib, "import_module") as load, patch.object(cli, "_GAMEPLAY", "0"*64):
+            self.assertFalse(self.call(2, "--self-test")["ok"])
+            load.assert_not_called()
+        self.probe.assert_not_called()
+
+    def test_watch_only_reads_and_closes_when_interrupted(self):
+        with patch.object(cli, "host_feed") as create, patch.object(cli, "sleep", side_effect=KeyboardInterrupt):
+            with redirect_stdout(StringIO()):
+                self.assertEqual(cli.main(["--watch"]), 0)
+            create.return_value.poll.assert_called_once_with()
+            create.return_value.close.assert_called_once_with()
+        self.run_session.assert_not_called()
+        self.probe.assert_not_called()
+
     def test_replay_never_probes_or_runs(self):
         for n in range(1, 7):
             plan = self.call(0, "--replay", str(n))["plan"]
@@ -53,6 +77,7 @@ class ConsoleTests(unittest.TestCase):
         self.probe.assert_not_called()
         self.snapshot.assert_not_called()
         self.run_session.assert_not_called()
+        self.run_action.assert_not_called()
 
     def test_check_is_read_only_and_reports_no_names_or_paths(self):
         self.snapshot.return_value = observed(5, 2, [0, 0, 2, 0, 0])
@@ -63,6 +88,26 @@ class ConsoleTests(unittest.TestCase):
         self.assertEqual(report["damage_operators"], [5]*4)
         self.assertEqual(report["plan"]["damage_slots"], [3, 7, 11, 15])
         self.assertEqual(report["damage_values"], [1+i/32 for i in (3, 7, 11, 15)])
+        self.assertIsNone(report["lobby"]["capacity_ok"])
+        self.run_action.assert_not_called()
+
+    def test_check_reports_local_lobby_and_checks_unoccupied_extra_seats(self):
+        data = observed(2, 1, [0, 2])
+        data.update(max_players=6, max_players_allowed=8)
+        self.snapshot.return_value = data
+        result = self.call(0, "--check")
+        self.assertEqual(result["lobby"], cli.independent_lobby.inspect(data))
+        out = StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(cli.main(["--check"]), 0)
+        self.assertIn(cli.independent_lobby.summary(result["lobby"]), out.getvalue())
+        self.assertNotIn("private-", out.getvalue())
+        data["max_players_allowed"] = 5
+        self.assertFalse(self.call(1, "--check")["lobby"]["capacity_ok"])
+        data.update(max_players_allowed=8, damage_operators=[0]*16)
+        self.assertFalse(self.call(1, "--check")["damage_ok"])
+        self.run_session.assert_not_called()
+        self.run_action.assert_not_called()
 
     def test_check_requires_supported_running_host(self):
         for key, value in (("build", "unsupported"), ("status", "installed"),
@@ -121,17 +166,44 @@ class ConsoleTests(unittest.TestCase):
         args = self.run_session.call_args.args
         self.assertEqual(args[:2], ("fixture", ("loot", "collect", "enemies", "gate")))
         self.assertIsInstance(args[2], cli.Core)
+        self.assertNotIn("robot", self.run_session.call_args.kwargs)
         self.snapshot.assert_not_called()
+
+    def test_explicit_tuning_and_missions_are_passed_through(self):
+        self.call(0, "--run", "missions", "deathtrap", "--robot", "7", "9", "15")
+        self.assertEqual(self.run_session.call_args.args[:2], (None, ("missions", "deathtrap")))
+        self.assertEqual(self.run_session.call_args.kwargs["robot"], cli.Tuning(7, 9, 15))
+        self.run_action.assert_not_called()
+        self.probe.assert_not_called()
+
+    def test_actions_dispatch_separately_without_starting_mods(self):
+        for action in ("teleport", "exit"):
+            with redirect_stdout(StringIO()):
+                self.assertEqual(cli.main(["--action", action, "--game", "fixture"]), 0)
+            args = self.run_action.call_args.args
+            self.assertEqual(args[:2], ("fixture", action))
+            self.assertIsInstance(args[2], cli.Core)
+        self.run_session.assert_not_called()
+        self.probe.assert_not_called()
 
     def test_ambiguous_or_invalid_commands_never_start_modules(self):
         commands = [[], ["--ru", "gate"], ["--run"], ["--run", "loot", "loot"],
                     ["--replay", "7"], ["--check", "--run", "gate"],
-                    ["--run", "gate", "--replay", "4"], ["--run", "unknown"]]
+                    ["--run", "gate", "--replay", "4"], ["--run", "unknown"],
+                    ["--run", "deathtrap"], ["--run", "missions", "--robot", "2", "2", "10"],
+                    ["--run", "deathtrap", "--robot", "1", "1", "31"],
+                    ["--run", "deathtrap", "--robot", "101", "1", "5"],
+                    ["--run", "deathtrap", "--robot", "1", "0", "5"],
+                    ["--run", "deathtrap", "--robot", "1", "1", "10", "--robot", "2", "2", "15"],
+                    ["--action", "teleport", "--json"], ["--action", "exit", "--action", "teleport"],
+                    ["--action", "exit", "--run", "gate"], ["--action", "exit", "--robot", "1", "1", "10"],
+                    ["--action", "unknown"], ["--run", "exit"], ["--check", "--robot", "1", "1", "10"]]
         for args in commands:
             with redirect_stderr(StringIO()), self.assertRaises(SystemExit) as exc:
                 cli.main(args)
             self.assertEqual(exc.exception.code, 2)
         self.run_session.assert_not_called()
+        self.run_action.assert_not_called()
         self.snapshot.assert_not_called()
         self.probe.assert_not_called()
 

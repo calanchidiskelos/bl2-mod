@@ -343,7 +343,7 @@ class ConfirmedPickerTests(unittest.TestCase):
         p.quest_list = (Quest("one","Tra i ghiacci",mission=22,dialog=True),)
         for name in ("after","draw","tell","engine_report","add","poll","return_to_game"):
             setattr(p,name,Mock())
-        self.confirm = self.enterContext(patch.object(engine.messagebox,"askokcancel",return_value=True))
+        self.confirm = self.enterContext(patch("tkinter.messagebox.askokcancel",return_value=True))
         def inline(target,daemon):
             return Mock(start=target)
         self.enterContext(patch.object(engine,"Thread",side_effect=inline))
@@ -393,7 +393,7 @@ class ConfirmedPickerTests(unittest.TestCase):
         p.engine.choose_one.side_effect = engine.PatchError("Backup non disponibile.")
         p.engine.report.return_value = engine.Report({},"")
         p.request_single(p.quest_list[0])
-        with patch.object(engine.messagebox,"showwarning") as warn:
+        with patch("tkinter.messagebox.showwarning") as warn:
             p._receive_action()
             warn.assert_called_once()
         p.return_to_game.assert_not_called()

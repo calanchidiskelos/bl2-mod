@@ -1,5 +1,4 @@
 """Verify BL2 font selection without a running game or SDK."""
-import sys
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
@@ -18,7 +17,6 @@ class IngameFontTests(unittest.TestCase):
         self.module = load_panel()
         self.now = 10.
         self.module.monotonic = lambda: self.now
-        self.panel = self.module.Panel()
         self.page = Page("Dettagli","Scegli una voce",("Indietro",))
         self.canvas = Canvas(1600,896)
         self.canvas.Font.height = 16
@@ -33,8 +31,8 @@ class IngameFontTests(unittest.TestCase):
             return self.loaded[cls,name]
 
         self.find = Mock(side_effect=find)
-        sdk = SimpleNamespace(find_object=self.find,unreal=SimpleNamespace(WeakPointer=ref))
-        self.enterContext(patch.dict(sys.modules,{"unrealsdk":sdk}))
+        fonts = SimpleNamespace(find_object=self.find,weak=ref)
+        self.panel = self.module.Panel(fonts)
 
     def draw(self):
         c = self.canvas

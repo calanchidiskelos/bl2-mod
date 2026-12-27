@@ -1,9 +1,10 @@
 """BL2 canvas and key events. SDK objects never leave the game thread."""
-from html import escape
 from time import monotonic, monotonic_ns
 from types import SimpleNamespace
 
 from . import map_target, system_pointer
+from .events import BLOCK, Events, Phase
+from .objects import GameObjects
 from .fifth_damage import FifthDamage
 from .menu import Page, travel_notice
 from .version import VERSION
@@ -23,7 +24,7 @@ _DROP_RANKS = ("Comune","Élite o Badass","Super Badass","Ultimate Badass")
 
 
 def _literal(text):
-    return escape(str(text),quote=False).replace("\n","<br>")
+    return str(text).replace("&","&amp;").replace("<","&lt;").replace(">","&gt;").replace("\n","<br>")
 
 
 class _HostFrames:
@@ -120,12 +121,11 @@ class _HostFrames:
 
 
 class Bridge:
-    def __init__(self,runtime,menu,sdk,hooks,commands,unreal,log):
+    def __init__(self,runtime,menu,sdk,events: Events,log):
         self.runtime,self.menu,self.sdk = runtime,menu,sdk
-        self.hooks,self.commands,self.unreal,self.log = hooks,commands,unreal,log
-        self.handlers = []
-        self.registered = self.stopped = False
-        self.panel,self.controls = Panel(),PanelInput()
+        self.events,self.log = events,log
+        self.stopped = False
+        self.panel,self.controls = Panel(sdk),PanelInput()
         self.view_size = None
         self.keep_choice = False
         self.page = self.waiting = None
@@ -152,11 +152,11 @@ class Bridge:
         self.fifth_damage = FifthDamage()
 
     def _bind(self,name,call,*,post=False,required=True):
-        phase = self.hooks.Type.POST if post else self.hooks.Type.PRE
+        phase = Phase.POST if post else Phase.PRE
         if (name in (_DEATH,_PICKUP,_CLONE) or name.startswith(_TRAVEL)) and post:
-            phase = self.hooks.Type.POST_UNCONDITIONAL
+            phase = Phase.POST_UNCONDITIONAL
         ident = "bl2_mod."+call.__name__
-        def guarded(obj,args,ret,func):
+        def guarded(obj,args):
             if self.stopped:
                 return
             try:
@@ -169,8 +169,7 @@ class Bridge:
                 if name!=_DEATH and not name.startswith(_TRAVEL):
                     self._dismiss()
         try:
-            if self.hooks.add_hook(name,phase,ident,guarded):
-                self.handlers.append((name,phase,ident))
+            if self.events.listen(name,phase,ident,guarded):
                 return True
         except Exception:
             if required:
@@ -180,7 +179,7 @@ class Bridge:
         self.log.warning("BL2 Mod | evento facoltativo assente | "+name)
         return False
 
-    def start(self):
+    def start(self, *, monitor=True):
         self._bind(_VIEW+"PostRender",self._frame,post=True)
         self._bind(_VIEW+"InputKey",self._viewport_input,required=False)
         self._bind(_VIEW+"InputAxis",self._axis,required=False)
@@ -231,8 +230,9 @@ class Bridge:
             if self._bind(_CLONE,self._begin_sharing,required=False):
                 self._bind("WillowGame.WillowPlayerController:GetCoopPawns",
                            self._sharing,post=True,required=False)
-        if not self.commands.has_command("bl2"):
-            self.registered = self.commands.add_command("bl2",self._command)
+        self.events.command("bl2",self._command)
+        if not monitor:
+            return
         try:
             from .server_mode import connect
             self.server = connect(self.runtime,self._bind)
@@ -255,14 +255,33 @@ class Bridge:
     def shutdown(self,*,exiting=False):
         if self.stopped:
             return
+        self.events.require_owner()
         self.stopped = True
+        try:
+            self._restore(exiting)
+        finally:
+            try:
+                self.runtime.close(timeout=1.)
+            finally:
+                try:
+                    self.events.close()
+                finally:
+                    if isinstance(self.sdk, GameObjects):
+                        self.sdk.close()
+
+    def _restore(self,exiting):
+        def attempt(name, fn, *args):
+            try:
+                fn(*args)
+            except Exception as exc:
+                self.log.warning(f"BL2 Mod | Chiusura | {name} | {type(exc).__name__}")
         if getattr(self.server,"client",None) is not None:
-            self.server.client.close()
+            attempt("Monitor", self.server.client.close)
         if not exiting:
-            self.fifth_damage.update(self._pc,self.sdk,None)
-            self.rank50.update(self._pc,self.sdk,False)
-            self.revive.update(self.sdk,False)
-            self.voice.update(self._pc,False)
+            attempt("Danni", self.fifth_damage.update, self._pc, self.sdk, None)
+            attempt("Grado Duro", self.rank50.update, self._pc, self.sdk, False)
+            attempt("Rianimazione", self.revive.update, self.sdk, False)
+            attempt("Voce", self.voice.update, self._pc, False)
         if self.runtime.lobby.active is True:
             try:
                 # At interpreter exit BL2 may already have torn down its world.
@@ -272,12 +291,6 @@ class Bridge:
                 self.log.warning("BL2 Mod | Verifica del quinto posto non disponibile in chiusura")
             finally:
                 self.runtime.lobby.clear()
-        self.runtime.close(timeout=1.)
-        if self.registered:
-            self.commands.remove_command("bl2")
-        for hook in reversed(self.handlers):
-            self.hooks.remove_hook(*hook)
-        self.handlers.clear()
 
     def _pc(self):
         engine = self.sdk.find_object("WillowGame.WillowGameEngine","Transient.WillowGameEngine_0")
@@ -358,21 +371,21 @@ class Bridge:
                 # BroadcastText and TeamMessage may run once per recipient.
                 # Only process the host's copy and suppress the remaining copies.
                 if ((route=="delivery" and args.Receiver!=pc) or (route=="squadra" and obj!=pc)):
-                    return self.hooks.Block if block else None
+                    return BLOCK if block else None
                 owner = pri.Owner
                 if owner is None or owner.PlayerReplicationInfo!=pri:
-                    return self.hooks.Block if block else None
+                    return BLOCK if block else None
             command = not limited or self.runtime.guest_tp.is_command(message)
             if command and self.runtime.guest_command(self._pc,owner,message) is True:
                 if route not in self._chat_seen:
                     self._chat_seen.add(route)
                     self.log.info("BL2 Mod | Teleport ospiti | canale "+route)
-                return self.hooks.Block
+                return BLOCK
             if block:
                 self._chat_hint(pc,owner,command)
         except Exception:
             self.runtime.guest_tp.note("hook")
-        return self.hooks.Block if block else None
+        return BLOCK if block else None
 
     def _guest_chat(self,owner,args):
         return self._route_chat("rpc",owner,args)
@@ -607,7 +620,7 @@ class Bridge:
                         self._render(self.menu.quick_travel())
             elif event==RELEASE:
                 self.last_quick = None
-            return self.hooks.Block,True
+            return BLOCK,True
         # Remote desktop clients can consume function keys. Only a monitored
         # host gets this extra shortcut, never while typing in game chat.
         if (key=="Insert" and self.server is not None and self.server.started
@@ -618,11 +631,11 @@ class Bridge:
                 self._toggle()
             elif event==RELEASE:
                 self.last_key = None
-            return self.hooks.Block,True
+            return BLOCK,True
         if not self.controls.opened:
             handled,_ = self.controls.key(key,int(event))
             if handled:
-                return self.hooks.Block,True
+                return BLOCK,True
             return
         old = self.controls.index
         if pressed and key.casefold()=="leftmousebutton" and not self.waiting:
@@ -647,17 +660,17 @@ class Bridge:
             if action=="number":
                 # Shortcuts highlight confirmation choices without committing them.
                 if self.page.buttons[0]=="Annulla":
-                    return self.hooks.Block,True
+                    return BLOCK,True
                 action = "select"
             self.pending = (action,self.controls.index)
-        return self.hooks.Block,True
+        return BLOCK,True
 
     def _viewport_input(self,obj,args):
         return self._game_key(args.Key,args.EventType)
 
     def _axis(self,obj,args):
         if self.controls.opened and self.controls.axis(args.Key,args.Delta):
-            return self.hooks.Block,True
+            return BLOCK,True
 
     def _input(self,obj,args):
         return self._game_key(args.Key,args.Event)
@@ -669,7 +682,7 @@ class Bridge:
             if event==RELEASE:
                 self.use_press = None
             if event!=PRESS or monotonic()-when<.05:
-                return (self.hooks.Block,True) if claimed else None
+                return (BLOCK,True) if claimed else None
             self.use_press = None
         result = self._key(key,event)
         if result is not None:
@@ -685,7 +698,7 @@ class Bridge:
             self.use_press = monotonic(),claimed
             if claimed:
                 self.log.info("BL2 Mod | Viaggio con E | uscita verificata")
-                return self.hooks.Block,True
+                return BLOCK,True
             if reason:
                 self.log.warning("BL2 Mod | Viaggio con E | "+reason)
 
@@ -752,10 +765,10 @@ class Bridge:
             self._map_message("Evidenzia un rombo o una stazione con il riquadro del nome visibile. "
                               "Puoi anche usare F8 e Tutte le destinazioni.")
         elif self.runtime.request("travel"):
-            self.target = (self.unreal.WeakPointer(movie),marker,monotonic())
+            self.target = (self.sdk.weak(movie),marker,monotonic())
         else:
             self._map_message("Attendi la fine dell’operazione in corso.")
-        return self.hooks.Block,True
+        return BLOCK,True
 
     def _same_icon(self):
         movie,selection,when = self.target

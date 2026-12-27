@@ -177,7 +177,7 @@ class TravelPollingTests(unittest.TestCase):
             self.assertIsNone(p.buttons["Teletrasporto"])
             return False
 
-        with patch.object(engine.messagebox,"askokcancel",side_effect=cancel) as confirm, \
+        with patch("tkinter.messagebox.askokcancel",side_effect=cancel) as confirm, \
                 patch.object(engine,"Thread") as worker:
             p.buttons["Teletrasporto"]()
             confirm.assert_called_once()

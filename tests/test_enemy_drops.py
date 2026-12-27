@@ -210,7 +210,7 @@ class EnemyDropTests(unittest.TestCase):
         return pawn
 
     def equipment_pools(self):
-        self.sdk.unreal.WeakPointer = weakref.ref
+        self.sdk.weak = weakref.ref
         for name in (d._RARE,d._VERY_RARE):
             pool = self.pool(name)
             pool.bAutoReadyItems = pool.bShopsHaveInfiniteQuantity = False
@@ -376,7 +376,7 @@ class EnemyDropTests(unittest.TestCase):
                 checks.append(pawn.addr)
                 return None if pawn.addr in expired else pawn
             return read
-        self.sdk.unreal.WeakPointer = weak
+        self.sdk.weak = weak
         for pawn in enemies:
             checks.clear()
             self.drops.before(pawn,self.pc,self.sdk,self.rules)
@@ -390,7 +390,7 @@ class EnemyDropTests(unittest.TestCase):
         expired.update(p.addr for p in enemies[::2])
         for _ in range(8):
             pawn = self.boss()
-            self.sdk.unreal.WeakPointer = weak
+            self.sdk.weak = weak
             self.drops.before(pawn,self.pc,self.sdk,self.rules)
             self.drops.after(pawn,self.pc,self.sdk,self.rules)
         self.assertTrue(expired.isdisjoint(self.drops._awards))

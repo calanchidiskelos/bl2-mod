@@ -8,6 +8,7 @@ from unittest.mock import MagicMock, Mock, patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/"app"))
 import independent_session as runner
 from test_host_snapshot import Host
+import teleport
 
 
 class Module:
@@ -155,6 +156,161 @@ class IndependentSessionTests(unittest.TestCase):
         with self.assertRaises(runner.PatchError):
             self.start()
         self.assertEqual(self.log.count(("stop", "collect")), 2)
+
+    def test_missions_use_the_engine_backup_and_wait_for_foreground(self):
+        auto = runner.engine.mission_auto
+        missions = auto.SideQuests()
+        self.enterContext(patch.object(auto, "SideQuests", return_value=missions))
+        self.enterContext(patch.object(auto, "_process", return_value=self.s.identity))
+        self.enterContext(patch.object(auto.mission_offer, "journal", return_value={}))
+        self.enterContext(patch.object(auto.willow_console, "closed", return_value=True))
+        inspect = self.enterContext(patch.object(auto.mission_offer, "inspect"))
+        focus = self.enterContext(patch.object(auto.live, "in_foreground", return_value=False))
+        self.event.wait.side_effect = [False, True]
+        self.start(("missions",))
+        focus.assert_called_once_with(self.s.pid)
+        inspect.assert_not_called()
+        self.backup.assert_called_once_with(all_characters=True)
+        self.assertEqual(self.log, ["backup"])
+        self.assertFalse(missions.active)
+        self.backup.side_effect = OSError("disk")
+        with self.assertRaises(OSError):
+            self.start(("missions",))
+        self.assertFalse(missions.active)
+
+    def test_robot_requires_explicit_module_and_typed_values(self):
+        for modules, value in ((("deathtrap",), None), (("deathtrap",), (3, 4, 15)),
+                               (("loot",), runner.deathtrap.DEFAULT)):
+            with self.assertRaises(runner.PatchError):
+                runner.run_session("fixture", modules, self.core, robot=value)
+        self.win.lock.assert_not_called()
+
+    def robot_states(self):
+        dt = runner.deathtrap
+        initial = dt.State(dt.Tuning(2, 3, 10), "old", "before")
+        applied = dt.State(dt.Tuning(4, 5, 15), "new", "after")
+        self.enterContext(patch.object(dt, "inspect_game", return_value=dt.State(dt.DEFAULT, "ok")))
+        self.enterContext(patch.object(runner.live, "inspect", return_value=(initial, "", False)))
+
+        def update(folder, choice, digest):
+            self.assertEqual(folder, "fixture")
+            self.log.append(("robot", choice, digest))
+            return applied if choice == applied.tuning else initial
+
+        apply = self.enterContext(patch.object(runner.live, "apply_robot", side_effect=update))
+        return initial, applied, apply
+
+    def test_deathtrap_restores_owned_values_on_interrupt_and_skips_an_unchanged_preset(self):
+        initial, applied, apply = self.robot_states()
+        self.event.wait.side_effect = KeyboardInterrupt
+        with self.assertRaises(KeyboardInterrupt):
+            runner.run_session("fixture", ("deathtrap",), self.core, robot=applied.tuning, emit=Mock())
+        self.assertEqual(self.log, ["backup", ("robot", applied.tuning, "before"),
+                                    ("robot", initial.tuning, "after")])
+        apply.reset_mock()
+        self.event.wait.side_effect = None
+        runner.run_session("fixture", ("deathtrap",), self.core, robot=initial.tuning, emit=Mock())
+        apply.assert_not_called()
+
+    def test_robot_failure_does_not_skip_farm_cleanup_or_overwrite_unknown_values(self):
+        _, applied, apply = self.robot_states()
+        apply.side_effect = [applied, runner.PatchError("changed")]
+        with self.assertRaisesRegex(runner.PatchError, "Ripristino di Deathtrap"):
+            runner.run_session("fixture", ("collect", "deathtrap"), self.core, robot=applied.tuning, emit=Mock())
+        self.assertEqual(apply.call_count, 2)
+        self.assertIn(("stop", "collect"), self.log)
+
+    def test_cleanup_reports_both_failures_and_checks_original_identity(self):
+        before, applied, apply = self.robot_states()
+        self.mods["collect"].stop = Mock(side_effect=OSError("offline"))
+        apply.side_effect = [applied, runner.deathtrap.State(before.tuning, "changed", "other")]
+        with self.assertRaisesRegex(runner.PatchError, "Ripristino dei moduli.*Ripristino di Deathtrap"):
+            runner.run_session("fixture", ("collect", "deathtrap"), self.core, robot=applied.tuning, emit=Mock())
+        self.assertEqual(apply.call_count, 2)
+        self.win.lock.return_value.__exit__.assert_called_once()
+
+    def test_robot_does_not_claim_unconfirmed_changes_for_restore(self):
+        before, applied, apply = self.robot_states()
+        apply.side_effect = [before]
+        with self.assertRaisesRegex(runner.PatchError, "Ripristino"):
+            runner.run_session("fixture", ("deathtrap",), self.core, robot=applied.tuning, emit=Mock())
+        apply.assert_called_once_with("fixture", applied.tuning, before.digest)
+
+    def test_no_robot_write_if_backup_unavailable_or_game_exits(self):
+        _, applied, apply = self.robot_states()
+        self.backup.side_effect = OSError("failed")
+        with self.assertRaises(OSError):
+            runner.run_session("fixture", ("deathtrap",), self.core, robot=applied.tuning, emit=Mock())
+        apply.assert_not_called()
+        self.backup.side_effect = None
+        self.backup.return_value = "verified"
+        self.win.exit_code.side_effect = [None, None, 0]
+        with self.assertRaisesRegex(runner.PatchError, "Ripristino di Deathtrap"):
+            runner.run_session("fixture", ("deathtrap",), self.core, robot=applied.tuning, emit=Mock())
+        apply.assert_called_once_with("fixture", applied.tuning, "before")
+
+    def travel(self, action, ask):
+        runner.run_action("fixture", action, self.core, emit=Mock(), ask=ask)
+
+    def navigator(self):
+        nav = self.enterContext(patch.object(teleport, "Navigator")).return_value
+        blocked = teleport.Point("locked", (1,2,3), "A", "quest", 5, False, "occupied", ())
+        point = teleport.Point("valid", (7,8,9), "B", "quest", 6, True, "", (4,5,6))
+        nav.inspect.return_value = teleport.View("ready", points=(blocked,point), can_return=True)
+        nav.move.side_effect = lambda steam, selection: self.log.append(("jump", selection)) or "done"
+        return nav, point
+
+    def test_local_teleport_only_selected_valid_point_and_explicit_return(self):
+        nav, point = self.navigator()
+        self.travel("teleport", Mock(side_effect=["1", "back"]))
+        self.assertEqual(self.log, ["backup", ("jump", point), ("jump", None)])
+        self.assertEqual(nav.move.call_count, 2)
+        self.log.clear()
+        self.travel("teleport", Mock(side_effect=["1", ""]))
+        self.assertEqual(self.log, ["backup", ("jump", point)])
+
+    def test_interrupted_teleport_does_not_block_on_a_return_prompt(self):
+        nav, point = self.navigator()
+        self.event.is_set.side_effect = [False, True]
+        ask = Mock(return_value="1")
+        self.travel("teleport", ask)
+        self.assertEqual(self.log, ["backup", ("jump", point)])
+        self.assertEqual(ask.call_count, 1)
+        nav.move.assert_called_once()
+
+    def test_unconfirmed_change_or_failed_backup_cancels_local_jump(self):
+        nav, _ = self.navigator()
+        self.travel("teleport", Mock(side_effect=EOFError))
+        with self.assertRaises(runner.PatchError):
+            self.travel("teleport", Mock(return_value="2"))
+        self.backup.assert_not_called()
+        self.backup.side_effect = OSError("disk")
+        with self.assertRaises(OSError):
+            self.travel("teleport", Mock(return_value="1"))
+        nav.move.assert_not_called()
+
+    def test_exit_requires_visible_preview_explicit_confirmation_and_same_host(self):
+        ticket = object()
+        preview = self.enterContext(patch.object(runner.party_exit, "inspect", return_value=("gate", ticket)))
+        attempt = self.enterContext(patch.object(runner.party_exit, "attempt", return_value="ok"))
+        self.travel("exit", Mock(return_value=""))
+        self.backup.assert_not_called()
+        self.travel("exit", Mock(return_value="exit"))
+        attempt.assert_called_once_with(dict(self.steam, role="host", console_f6=True), ticket, self.event)
+        self.assertEqual(self.log, ["backup"])
+
+        def changed(_):
+            self.s.memory[self.s.world+0x370] = 3
+            return "exit"
+
+        with self.assertRaises(runner.PatchError):
+            self.travel("exit", changed)
+        self.assertEqual(attempt.call_count, 1)
+        self.s.memory[self.s.world+0x370] = 2
+        preview.return_value = ("not aimed", None)
+        with self.assertRaisesRegex(runner.PatchError, "not aimed"):
+            self.travel("exit", Mock(return_value="exit"))
+        self.assertEqual(attempt.call_count, 1)
 
 
 class RuntimeFilesTests(unittest.TestCase):

@@ -523,7 +523,7 @@ class TeleportTests(unittest.TestCase):
         panel.closing = panel.busy = panel.escaping = panel.confirming = False
         panel.draw, panel.after = Mock(),Mock()
         panel.travel = self.nav.inspect(self.steam)
-        with patch.object(engine.messagebox,"askokcancel",return_value=False) as confirm, \
+        with patch("tkinter.messagebox.askokcancel",return_value=False) as confirm, \
                 patch.object(engine,"Thread") as thread:
             panel.request_travel(panel.travel.points[0])
             self.assertEqual(confirm.call_args.kwargs["default"],"cancel")
@@ -957,7 +957,7 @@ class TeleportTests(unittest.TestCase):
         def confirm(*args,**kwargs):
             self.s.mem[self.s.actor+0xB8] = 4
             return True
-        with patch.object(engine.messagebox,"askokcancel",side_effect=confirm), \
+        with patch("tkinter.messagebox.askokcancel",side_effect=confirm), \
                 patch.object(engine,"Thread") as thread:
             panel.request_travel(panel.travel.points[0])
             thread.call_args.kwargs["target"]()

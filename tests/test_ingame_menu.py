@@ -267,10 +267,10 @@ class NativeMenuTests(unittest.TestCase):
         from test_ingame_bridge import load_bridge
 
         module = load_bridge()
-        bridge = module.Bridge(self.worker,self.m,Mock(),Mock(),Mock(),Mock(),Mock())
+        bridge = module.Bridge(self.worker,self.m,Mock(),Mock(),Mock())
         bridge._pc = Mock(return_value=Mock(bIsTyping=False))
         movie = Mock()
-        bridge.unreal.WeakPointer.return_value = lambda:movie
+        bridge.sdk.weak.return_value = lambda:movie
         point = Point("o",(5,5,5),"Obiettivo","Area",75,True,"Arrivo",(7,5,5))
         module.map_target.capture.return_value = object()
         module.map_target.match.return_value = point

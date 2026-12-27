@@ -77,7 +77,7 @@ class FifthDamageTests(unittest.TestCase):
         self.world.GRI.PRIArray = self.members
         self.pc = self.members[0].Owner
         self.seat = Record(active=True,closing=False,identity=lobby._identity(self.pc))
-        self.sdk = Record(find_object=Mock(side_effect=self.find),unreal=Record(WeakPointer=weakref.ref))
+        self.sdk = Record(find_object=Mock(side_effect=self.find),weak=weakref.ref)
         self.damage = fifth_damage.FifthDamage()
         self.table = definition(0)
 

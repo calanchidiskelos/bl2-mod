@@ -87,7 +87,7 @@ class ReviveTests(unittest.TestCase):
         self.enterContext(patch.object(revive,"monotonic",side_effect=lambda:self.now))
         self.obj = Definition()
         self.sdk = SimpleNamespace(find_object=Mock(return_value=self.obj),
-                                   unreal=SimpleNamespace(WeakPointer=weakref.ref))
+                                   weak=weakref.ref)
         self.mod = revive.Revive()
 
     def update(self,enabled=True,elapsed=0.):
@@ -688,7 +688,7 @@ class ReviveTests(unittest.TestCase):
         self.assertEqual(self.obj.values(),(5.,True,False,150.))
 
     def test_address_only_sdk_never_restores_a_different_object(self):
-        del self.sdk.unreal
+        del self.sdk.weak
         self.assertTrue(self.update())
         other = Definition(200)
         self.sdk.find_object.return_value = other

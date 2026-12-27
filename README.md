@@ -2,6 +2,12 @@
 
 Menu interno sperimentale per **Borderlands 2 su Steam, Windows, build 9218157**. Sul PC che ospita la partita usa **BL2 Mod Server 0.8.46**. Per l’installazione standard sul PC di gioco resta disponibile la **0.8.11**. Le due versioni hanno strumenti di aggiornamento separati.
 
+## SDK BL2 Mod · anteprima 0.9.0
+
+L’[SDK del progetto](native/SDK.md) fornisce eventi sincroni, servizi per gli oggetti e osservazione del gruppo in sola lettura. Le mod integrate usano lo stesso archivio sul server e nella [console indipendente 0.2.0](native/README.md). Il server 0.9.0 usa ancora UnrealSDK nel solo adattatore di avvio per ricevere gli eventi del gioco. La versione stabile del Monitor resta la 0.8.46.
+
+Sul PC host puoi usare **Verifica.cmd**, **Analizza.cmd**, **Gruppo.cmd** e **Funzioni.cmd** anche con il Monitor in esecuzione. I sei moduli e le due azioni che modificano una partita senza UnrealSDK richiedono invece una sessione separata con al massimo quattro partecipanti. Le funzioni automatiche per sei giocatori richiedono ancora il collegamento in gioco.
+
 ## Server su un secondo PC
 
 **BL2-Mod-Server-0.8.46.exe** installa le mod e controlla la partita. Lascia aperti Steam, la sessione Windows, il Monitor e BL2 sul server. Puoi scollegare il desktop remoto e spegnere il PC da cui giochi. Il personaggio dell’host occupa un posto e resta vulnerabile. Lascialo al sicuro.

@@ -53,7 +53,7 @@ class _Layout:
     def __init__(self,canvas,width,height):
         self.ops = []
         # BL2 requires initial XL and YL even though both are output parameters.
-        # pyunrealsdk returns (Ellipsis, XL, YL) for this void function.
+        # Some adapters prepend a void return slot to (XL, YL).
         self.measure = lambda value: canvas.TextSize(value,0.0,0.0)[-2:]
         self.left,self.top,self.scale = _placement(width,height)
         _,self.height = self.measure("Ag09 ")
@@ -178,12 +178,8 @@ class _Layout:
 _FONT_ERRORS = (RuntimeError,ValueError,AttributeError,TypeError,ReferenceError)
 
 
-def _loaded_font():
+def _loaded_font(sdk):
     """Only use resident fonts. Short class names fail on some BL2 launches."""
-    try:
-        import unrealsdk as sdk
-    except ImportError:
-        return None,None,"Canvas"
     try:
         engine = sdk.find_object("WillowGame.WillowGameEngine","Transient.WillowGameEngine_0")
     except _FONT_ERRORS:
@@ -199,14 +195,15 @@ def _loaded_font():
         try:
             font = read()
             if font is not None:
-                return font,sdk.unreal.WeakPointer(font),label
+                return font,sdk.weak(font),label
         except _FONT_ERRORS:
             continue
     return None,None,"Canvas"
 
 
 class Panel:
-    def __init__(self):
+    def __init__(self,sdk=None):
+        self._sdk = sdk
         self._key = self._plan = self._font = None
         self.shortcut = ""
         self._font_view = None
@@ -222,6 +219,8 @@ class Panel:
         return (u*width-left)/scale,(v*height-top)/scale
 
     def _face(self,canvas):
+        if self._sdk is None:
+            return canvas.Font or canvas.GetDefaultCanvasFont()
         view = canvas.SizeX,canvas.SizeY
         now = monotonic()
         font = self._font() if self._font is not None else None
@@ -229,7 +228,7 @@ class Panel:
             self._key = None
             self._retry_font = 0.
         if self._font_view!=view or now>=self._retry_font:
-            font,self._font,self.face_name = _loaded_font()
+            font,self._font,self.face_name = _loaded_font(self._sdk)
             self._font_view = view
             # A fallback can be temporary during a level transition.
             self._retry_font = float("inf") if self.face_name=="sottotitoli" else now+2.

@@ -19,7 +19,7 @@ class HostFrameTests(unittest.TestCase):
             return True
         runtime = SimpleNamespace(request=request)
         self.menu = ui.Menu(runtime)
-        self.bridge = module.Bridge(runtime,self.menu,None,None,None,None,None)
+        self.bridge = module.Bridge(runtime,self.menu,None,None,None)
         self.bridge._tick = lambda *_: None
         self.reply = Reply("status",True,"",role="host",hosting=True,notes=("Bottino","Raduno"))
         self.server = SimpleNamespace(started=True,last=self.reply,zone="First_P",candidate=None,problem="")

@@ -222,7 +222,7 @@ class Rank50:
             failure = ""
             for key,pc in owners.items():
                 try:
-                    if self._player(key,pc,manager,definition,layout,sdk.unreal.WeakPointer,enabled,now):
+                    if self._player(key,pc,manager,definition,layout,sdk.weak,enabled,now):
                         count += 1
                 except Exception as exc:
                     # An incomplete join must not prevent other players updating.

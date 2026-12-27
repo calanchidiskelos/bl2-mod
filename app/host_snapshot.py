@@ -3,6 +3,7 @@ from functools import cache
 
 import bl2_objects as objects
 from deathtrap import PatchError
+import independent_lobby
 from party_gate import _array, _obj
 import solo_bl2 as live
 
@@ -145,8 +146,11 @@ def read_host(game_dir):
         read = _reader(s)
         before = _roster(s, read)
         identity, players, slot, teams, effective = before
+        limits = independent_lobby.read_limits(read, identity[2])
         rules, operators = _damage(s, read, identity[0])
         ping = [0 if i == slot else 4*read(p, "Ping", "ByteProperty") for i, p in enumerate(players)]
         _check(_roster(s, read) == before)
+        _check(independent_lobby.read_limits(read, identity[2]) == limits)
         return dict(players=len(players), effective_players=effective, host_slot=slot,
-                    team_indices=teams, ping_ms=ping, damage_rules=rules, damage_operators=operators)
+                    team_indices=teams, ping_ms=ping, damage_rules=rules, damage_operators=operators,
+                    **limits)

@@ -31,7 +31,7 @@ def load_bridge():
     package.__path__ = [str(path.parent)]  # Load the actual, engine-independent PanelInput.
     package.map_target = Mock(spec=["capture", "match"])
     panel = ModuleType(root + ".panel")
-    panel.Panel = Mock
+    panel.Panel = lambda sdk: Mock()
     version = ModuleType(root + ".version")
     version.VERSION = "test"
     spec = spec_from_file_location(root + ".bridge", path)
@@ -68,16 +68,14 @@ class BridgeTests(unittest.TestCase):
         self.pc = Record(GFxUIManager=self.manager, bIsTyping=False, _get_address=lambda:123,
                          PlayerReplicationInfo=Record(bGFxMenuOpen=0))
         self.sdk.find_object.return_value = Record(GamePlayers=[Record(Actor=self.pc)])
-        self.hooks = Mock()
-        self.hooks.add_hook.return_value = True
-        self.commands = Mock()
-        self.commands.has_command.return_value = False
-        self.commands.add_command.return_value = True
-        self.ui = module.Bridge(self.runtime, self.menu, self.sdk, self.hooks, self.commands,
-                                Record(WeakPointer=ref), self.log)
+        self.driver = Mock()
+        self.driver.watch.return_value = self.driver.claim.return_value = True
+        self.block, self.phase = module.BLOCK, module.Phase
+        self.sdk.weak = ref
+        self.ui = module.Bridge(self.runtime, self.menu, self.sdk, module.Events(self.driver), self.log)
         self.ui.start()
         self.events = {}
-        for (name, phase, ident, handler), _ in self.hooks.add_hook.call_args_list:
+        for (name, phase, ident, handler), _ in self.driver.watch.call_args_list:
             self.assertNotIn("WillowGFxDialogBox", name)
             self.events[name] = handler
             if not name.startswith(VIEWPORT):
@@ -100,7 +98,7 @@ class BridgeTests(unittest.TestCase):
             self.runtime.guest_command.return_value = False
             self.assertIsNone(self.fire(name,sender,msg="ciao"))
             self.runtime.guest_command.return_value = True
-            self.assertIs(self.fire(name,sender,msg="!tp"),self.hooks.Block)
+            self.assertIs(self.fire(name,sender,msg="!tp"),self.block)
             self.runtime.guest_command.assert_called_with(self.ui._pc,sender,"!tp")
 
     def chat_party(self):
@@ -123,27 +121,27 @@ class BridgeTests(unittest.TestCase):
         for event in ("ServerSay","ServerTeamSay"):
             for msg in ("private input","!tp private input","!tp list\ntext","x"*1300,
                         "BL2 Mod | OK",None):
-                self.assertIs(self.fire(event,guest,msg=msg),self.hooks.Block)
+                self.assertIs(self.fire(event,guest,msg=msg),self.block)
         self.runtime.guest_tp.tell.assert_called_once_with(
             self.pc,guest,"Commands only. Type !tp for help.")
         self.assertNotIn("private input",str(self.log.mock_calls))
         self.runtime.guest_command.assert_not_called()
         self.now += 15.
-        self.assertIs(self.fire("ServerSay",guest,msg="again"),self.hooks.Block)
+        self.assertIs(self.fire("ServerSay",guest,msg="again"),self.block)
         self.assertEqual(self.runtime.guest_tp.tell.call_count,2)
-        self.assertIs(self.fire("ServerSay",self.pc,msg="from host"),self.hooks.Block)
+        self.assertIs(self.fire("ServerSay",self.pc,msg="from host"),self.block)
         self.assertEqual(self.runtime.guest_tp.tell.call_count,2)
 
     def test_valid_commands_never_reach_public_chat_even_when_disabled_or_failing(self):
         guest = self.chat_party()
         self.runtime.guest_command.side_effect = [True,False,ValueError("private data")]
         for _ in range(3):
-            self.assertIs(self.fire("ServerTeamSay",guest,msg="!tp list"),self.hooks.Block)
+            self.assertIs(self.fire("ServerTeamSay",guest,msg="!tp list"),self.block)
         self.assertEqual(self.runtime.guest_command.call_count,3)
         self.runtime.guest_tp.tell.assert_called_once_with(self.pc,guest,"Teleport unavailable.")
         self.assertNotIn("private data",str(self.log.mock_calls))
         with patch.object(self.ui,"_pc",side_effect=RuntimeError):
-            self.assertIs(self.fire("ServerSay",guest,msg="anything"),self.hooks.Block)
+            self.assertIs(self.fire("ServerSay",guest,msg="anything"),self.block)
         self.pc.WorldInfo.NetMode = 3
         self.assertIsNone(self.fire("ServerSay",guest,msg="ordinary client"))
 
@@ -155,12 +153,12 @@ class BridgeTests(unittest.TestCase):
                     ("BroadcastText",game.BroadcastHandler,dict(SenderPRI=pri,Receiver=guest,msg="!tp")),
                     ("TeamMessage",guest,dict(PRI=pri,S="!tp"))):
             for kind in ("Say","TeamSay"):
-                self.assertIs(self.fire(event,obj,Type=kind,**args),self.hooks.Block)
+                self.assertIs(self.fire(event,obj,Type=kind,**args),self.block)
             self.assertIsNone(self.fire(event,obj,Type="Event",**args))
         self.runtime.guest_command.assert_not_called()
         self.assertIsNone(self.fire("Broadcast",game,Sender=None,Type="Say",msg="event"))
         incoming = dict(PRI=self.pc.PlayerReplicationInfo,Type="Say",S="BL2 Mod | !tp")
-        self.assertIs(self.fire("TeamMessage",guest,**incoming),self.hooks.Block)
+        self.assertIs(self.fire("TeamMessage",guest,**incoming),self.block)
         self.runtime.guest_tp.is_reply.return_value = True
         self.assertIsNone(self.fire("TeamMessage",guest,**incoming))
         self.runtime.guest_tp.is_reply.assert_called_with(guest,incoming["S"])
@@ -191,8 +189,8 @@ class BridgeTests(unittest.TestCase):
                       "HandleBadassSkillActivation","SetBadassRewardsEarned"):
             path = "WillowGame.WillowPlayerController:"+event
             self.assertIsNone(self.fire(path,self.pc))
-            self.assertEqual([phase for (name,phase,_,_),_ in self.hooks.add_hook.call_args_list
-                              if name==path],[self.hooks.Type.POST])
+            self.assertEqual([phase for (name,phase,_,_),_ in self.driver.watch.call_args_list
+                              if name==path],[self.phase.POST])
         self.assertEqual(self.ui.rank50.dirty.call_count,4)
         self.ui.rank50.update.assert_not_called()
         self.tick()
@@ -207,8 +205,8 @@ class BridgeTests(unittest.TestCase):
         path = "WillowGame.WillowPlayerPawn:SetupPlayerInjuredState"
         self.assertIsNone(self.fire(path,pawn))
         self.ui.revive.on_injured.assert_called_once_with(pawn)
-        self.assertEqual([phase for (name,phase,_,_),_ in self.hooks.add_hook.call_args_list
-                          if name==path],[self.hooks.Type.POST])
+        self.assertEqual([phase for (name,phase,_,_),_ in self.driver.watch.call_args_list
+                          if name==path],[self.phase.POST])
 
     def test_recovery_cleans_only_the_recovered_pawn_after_the_native_handler(self):
         self.ui.revive = Mock()
@@ -216,52 +214,52 @@ class BridgeTests(unittest.TestCase):
         path = "WillowGame.WillowPlayerPawn:ClearPlayerInjuredState"
         self.assertIsNone(self.fire(path,pawn))
         self.ui.revive.on_recovered.assert_called_once_with(pawn)
-        self.assertEqual([phase for (name,phase,_,_),_ in self.hooks.add_hook.call_args_list
-                          if name==path],[self.hooks.Type.POST])
+        self.assertEqual([phase for (name,phase,_,_),_ in self.driver.watch.call_args_list
+                          if name==path],[self.phase.POST])
 
     def test_pickup_uses_unconditional_cleanup_and_does_not_block_bl2(self):
-        calls = [(phase,handler) for (name,phase,_,handler),_ in self.hooks.add_hook.call_args_list
+        calls = [(phase,handler) for (name,phase,_,handler),_ in self.driver.watch.call_args_list
                  if name=="WillowGame.WillowPlayerController:PickupPickupable"]
         self.assertEqual([phase for phase,_ in calls],
-                         [self.hooks.Type.POST_UNCONDITIONAL,self.hooks.Type.PRE])
+                         [self.phase.POST_UNCONDITIONAL,self.phase.PRE])
         args = Record(CurrentPickupable=object())
-        self.assertIsNone(calls[1][1](self.pc,args,None,None))
+        self.assertIsNone(calls[1][1](self.pc,args))
         self.runtime.begin_pickup.assert_called_with(self.ui._pc,self.pc,args)
-        self.assertIsNone(calls[0][1](self.pc,args,None,None))
+        self.assertIsNone(calls[0][1](self.pc,args))
         self.runtime.end_pickup.assert_called_once()
 
     def test_native_sharing_only_observes_the_request(self):
         owner,args = object(),Record(Pickup=object(),CoopPawns=[])
         self.runtime.sharing_note.return_value = "Condivisione munizioni · compagni nella richiesta di BL2 2/3."
-        end,begin = [handler for (name,phase,_,handler),_ in self.hooks.add_hook.call_args_list
+        end,begin = [handler for (name,phase,_,handler),_ in self.driver.watch.call_args_list
                      if name.endswith(":CloneAndGiveToCoopPawns")]
         hook = self.events["GetCoopPawns"]
         result = Record(CoopPawns=[object(),object()])
-        self.assertIsNone(hook(owner,result,None,None))
-        self.assertIsNone(begin(owner,args,None,None))
-        self.assertIsNone(hook(object(),result,None,None))
+        self.assertIsNone(hook(owner,result))
+        self.assertIsNone(begin(owner,args))
+        self.assertIsNone(hook(object(),result))
         self.runtime.sharing_note.assert_not_called()
-        self.assertIsNone(hook(owner,result,None,None))
-        self.assertIsNone(end(owner,args,None,None))
-        self.assertIsNone(hook(owner,result,None,None))
+        self.assertIsNone(hook(owner,result))
+        self.assertIsNone(end(owner,args))
+        self.assertIsNone(hook(owner,result))
         self.runtime.sharing_note.assert_called_once_with(
             self.ui._pc,owner,Record(Pickup=args.Pickup,CoopPawns=result.CoopPawns))
         self.log.info.assert_called_with("BL2 Mod | "+self.runtime.sharing_note.return_value)
         self.runtime.begin_pickup.assert_not_called()
 
     def test_credit_snapshot_paired_with_same_native_call_and_cleaned_up(self):
-        end,begin = [handler for (name,phase,_,handler),_ in self.hooks.add_hook.call_args_list
+        end,begin = [handler for (name,phase,_,handler),_ in self.driver.watch.call_args_list
                      if name.endswith(":CloneAndGiveToCoopPawns")]
         owner = object()
         args = Record(Pickup=object())
         self.runtime.before_sharing.return_value = (1,2,3)
         self.runtime.after_sharing.return_value = "aumento osservato"
-        begin(owner,args,None,None)
+        begin(owner,args)
         self.runtime.before_sharing.assert_called_once_with(self.ui._pc,owner,args.Pickup)
-        begin(owner,Record(),None,None)
-        end(owner,Record(),None,None)
+        begin(owner,Record())
+        end(owner,Record())
         self.runtime.after_sharing.assert_not_called()
-        end(owner,args,None,None)
+        end(owner,args)
         self.runtime.after_sharing.assert_called_once_with(self.ui._pc,owner,(1,2,3))
         self.log.info.assert_called_with("BL2 Mod | aumento osservato")
         self.assertFalse(self.ui._sharing_calls)
@@ -279,7 +277,7 @@ class BridgeTests(unittest.TestCase):
                                     ("AddChatMessage",object(),dict(PRI=pri,msg="!tp list"))):
             with self.subTest(event=event):
                 self.runtime.guest_command.reset_mock()
-                self.assertIs(self.fire(event,target,**fields),self.hooks.Block)
+                self.assertIs(self.fire(event,target,**fields),self.block)
                 self.runtime.guest_command.assert_called_once_with(self.ui._pc,guest,"!tp list")
         self.assertNotIn("!tp list",str(self.log.info.call_args_list))
         self.runtime.guest_command.reset_mock()
@@ -293,28 +291,28 @@ class BridgeTests(unittest.TestCase):
 
     def test_host_menu_assist_registers_restore_hook_first_and_never_blocks_native_travel(self):
         for event in ("CheckMapChangeConditions", "InitiateTravel", "TravelCountdown"):
-            calls = [(phase,handler) for (name,phase,_,handler),_ in self.hooks.add_hook.call_args_list
+            calls = [(phase,handler) for (name,phase,_,handler),_ in self.driver.watch.call_args_list
                      if name=="WillowGame.WillowGameInfo:"+event]
             self.assertEqual([phase for phase,_ in calls],
-                             [self.hooks.Type.POST_UNCONDITIONAL,self.hooks.Type.PRE])
+                             [self.phase.POST_UNCONDITIONAL,self.phase.PRE])
             game,args = object(),object()
-            self.assertIsNone(calls[1][1](game,args,None,None))
+            self.assertIsNone(calls[1][1](game,args))
             self.runtime.begin_travel_check.assert_called_with(event,self.ui._pc,game,args)
-            self.assertIsNone(calls[0][1](game,args,None,None))
+            self.assertIsNone(calls[0][1](game,args))
             self.runtime.end_travel_check.assert_called_with(event,self.ui._pc)
         self.runtime.allow_host_menu.assert_called_once_with()
 
     def test_menu_travel_diagnostic_is_throttled_across_nested_events(self):
         self.runtime.end_travel_check.return_value = 2
-        for (name,phase,_,handler),_ in self.hooks.add_hook.call_args_list:
-            if name.startswith("WillowGame.WillowGameInfo:") and phase==self.hooks.Type.POST_UNCONDITIONAL:
-                self.assertIsNone(handler(object(),Record(),None,None))
+        for (name,phase,_,handler),_ in self.driver.watch.call_args_list:
+            if name.startswith("WillowGame.WillowGameInfo:") and phase==self.phase.POST_UNCONDITIONAL:
+                self.assertIsNone(handler(object(),Record()))
         reports = [str(c) for c in self.log.info.call_args_list if "menu esclusi dal controllo" in str(c)]
         self.assertEqual(len(reports),1)
         self.assertIn("menu esclusi dal controllo 2",reports[0])
 
     def fire(self, event, obj=None, **args):
-        return self.events[event](obj, Record(ControllerId=0, **args), None, None)
+        return self.events[event](obj, Record(ControllerId=0, **args))
 
     def key(self, key, event=0):
         return self.fire(VIEWPORT + "InputKey", Key=key, EventType=event)
@@ -371,7 +369,7 @@ class BridgeTests(unittest.TestCase):
         self.assertIsNone(self.press("Insert"))
         self.menu.home.assert_not_called()
         self.pc.bIsTyping = False
-        self.assertEqual(self.press("Insert"), (self.hooks.Block,True))
+        self.assertEqual(self.press("Insert"), (self.block,True))
         self.menu.home.assert_called_once_with()
         self.assertTrue(self.ui.controls.opened)
         self.now += .5
@@ -384,7 +382,7 @@ class BridgeTests(unittest.TestCase):
         self.fire(INTERACTION + "InputKey", Key="F8", Event=1)
         self.menu.home.assert_not_called()
         blocked = self.fire(INTERACTION + "InputKey", Key="F8", Event=0)
-        self.assertEqual(blocked, (self.hooks.Block, True))
+        self.assertEqual(blocked, (self.block, True))
         self.fire("SharedHandleInputKey", ukey="F8", uevent=0)
         self.fire("InputKey", Key="F8", Event=1)
         self.menu.home.assert_called_once_with()
@@ -478,7 +476,7 @@ class BridgeTests(unittest.TestCase):
         self.press("Down")
         self.assertEqual(self.ui.controls.index, 1)
         handled = self.fire(VIEWPORT + "InputAxis", Key="MouseX", Delta=6.)
-        self.assertEqual(handled, (self.hooks.Block, True))
+        self.assertEqual(handled, (self.block, True))
         self.draw()
         cursor = self.ui.panel.draw.call_args.args[3]
         self.assertIsNotNone(cursor)
@@ -519,7 +517,7 @@ class BridgeTests(unittest.TestCase):
         self.fire("InputAxis",Key="MouseY",Delta=100.)
         self.assertEqual(self.ui.controls.index,1)
         self.pointer.return_value = self.row1
-        self.assertEqual(self.press("LeftMouseButton"),(self.hooks.Block,True))
+        self.assertEqual(self.press("LeftMouseButton"),(self.block,True))
         self.tick()
         self.menu.select.assert_called_once_with(0)
 
@@ -564,7 +562,7 @@ class BridgeTests(unittest.TestCase):
     def test_numeric_shortcut_opens_regular_row_on_next_tick(self):
         self.press("F8")
         self.ui.controls.index = 1
-        self.assertEqual(self.press("One"), (self.hooks.Block, True))
+        self.assertEqual(self.press("One"), (self.block, True))
         self.assertEqual(self.ui.controls.index, 0)
         self.menu.select.assert_not_called()
         self.tick()
@@ -588,11 +586,11 @@ class BridgeTests(unittest.TestCase):
         self.assertIsNone(self.key("W"))
         self.press("F8")
         self.assertIsNone(self.key("W", 1))
-        self.assertEqual(self.key("Down"), (self.hooks.Block, True))
+        self.assertEqual(self.key("Down"), (self.block, True))
         self.now += .5
         self.press("F8")
         self.assertFalse(self.ui.controls.opened)
-        self.assertEqual(self.key("Down", 1), (self.hooks.Block, True))
+        self.assertEqual(self.key("Down", 1), (self.block, True))
         self.assertIsNone(self.key("Down", 1))
 
     def test_alt_held_before_opening_still_allows_task_switching(self):
@@ -600,7 +598,7 @@ class BridgeTests(unittest.TestCase):
         self.press("F8")
         self.assertIsNone(self.press("Tab"))
         self.assertIsNone(self.key("LeftAlt", 1))
-        self.assertEqual(self.press("Tab"), (self.hooks.Block, True))
+        self.assertEqual(self.press("Tab"), (self.block, True))
         self.menu.select.assert_not_called()
 
     def test_viewport_loss_discards_pending_selection_and_releases_input(self):
@@ -702,7 +700,7 @@ class BridgeTests(unittest.TestCase):
         self.runtime.intercept_exit.return_value = True,""
         for result in (self.key("E"),self.fire("InputKey",Key="E",Event=0),
                        self.key("E",2),self.key("E",1)):
-            self.assertEqual(result,(self.hooks.Block,True))
+            self.assertEqual(result,(self.block,True))
         self.runtime.intercept_exit.assert_called_once_with(123)
         self.runtime.intercept_exit.return_value = False,""
         self.assertIsNone(self.press("E"))
@@ -712,7 +710,7 @@ class BridgeTests(unittest.TestCase):
         self.menu.state = Record(exit_key=True, role="host")
         self.runtime.intercept_exit.return_value = True,""
         for event in (0,1):
-            self.assertEqual(self.fire("InputKey",Key="E",Event=event),(self.hooks.Block,True))
+            self.assertEqual(self.fire("InputKey",Key="E",Event=event),(self.block,True))
         self.runtime.intercept_exit.assert_called_once_with(123)
 
     def test_exit_assist_ignores_chat_guests_open_menus_and_missing_state(self):
@@ -746,8 +744,8 @@ class BridgeTests(unittest.TestCase):
 
     def test_station_observes_pre_activation_and_passes_through_even_when_prepared(self):
         movie = self.station_menu()
-        phases = [phase for name,phase,_ in self.ui.handlers if name==STATION]
-        self.assertEqual(phases,[self.hooks.Type.PRE])
+        phases = [phase for name,phase,_ in self.ui.events.handlers if name==STATION]
+        self.assertEqual(phases,[self.phase.PRE])
         self.assertIsNone(self.press("E"))
         self.runtime.intercept_station.assert_not_called()
         self.assertIsNone(self.fire(STATION,movie,LocationIndex=1))
@@ -808,7 +806,7 @@ class BridgeTests(unittest.TestCase):
         self.map.capture.assert_not_called()
         self.menu.command.assert_not_called()
         self.runtime.request.assert_not_called()
-        name, command = self.commands.add_command.call_args.args
+        name, command = self.driver.claim.call_args.args
         self.assertEqual(name, "bl2")
         for invalid in ("bl2 farm on\n", "bl2 " + "x"*40, "bl2 è", "say bl2 farm on"):
             command(invalid, 3)
@@ -826,7 +824,7 @@ class BridgeTests(unittest.TestCase):
         self.point = Record(allowed=True, label="Sir Hammerlock", distance=250)
         self.map.match.return_value = self.point
         blocked = self.fire("HandleMapInputKey", self.movie, ukey="T", uevent=0)
-        self.assertEqual(blocked, (self.hooks.Block, True))
+        self.assertEqual(blocked, (self.block, True))
         self.runtime.request.assert_called_once_with("travel")
         self.manager.ShowDialog.assert_not_called()
         return Record(action="travel", ok=True, travel=object(), message="OK")
@@ -999,33 +997,45 @@ class BridgeTests(unittest.TestCase):
         self.runtime.request.assert_called_once_with("travel")
 
     def test_death_only_wraps_the_outer_call_and_never_blocks_native_drop(self):
-        calls = {phase:handler for (name,phase,_,handler),_ in self.hooks.add_hook.call_args_list
+        calls = {phase:handler for (name,phase,_,handler),_ in self.driver.watch.call_args_list
                  if name=="WillowGame.WillowPawn:DropLootOnDeath"}
-        pre,post = (calls[self.hooks.Type.PRE],calls[self.hooks.Type.POST_UNCONDITIONAL])
+        pre,post = (calls[self.phase.PRE],calls[self.phase.POST_UNCONDITIONAL])
         self.runtime.finish_drops.return_value = (1,3,3,0)
         pawn,nested = object(),object()
         for fn,obj in [(pre,pawn),(pre,nested),(post,nested),(post,pawn)]:
-            self.assertIsNone(fn(obj,None,None,None))
+            self.assertIsNone(fn(obj,None))
         self.runtime.prepare_drops.assert_called_once_with(pawn,self.ui._pc,self.sdk)
         self.runtime.finish_drops.assert_called_once_with(pawn,self.ui._pc,self.sdk)
         self.ui.log.info.assert_called_with("BL2 Mod | Bottino nemici | Comune | Risorse normali 1 | Aggiunte confermate 3/3")
         self.ui.log.info.reset_mock()
         self.runtime.finish_drops.return_value = (1,7,7,1)
         for _ in range(2):
-            pre(pawn,None,None,None)
-            post(pawn,None,None,None)
+            pre(pawn,None)
+            post(pawn,None)
         self.ui.log.info.assert_called_once_with("BL2 Mod | Bottino nemici | Élite o Badass | Risorse normali 1 | Aggiunte confermate 7/7")
 
+    def test_failure_to_restore_one_mod_does_not_leave_others_running(self):
+        self.ui.fifth_damage.update = Mock(side_effect=ValueError("private"))
+        self.ui.rank50.update = Mock()
+        self.ui.revive.update = Mock()
+        self.ui.voice.update = Mock()
+        self.ui.shutdown()
+        self.ui.rank50.update.assert_called_once_with(self.ui._pc,self.sdk,False)
+        self.ui.revive.update.assert_called_once_with(self.sdk,False)
+        self.ui.voice.update.assert_called_once_with(self.ui._pc,False)
+        self.assertNotIn("private", str(self.log.warning.call_args))
+        self.assertTrue(self.ui.events.closed)
+
     def test_shutdown_unregisters_its_callbacks_once_and_ignores_late_events(self):
-        registered = list(self.ui.handlers)
+        registered = list(self.ui.events.handlers)
         self.ui.shutdown()
         self.ui.shutdown()
         self.runtime.close.assert_called_once_with(timeout=1.)
-        self.commands.remove_command.assert_called_once_with("bl2")
-        self.assertEqual(self.hooks.remove_hook.call_args_list,
+        self.driver.release.assert_called_once_with("bl2")
+        self.assertEqual(self.driver.forget.call_args_list,
                          [call(*hook) for hook in reversed(registered)])
         self.fire("InputKey", Key="F8", Event=0)
-        self.commands.add_command.call_args.args[1]("bl2 stato", 3)
+        self.driver.claim.call_args.args[1]("bl2 stato", 3)
         self.tick()
         self.menu.home.assert_not_called()
         self.menu.command.assert_not_called()

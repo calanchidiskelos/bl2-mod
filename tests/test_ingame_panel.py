@@ -98,12 +98,10 @@ class Canvas:
 class PanelTests(unittest.TestCase):
     def setUp(self):
         self.module = load_panel()
-        self.panel = self.module.Panel()
         self.face = Font()
-        sdk = ModuleType("unrealsdk")
-        sdk.unreal = SimpleNamespace(WeakPointer=ref)
-        sdk.find_object = lambda *_:SimpleNamespace(MediumFont=self.face)
-        self.enterContext(patch.dict(sys.modules,{"unrealsdk":sdk}))
+        self.fonts = SimpleNamespace(weak=ref,
+                                     find_object=lambda *_:SimpleNamespace(MediumFont=self.face))
+        self.panel = self.module.Panel(self.fonts)
         self.page = Page("BL2 Mod","Giocatore singolo\nSeleziona una voce.",
                          ("Nemici e bottino  ·  ON","Raduno con un giocatore  ·  OFF",
                           "Deathtrap","Teletrasporto","Missioni secondarie"),
@@ -210,7 +208,7 @@ class PanelTests(unittest.TestCase):
         body = Font()
         body.height = 33
         engine = SimpleNamespace(SubtitleFont=body,MediumFont=self.face)
-        with patch.object(sys.modules["unrealsdk"],"find_object",return_value=engine):
+        with patch.object(self.fonts,"find_object",return_value=engine):
             c = Canvas(1600,896)
             before = c.state
             self.panel.draw(c,self.page,0,None)
@@ -296,12 +294,24 @@ class PanelTests(unittest.TestCase):
         c = Canvas()
         page = Page("Obiettivi → mappa","×3 · «Armi» ✓\nL’uscita…",
                     ("← Indietro",),("A–B — C • D\u00a0E\u202fF",))
-        with patch.dict(sys.modules,{"unrealsdk":None}):
-            self.panel.draw(c,page,0,None)
+        panel = self.module.Panel()
+        panel.draw(c,page,0,None)
+        self.assertEqual(panel.face_name,"Canvas")
         labels = [d.text for d in c.calls if d.text]
         for expected in ("Obiettivi -> mappa",'x3 / "Armi" OK',"L'uscita...",
                          "<- Indietro","A-B - C / D E F"):
             self.assertIn(expected,labels)
+
+    def test_canvas_without_current_font_uses_default_and_restores_state(self):
+        c = Canvas()
+        c.Font = None
+        before = c.state
+        panel = self.module.Panel()
+        with patch.object(c,"GetDefaultCanvasFont",create=True,return_value=Font()) as default:
+            panel.draw(c,self.page,0,None)
+        default.assert_called_once_with()
+        self.assertEqual(c.state,before)
+        self.assertIn("BL2 MOD",[d.text for d in c.calls])
 
     def test_restore_even_when_measuring_drawing_or_printing_fails(self):
         for method in ("TextSize","DrawRect","DrawTextClipped"):

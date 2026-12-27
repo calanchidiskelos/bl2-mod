@@ -86,7 +86,7 @@ class Rank50Tests(unittest.TestCase):
                                       GlobalSkillManager=self.manager))
         self.host = self.add(101,9.)
         self.get_pc = Mock(return_value=self.host)
-        self.sdk = Record(unreal=Record(WeakPointer=weakref.ref),find_object=Mock(side_effect=self.lookup))
+        self.sdk = Record(weak=weakref.ref,find_object=Mock(side_effect=self.lookup))
         self.mod = rank50.Rank50()
 
     def lookup(self,cls,path):

@@ -759,7 +759,7 @@ class EnemyDrops:
             # Rotate through weak pointers rather than rechecking the entire
             # map's kill history on every award. The exact pawn was checked above.
             _sweep(self._awards,4)
-            owner = self._awards[key] = sdk.unreal.WeakPointer(pawn)
+            owner = self._awards[key] = sdk.weak(pawn)
             self._active[key] = owner,draw
             if boss:
                 return
@@ -788,7 +788,7 @@ class EnemyDrops:
         if not source:
             return
         if not draw:
-            owner = sdk.unreal.WeakPointer(pawn)
+            owner = sdk.weak(pawn)
         resources,gear,tier = source
         if band==-1:
             # No bonus, even for a low-HP champion. A weak common still has

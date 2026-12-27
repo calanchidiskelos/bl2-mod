@@ -3,14 +3,22 @@ import argparse
 import ctypes
 from hashlib import sha256
 import json
+import importlib
 from pathlib import Path
 import sys
+from functools import lru_cache
+from time import sleep
 
-from deathtrap import PatchError
+from deathtrap import PatchError, Tuning
 import host_snapshot
+import independent_lobby
+import independent_session
+import mod_features
 import steam_bl2
 
 
+_GAMEPLAY = "__GAMEPLAY_SHA__"
+_GAMEPLAY_ERROR = "Archivio delle mod assente o non verificato. Estrai di nuovo il pacchetto completo."
 NATIVE = Path(__file__).resolve().parents[1] / "native"
 DLLS = {
     "x64": "256b15e504e34249db816147bbddcb97237cd69d1e892402506cea2826249e9d",
@@ -20,7 +28,6 @@ _ENABLED = 7  # co-op, loot, extra damage rows
 _DLL_ERROR = "Libreria di regole assente o non valida. Estrai di nuovo il pacchetto completo."
 _HOST_ERROR = "Avvia BL2 Steam, build 9218157, e attendi una partita stabile sul PC host."
 _INVALID = "Valori della partita non riconosciuti."
-_ROWS = (3, 7, 11, 15)
 
 
 def _library():
@@ -87,32 +94,26 @@ class Core:
 
 def compare(core, snapshot):
     """Include only validated numerical observations and the projected rules."""
-    n = _number(snapshot["players"], 1, 6)
-    host = _number(snapshot["host_slot"], 0, n-1)
-    effective = _number(snapshot["effective_players"], 0, 6)
+    lobby = independent_lobby.inspect(snapshot)
+    n, host = snapshot["players"], snapshot["host_slot"]
+    teams = list(snapshot["team_indices"])
+    pings = snapshot.get("ping_ms")
+    if type(pings) not in (tuple, list) or len(pings) != n:
+        raise PatchError(_INVALID)
+    pings = [_number(ms, 0, 1020) for ms in pings]
     plan = core.plan(n, host)
-    teams = [_number(i, 0, 2) for i in snapshot["team_indices"]]
-    pings = [_number(ms, 0, 1020) for ms in snapshot["ping_ms"]]
-    ops, rules = snapshot["damage_operators"], snapshot["damage_rules"]
-    if len(teams) != n or len(pings) != n or len(ops) != 16 or len(rules) != 16:
-        raise PatchError(_INVALID)
-    if any(type(v) not in (int, float) or not 0 < v < 10 for v in rules):
-        raise PatchError(_INVALID)
-    if any(type(op) is not int or not (op == 0 or i in _ROWS and op == 5)
-           for i, op in enumerate(ops)):
-        raise PatchError(_INVALID)
 
     # The replication array can change order. Compare guest counts per team,
     # but always require the host itself to be assigned to the dedicated team.
     expected = plan["team_indices"]
-    teams_ok = teams[host] == expected[host] and sorted(teams) == sorted(expected)
-    operators = [ops[i] for i in _ROWS]
-    extended = operators == [5]*4
-    damage_ok = extended or (max(n, effective) <= 4 and operators == [0]*4)
-    return dict(mode="check", ok=teams_ok and damage_ok, players=n, effective_players=effective,
+    teams_ok = lobby["host_team"] == expected[host] and sorted(teams) == sorted(expected)
+    operators = [row["operator"] for row in lobby["damage_rows"]]
+    return dict(mode="check", ok=teams_ok and lobby["ok"], lobby=lobby,
+                players=n, effective_players=snapshot["effective_players"],
                 team_indices=teams, teams_ok=teams_ok, ping_ms=pings, damage_operators=operators,
-                extra_damage_enabled=extended, damage_ok=damage_ok,
-                damage_values=[rules[i] for i in plan["damage_slots"]], plan=plan)
+                extra_damage_enabled=all(row["covers_extra"] for row in lobby["damage_rows"]),
+                damage_ok=lobby["damage_ok"],
+                damage_values=[snapshot["damage_rules"][i] for i in plan["damage_slots"]], plan=plan)
 
 
 def check(core, game):
@@ -123,6 +124,69 @@ def check(core, game):
     return compare(core, host_snapshot.read_host(info["folder"]))
 
 
+@lru_cache(maxsize=1)
+def sdk():
+    """Load the pinned portable API once. Never discover external mods."""
+    path = Path(__file__).resolve().parents[1] / "sdk" / "bl2_mod.zip"
+    try:
+        if (path.resolve(strict=True) != path or path.stat().st_size > 4 << 20
+                or sha256(path.read_bytes()).hexdigest() != _GAMEPLAY
+                or any(m == "bl2_mod" or m.startswith("bl2_mod.") for m in sys.modules)):
+            raise PatchError(_GAMEPLAY_ERROR)
+        sys.path.insert(0, str(path))
+        try:
+            api = importlib.import_module("bl2_mod")
+            if api.API_VERSION != 1:
+                raise PatchError(_GAMEPLAY_ERROR)
+            return api
+        finally:
+            sys.path.remove(str(path))
+    except (OSError, ImportError, SyntaxError):
+        raise PatchError(_GAMEPLAY_ERROR) from None
+
+def host_feed(game=None):
+    """Public SDK entry point. The consumer decides when to sample."""
+    core = Core()
+    return sdk().HostFeed(lambda: check(core, game))
+
+
+def watch(game):
+    feed = host_feed(game)
+    def changed(previous, current):
+        teams = ", ".join(map(str, current.guest_teams)) or "nessuno"
+        print(f"Giocatori {current.players} · posti locali {current.max_players or 'predefiniti'} · "
+              f"squadra host {current.host_team} · squadre ospiti {teams} · "
+              f"regole danni {'OK' if current.damage_ok else 'da verificare'} · "
+              f"gruppo {'OK' if current.ok else 'da verificare'}", flush=True)
+    try:
+        feed.on_change("console", changed)
+        print("Controllo in sola lettura ogni 5 secondi · Ctrl+C per terminare.", flush=True)
+        while True:
+            feed.poll()
+            sleep(5)
+    except KeyboardInterrupt:
+        return
+    finally:
+        feed.close()
+
+
+def self_test(core):
+    """Run the portable handlers on synthetic objects only, never call probe()."""
+    sdk()
+    try:
+        report = importlib.import_module("bl2_mod.diagnostic").self_test()
+    except (ImportError, SyntaxError, RuntimeError, AttributeError):
+        raise PatchError("Prova offline degli eventi non superata. Controlla il pacchetto.") from None
+    for players in range(1, 7):
+        for host in range(players):
+            plan = core.plan(players, host)
+            if (plan["team_indices"][host] != 2 or plan["team_indices"].count(2) != 1+(players==6)
+                    or plan["health_tiers"] != [0, 1, 2]
+                    or plan["damage_slots"] != [min(players, 4)-1+i*4 for i in range(4)]):
+                raise PatchError(_DLL_ERROR)
+    return dict(mode="self-test", ok=True, **report, rosters=21)
+
+
 def _show(result, as_json):
     if as_json:
         print(json.dumps(result, ensure_ascii=False, allow_nan=False))
@@ -130,12 +194,24 @@ def _show(result, as_json):
     if "error" in result:
         print(result["error"])
         return
-    if result["mode"] == "run":
-        return  # run_session has already printed the session status.
+    if result["mode"] in ("run", "action"):
+        return  # The interactive runner prints its own status.
+    if result["mode"] == "features":
+        labels = {"module": "--run", "action": "--action",
+                  "check": "Solo verifica", "bridge": "Richiede collegamento"}
+        for f in result["features"]:
+            print(f"{labels[f['standalone']]} {f['id']} · {f['label']} · {f['description']}")
+        return
+    if result["mode"] == "self-test":
+        print(f"Prova offline superata · BL2 Mod {result['version']} · {result['handlers']} eventi "
+              f"registrati · {result['rosters']} gruppi simulati")
+        print("Eventi simulati · " + ", ".join(result["simulated"]))
+        return
     plan = result["plan"]
     if result["mode"] == "check":
-        print("Controllo in sola lettura ·", result["players"], "giocatori ·",
-              result["effective_players"], "effettivi")
+        print(f"Controllo in sola lettura · giocatori {result['players']} · "
+              f"effettivi {result['effective_players']}")
+        print(independent_lobby.summary(result["lobby"]))
         print("Squadre", result["team_indices"], "·",
               "conformi" if result["teams_ok"] else "diverse dal piano")
         print("Ping in ms", result["ping_ms"])
@@ -151,33 +227,65 @@ def _show(result, as_json):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--watch", action="store_true", help="Segui le variazioni del gruppo senza scrivere.")
+    mode.add_argument("--features", action="store_true", help="Elenca funzioni e requisiti.")
+    mode.add_argument("--self-test", action="store_true", help="Verifica eventi e regole senza BL2.")
     mode.add_argument("--check", action="store_true", help="Leggi lo stato dell'host.")
     mode.add_argument("--replay", type=int, choices=range(1, 7), help="Simula un gruppo offline.")
-    mode.add_argument("--run", nargs="+", choices=("loot", "collect", "enemies", "gate"),
+    mode.add_argument("--run", nargs="+", action="extend", choices=independent_session.MODULES,
                       help="Attiva solo i moduli indicati. Termina con Ctrl+C.")
+    mode.add_argument("--action", choices=independent_session.ACTIONS, action="append",
+                      help="Scegli un teletrasporto locale o conferma l’uscita mirata dal gruppo.")
+    parser.add_argument("--robot", type=int, nargs=3, action="append", metavar=("HEALTH", "DAMAGE", "SPEED"),
+                        help="Solo con --run deathtrap. Salute e danno da 1 a 100, volo da 5 a 30 in decimi.")
     parser.add_argument("--game", metavar="CARTELLA", help="Cartella Steam di Borderlands 2.")
     parser.add_argument("--json", action="store_true", help="Risultato in formato JSON.")
     args = parser.parse_args(argv)
-    if args.replay and args.game:
-        parser.error("--replay non usa la cartella di gioco.")
+    if (args.features or args.self_test or args.replay) and args.game:
+        parser.error("La prova offline non usa la cartella di gioco.")
+    if args.watch and args.json:
+        parser.error("--watch richiede una console interattiva senza --json.")
     if args.run and len(set(args.run)) != len(args.run):
         parser.error("Indica ogni modulo una sola volta.")
-    action = "check" if args.check else "replay" if args.replay else "run"
+    if args.action and (args.json or len(args.action) != 1):
+        parser.error("--action richiede una sola azione interattiva senza --json.")
+    if "deathtrap" in (args.run or ()):
+        if not args.robot or len(args.robot) != 1:
+            parser.error("Con deathtrap specifica una volta --robot HEALTH DAMAGE SPEED.")
+        try:
+            robot = Tuning(*args.robot[0])
+        except PatchError as exc:
+            parser.error(str(exc))
+    elif args.robot:
+        parser.error("--robot richiede --run deathtrap.")
+    if args.features:
+        _show(dict(mode="features", ok=True, features=mod_features.features()), args.json)
+        return 0
+    action = ("watch" if args.watch else "self-test" if args.self_test else "check" if args.check else "replay" if args.replay else "action" if args.action else "run")
     try:
+        if args.watch:
+            watch(args.game)
+            return 0
         core = Core()
-        if args.check:
+        if args.self_test:
+            result = self_test(core)
+        elif args.check:
             result = check(core, args.game)
         elif args.replay:
             result = dict(mode=action, ok=True, plan=core.plan(args.replay, 0))
+        elif args.action:
+            independent_session.run_action(args.game, args.action[0], core)
+            result = dict(mode=action, ok=True)
         else:
-            from independent_session import run_session
             options = {"emit": lambda line: print(line, file=sys.stderr)} if args.json else {}
-            run_session(args.game, tuple(args.run), core, **options)
+            if args.robot:
+                options["robot"] = robot
+            independent_session.run_session(args.game, tuple(args.run), core, **options)
             result = dict(mode=action, ok=True, modules=args.run)
     except PatchError as exc:
         result = dict(mode=action, ok=False, error=str(exc))
     except (OSError, ValueError, KeyError, TypeError, IndexError, RuntimeError):
-        result = dict(mode=action, ok=False, error=_HOST_ERROR if args.check else _INVALID)
+        result = dict(mode=action, ok=False, error=_HOST_ERROR if args.check or args.watch else _INVALID)
     _show(result, args.json)
     return 2 if "error" in result else int(not result["ok"])
 

@@ -3,7 +3,6 @@ from dataclasses import dataclass
 from queue import Queue, Empty
 from threading import RLock, Thread
 from time import monotonic
-from tkinter import messagebox
 
 import auto_collect
 import bl2_sdk
@@ -535,6 +534,8 @@ class EnginePanel:
         super().exit_app()
 
     def _action(self, title, prompt, func, argument, *, complete=None):
+        from tkinter import messagebox
+
         watching = (self.page == 8 and getattr(self,"travel_checking",False)) or self.page == 9
         if self.action_pending or (self.busy and not watching and complete is None) or self.escaping or self.confirming or self.closing:
             return
@@ -570,6 +571,8 @@ class EnginePanel:
         self.after(90, self._receive_action)
 
     def _receive_action(self):
+        from tkinter import messagebox
+
         try:
             report, error = self._actions.get_nowait()
         except Empty:

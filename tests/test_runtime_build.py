@@ -31,7 +31,7 @@ class TestRuntimeBuild(unittest.TestCase):
             self.assertIn("bl2_mod/fifth_damage.py",z.namelist())
             for name in z.namelist():
                 self.assertTrue(name.startswith("bl2_mod/") and name.endswith(".py"))
-                for token in (b"import tkinter",b"from tkinter",b"OpenProcess",b"import subprocess"):
+                for token in (b"unrealsdk",b"import tkinter",b"from tkinter",b"OpenProcess",b"import subprocess"):
                     self.assertNotIn(token,z.read(name))
 
     def test_import_and_idle(self):
@@ -44,7 +44,10 @@ sys.path.insert(0,sys.argv[1])
 with zipfile.ZipFile(sys.argv[1]) as z:
     for name in z.namelist():
         importlib.import_module(name[:-3].replace("/","."))
-from bl2_mod import runtime, menu, local_session, solo_bl2, steam_bl2, deathtrap
+from bl2_mod import runtime, menu, local_session, solo_bl2, steam_bl2, deathtrap, diagnostic
+report = diagnostic.self_test()
+assert report["handlers"] >= 42
+assert report["simulated"] == ["ServerSay","ServerTeamSay","F8","PostBeginPlay"]
 assert solo_bl2._session is local_session.session
 assert steam_bl2.probe is local_session.probe
 assert not {"apply","_ensure_closed","_keep_original"}.intersection(vars(deathtrap))
@@ -90,6 +93,14 @@ with patch("bl2_mod.bridge.Panel",side_effect=RuntimeError("test")):
     sdk.logging.error.assert_called_once()
     sdk.logging.error.reset_mock()
 
+# A missing mandatory event must roll back only the callbacks already bound.
+sdk.hooks.add_hook.side_effect = lambda event,*_: event != "WillowGame.WillowUIInteraction:InputKey"
+assert "_bl2_mod" not in runpy.run_path(sys.argv[2])
+assert not workers()
+assert sdk.hooks.remove_hook.call_count == sdk.hooks.add_hook.call_count-1 > 0
+assert not sdk.commands.remove_command.called
+sdk.reset_mock()
+sdk.hooks.add_hook.side_effect = None
 result = runpy.run_path(sys.argv[2])
 sdk.logging.error.assert_not_called()
 ui = result["_bl2_mod"]
@@ -103,14 +114,20 @@ try:
         Pressed, Released, Repeat = 0, 1, 2
     with patch.object(ui.runtime,"request",return_value=True) as request:
         for event in (Input.Pressed,Input.Repeat,Input.Released):
-            key(None,SimpleNamespace(ukey="F8",uevent=event),None,None)
+            assert key(None,SimpleNamespace(ukey="F8",uevent=event),None,None)==(sdk.hooks.Block, True)
         assert ui.controls.opened
         request.assert_called_once_with("status",None)
         key(None,SimpleNamespace(ukey="F8",uevent=Input.Pressed),None,None)
         assert not ui.controls.opened
+    host = SimpleNamespace(WorldInfo=SimpleNamespace(NetMode=2))
+    sdk.find_object.return_value = SimpleNamespace(GamePlayers=[SimpleNamespace(Actor=host)])
+    ui.runtime._session_options["commands_only"] = True
+    chat = callbacks["Engine.PlayerController:ServerSay"]
+    assert chat(host,SimpleNamespace(msg="example"),None,None) is sdk.hooks.Block
     sdk.logging.error.assert_not_called()
 finally:
     ui.shutdown()
+assert chat(host,SimpleNamespace(msg="stale"),None,None) is None
 assert not workers()
 """
             run = subprocess.run([sys.executable,"-B","-I","-c",script,
