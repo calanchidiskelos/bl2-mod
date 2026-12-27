@@ -16,6 +16,8 @@ _CORE = frozenset("""
     travel_floor travel_route travel_stations willow_console
 """.split())
 _EXCLUDE = {"engine":{"EnginePanel"}, "server_link":{"Control","_close"},
+            # Keep read-only package inspection, including in-memory verification of legacy edits.
+            "deathtrap":{"apply","_ensure_closed","_keep_original"},
             "steam_bl2":{"_process_id","probe","_roots","_libraries"},
             "solo_bl2":{"_session"}}
 
@@ -38,7 +40,7 @@ class _Internal(ast.NodeTransformer):
         return nodes
 
 
-def _source(module,root=_HERE):
+def _source(module,root=_HERE,*,private=True):
     path = (root if module in _CORE else root/"ingame")/(module+".py")
     data = save_backup._read(path,1024*1024)[1]
     tree = ast.parse(data,filename=path.name)
@@ -52,9 +54,14 @@ def _source(module,root=_HERE):
         tree.body += ast.parse("from .local_session import session as _session").body
     elif module=="steam_bl2":
         tree.body += ast.parse("from .local_session import _process_id, probe").body
-    code = ast.unparse(_Internal().visit(tree))+"\n"
+    code = ast.unparse(_Internal().visit(tree) if private else tree)+"\n"
     compile(code,path.name,"exec")
     return code.encode("utf-8")
+
+
+def readonly_deathtrap():
+    """Installer and updater use absolute imports, with the same exclusions as BL2."""
+    return _source("deathtrap",private=False)
 
 
 def bundle(modules,version,root=_HERE):

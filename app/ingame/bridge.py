@@ -9,6 +9,7 @@ from .version import VERSION
 from .panel import Panel
 from .panel_input import PRESS, RELEASE, PanelInput
 from .revive import Revive
+from .voice import Voice
 
 
 _VIEW = "WillowGame.WillowGameViewportClient:"
@@ -28,6 +29,7 @@ class _HostFrames:
     zone = role = start = last = None
     note = ""
     report = None
+    observe_ai = False
 
     def drop(self, started):
         # Time only our hooks. The native death handler runs in between.
@@ -68,11 +70,14 @@ class _HostFrames:
             gap = now-self.last
             if gap>0:
                 self.frames += 1
+                self.ai_total += self.ai_pending
+                self.ai_peak = max(self.ai_peak,self.ai_pending)
                 if gap>self.peak:
                     # Keep timings for this exact frame, separately from the
                     # independent maxima across the entire ten-second window.
                     self.peak = gap
                     self.peak_at = now
+                    self.ai_slow = self.ai_pending
                     self.at_peak = dict(frame_mod_ms=round(self.pending_ns/1e6,2),
                                         frame_drop_ms=round(self.drop_ns/1e6,2))
                     if self.longest:
@@ -83,6 +88,7 @@ class _HostFrames:
                 self.pending_ns = 0
                 self.drop_peak = max(self.drop_peak,self.drop_ns)
                 self.drop_ns = 0
+                self.ai_pending = 0
                 if gap>100_000_000:
                     self.slow += 1
             if now-self.start>=10_000_000_000:
@@ -91,6 +97,9 @@ class _HostFrames:
                                    fps=round(self.frames/elapsed,1), peak_ms=round(self.peak/1e6,1),
                                    slow=self.slow, mod_ms=round(self.service_peak/1e6,2),
                                    drop_ms=round(self.drop_peak/1e6,2), **self.at_peak)
+                if self.observe_ai:
+                    self.report.update(ai_spawns=self.ai_total,ai_spawn_peak=self.ai_peak,
+                                       ai_spawn_slow=self.ai_slow)
                 noun = "fotogramma" if self.slow==1 else "fotogrammi"
                 self.note = (f"Fluidità host · {elapsed:.1f} s · {self.frames/elapsed:.1f} FPS medi · "
                              f"{self.slow} {noun} oltre 100 ms · Durata massima {self.peak/1e6:.0f} ms · "
@@ -100,6 +109,7 @@ class _HostFrames:
         if self.start is None and not panel_open:
             self.start = now
             self.frames = self.slow = self.peak = 0
+            self.ai_pending = self.ai_total = self.ai_peak = self.ai_slow = 0
             self.pending_ns = self.service_ns = self.service_peak = 0
             self.drop_ns = self.drop_peak = 0
             self.longest_ns,self.longest = 0,""
@@ -127,12 +137,14 @@ class Bridge:
         self.seq = 0
         self.errors = set()
         self._chat_seen = set()
+        self._chat_hints = {}
         self._sharing_calls = []
         self.drop_depth = 0
         self.logged_drops = set()
         self.server = None
         self._frames = _HostFrames()
         self.revive = Revive()
+        self.voice = Voice()
 
     def _bind(self,name,call,*,post=False,required=True):
         phase = self.hooks.Type.POST if post else self.hooks.Type.PRE
@@ -175,15 +187,24 @@ class Bridge:
         self._bind("Engine.PlayerController:PlayerTick",self._tick,post=True)
         self._bind("WillowGame.WillowPlayerPawn:SetupPlayerInjuredState",
                    self._injured,post=True,required=False)
+        self._bind("WillowGame.WillowPlayerPawn:SetInjuredState",
+                   self._targeted,post=True,required=False)
+        self._bind("WillowGame.WillowPlayerPawn:ClearPlayerInjuredState",
+                   self._recovered,post=True,required=False)
         self.runtime.guest_tp.log = self.log
         chat = (("Engine.PlayerController:ServerSay",self._guest_chat),
                 ("Engine.PlayerController:ServerTeamSay",self._guest_chat),
                 ("Engine.GameInfo:Broadcast",self._broadcast),
                 ("Engine.GameInfo:BroadcastTeam",self._broadcast),
+                ("Engine.BroadcastHandler:BroadcastText",self._delivering),
                 ("WillowGame.WillowPlayerController:TeamMessage",self._team_chat),
                 ("WillowGame.TextChatGFxMovie:AddChatMessage",self._chat_movie))
         bound = [self._bind(name,handler,required=False) for name,handler in chat]
         self.runtime.guest_tp.available = any(bound)
+        # Local display hooks alone cannot stop guest-to-guest chat.
+        self.runtime.chat_filter_available = all(bound[:2])
+        self._frames.observe_ai = self._bind("WillowGame.WillowAIPawn:PostBeginPlay",
+                                             self._ai_spawn,post=True,required=False)
         for event in ("CheckMapChangeConditions","InitiateTravel","TravelCountdown"):
             self._travel_hooks(event)
         early = self._bind("WillowGame.WillowPlayerController:ServerInitClientFlags",
@@ -223,6 +244,7 @@ class Bridge:
         self.stopped = True
         if not exiting:
             self.revive.update(self.sdk,False)
+            self.voice.update(self._pc,False)
         if self.runtime.lobby.active is True:
             try:
                 # At interpreter exit BL2 may already have torn down its world.
@@ -256,43 +278,80 @@ class Bridge:
             except Exception as exc:
                 self.log.warning("BL2 Mod | Quinto posto non confermato | "+type(exc).__name__)
 
+    def _chat_hint(self,pc,owner,command):
+        """Rate-limit private advice without retaining any player text or SDK objects."""
+        if (owner==pc or owner.bDeleteMe or owner.WorldInfo!=pc.WorldInfo
+                or owner.PlayerReplicationInfo.Owner!=owner):
+            return
+        key = (pc.WorldInfo._get_address(),owner._get_address())
+        now = monotonic()
+        if self._chat_hints.get(key,0.)>now:
+            return
+        self._chat_hints = {k:v for k,v in self._chat_hints.items() if v>now}
+        self._chat_hints[key] = now+15.
+        self.runtime.guest_tp.tell(pc,owner,"Teleport unavailable." if command else
+                                   "Commands only. Type !tp for help.")
+
     def _route_chat(self,route,obj,args):
         # Only BL2's own controller/PRI, never a display name or a string
         # supplied in chat, can authorize a guest request. Resolve it anew
         # on the game thread. Guests throttles duplicate deliveries.
+        limited = self.runtime.commands_only is True
+        # Fail closed on player chat, including oversized text, invalid commands,
+        # a disabled teleport and SDK failures. Never swallow unrelated events.
+        block = limited and route=="rpc"
         try:
             message = getattr(args,"S" if route=="squadra" else "msg",None)
             if message is None and route!="squadra":
                 message = getattr(args,"Msg",None)
-            if (type(message) is not str or len(message)>32
+            if not limited and (type(message) is not str or len(message)>32
                     or not message.strip(" \t").lower().startswith("!tp")):
+                return
+            if route in ("server","delivery","squadra"):
+                kind = getattr(args,"Type",None)
+                if kind is not None and str(kind).casefold() not in ("say","teamsay"):
+                    return
+            pc = self._pc() if limited or route!="rpc" else None
+            if limited and pc.WorldInfo.NetMode not in (0,2):
                 return
             if route=="rpc":
                 owner = obj
             elif route=="server":
-                pc = self._pc()
                 if obj!=pc.WorldInfo.Game:
                     return
                 owner = args.Sender
+                if owner is not None and owner.Class.Name=="WillowPlayerPawn":
+                    owner = owner.Controller
                 if owner is None or owner.Class.Name!="WillowPlayerController":
                     return
+                block = limited
             else:
-                if route=="squadra" and obj!=self._pc():
+                if route=="delivery" and obj!=pc.WorldInfo.Game.BroadcastHandler:
                     return
-                pri = args.PRI
+                pri = args.SenderPRI if route=="delivery" else args.PRI
                 if pri is None or pri.Class.Name!="WillowPlayerReplicationInfo":
                     return
+                if route=="squadra" and self.runtime.guest_tp.is_reply(obj,message) is True:
+                    return
+                block = limited and route!="chat"
+                # BroadcastText and TeamMessage may run once per recipient.
+                # Only process the host's copy and suppress the remaining copies.
+                if ((route=="delivery" and args.Receiver!=pc) or (route=="squadra" and obj!=pc)):
+                    return self.hooks.Block if block else None
                 owner = pri.Owner
                 if owner is None or owner.PlayerReplicationInfo!=pri:
-                    return
-            if self.runtime.guest_command(self._pc,owner,message) is True:
+                    return self.hooks.Block if block else None
+            command = not limited or self.runtime.guest_tp.is_command(message)
+            if command and self.runtime.guest_command(self._pc,owner,message) is True:
                 if route not in self._chat_seen:
                     self._chat_seen.add(route)
                     self.log.info("BL2 Mod | Teleport ospiti | canale "+route)
                 return self.hooks.Block
+            if block:
+                self._chat_hint(pc,owner,command)
         except Exception:
             self.runtime.guest_tp.note("hook")
-            return
+        return self.hooks.Block if block else None
 
     def _guest_chat(self,owner,args):
         return self._route_chat("rpc",owner,args)
@@ -300,14 +359,33 @@ class Bridge:
     def _broadcast(self,game,args):
         return self._route_chat("server",game,args)
 
+    def _delivering(self,handler,args):
+        return self._route_chat("delivery",handler,args)
+
     def _team_chat(self,recipient,args):
         return self._route_chat("squadra",recipient,args)
 
     def _chat_movie(self,movie,args):
         return self._route_chat("chat",movie,args)
 
+    def _ai_spawn(self,pawn,args):
+        # Count AI initialization events, including friendlies. Do not inspect
+        # the freshly constructed actor or retain it beyond the callback.
+        if self._frames.start is not None:
+            self._frames.ai_pending += 1
+
     def _injured(self,pawn,args):
         note = self.revive.on_injured(pawn)
+        if isinstance(note,str) and note:
+            self.log.info("BL2 Mod | "+note)
+
+    def _recovered(self,pawn,args):
+        note = self.revive.on_recovered(pawn)
+        if isinstance(note,str) and note:
+            self.log.info("BL2 Mod | "+note)
+
+    def _targeted(self,pawn,args):
+        note = self.revive.on_targeted(pawn)
         if isinstance(note,str) and note:
             self.log.info("BL2 Mod | "+note)
 
@@ -445,7 +523,9 @@ class Bridge:
                     self._performance(self._frames.report)
             except Exception:
                 # Missing monitor state must never close F8 or interrupt rendering.
+                observe_ai = self._frames.observe_ai
                 self._frames = _HostFrames()
+                self._frames.observe_ai = observe_ai
                 self.menu.host_frames = ""
         if not self.controls.opened:
             return
@@ -740,6 +820,8 @@ class Bridge:
             if reply.action=="party_tp":
                 status = ("ON" if reply.party_tp else "OFF") if reply.ok else "non confermato"
                 self.log.info("BL2 Mod | Teleport per tutti | "+status)
+            elif reply.action in ("commands_only","voice_muted"):
+                self.log.info("BL2 Mod | "+reply.message)
             elif reply.action=="assist_exit":
                 self.log.info("BL2 Mod | Viaggio con E | "+reply.message)
             elif reply.action=="station_exit":
@@ -760,6 +842,9 @@ class Bridge:
         state = self.menu.state
         enabled = bool(state and state.hosting is True and state.role in ("solo","host"))
         note = self.revive.update(self.sdk,enabled)
+        if note:
+            self.log.info("BL2 Mod | "+note)
+        note = self.voice.update(self._pc,self.runtime.voice_muted is True)
         if note:
             self.log.info("BL2 Mod | "+note)
         mark = self._frames.section(mark,"menu e rianimazione")

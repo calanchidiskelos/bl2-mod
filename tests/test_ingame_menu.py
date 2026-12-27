@@ -151,8 +151,8 @@ class NativeMenuTests(unittest.TestCase):
                 self.start(role,hosting=True,fifth=True)
                 self.display(self.m.select(4))
                 coop = self.display(self.m.select(3))
-                self.assertEqual(coop.buttons[2:],("Aggiorna stato","Teleport per tutti  ·  OFF"))
-                for text in ("chat","!tp ","!tp lista","!tp N","profilo server lo attiva all’avvio"):
+                self.assertEqual(coop.buttons[2:4],("Silenzia voce  ·  OFF","Teleport per tutti  ·  OFF"))
+                for text in ("chat","!tp ","!tp list","!tp quest","!tp team","!tp N","profilo server lo attiva all’avvio"):
                     self.assertIn(text,coop.tips[3])
                 self.request.assert_not_called()
                 self.m.select(3)
@@ -168,13 +168,53 @@ class NativeMenuTests(unittest.TestCase):
                 self.assertEqual(coop.buttons[3],"Teleport per tutti  ·  OFF")
                 self.assertEqual(coop.buttons[:2],("Host permanente  ·  ON","Quinto giocatore  ·  ON"))
 
-    def test_party_tp_guests_and_loading_players_cannot_enable_it(self):
+    def test_commands_only_f8_five_four_five_is_separate_from_teleport(self):
+        self.start("host",party_tp=True)
+        self.m.select(4)
+        coop = self.display(self.m.select(3))
+        self.assertEqual(coop.buttons[4],"Chat · Solo comandi  ·  OFF")
+        self.assertIn("!tp",coop.tips[4])
+        self.m.select(4)
+        self.request.assert_called_once_with("commands_only",True)
+        coop = self.display(self.answer("commands_only",commands_only=True,party_tp=True))
+        self.assertEqual(coop.buttons[4],"Chat · Solo comandi  ·  ON")
+        self.m.back()
+        self.assertIn("Chat solo comandi ON",self.click("Stato delle mod").message)
+        self.m.back()
+        self.click("Cooperativa","Chat · Solo comandi")
+        self.request.assert_called_with("commands_only",False)
+        coop = self.display(self.answer("commands_only",commands_only=False,party_tp=True))
+        self.assertEqual(coop.buttons[3],"Teleport per tutti  ·  ON")
+        self.assertEqual(coop.buttons[4],"Chat · Solo comandi  ·  OFF")
+        self.assertEqual(self.display(self.answer("tick",commands_only=True,party_tp=True)).title,"BL2 Mod")
+
+    def test_voice_f8_five_four_three_is_separate_from_text_and_teleport(self):
+        self.start("solo",commands_only=True)
+        self.m.select(4)
+        coop = self.display(self.m.select(3))
+        self.assertEqual(coop.buttons[2],"Silenzia voce  ·  OFF")
+        self.assertIn("chat vocale",coop.tips[2])
+        self.m.select(2)
+        self.request.assert_called_once_with("voice_muted",True)
+        coop = self.display(self.answer("voice_muted","solo",commands_only=True,voice_muted=True))
+        self.assertEqual(coop.buttons[2],"Silenzia voce  ·  ON")
+        self.assertEqual(coop.buttons[4],"Chat · Solo comandi  ·  ON")
+        self.m.back()
+        self.assertIn("Silenzia voce ON",self.click("Stato delle mod").message)
+        self.m.back()
+        self.click("Cooperativa","Silenzia voce")
+        self.request.assert_called_with("voice_muted",False)
+        coop = self.display(self.answer("voice_muted","solo",commands_only=True))
+        self.assertEqual(coop.buttons[2],"Silenzia voce  ·  OFF")
+
+    def test_guests_and_loading_players_cannot_enable_chat_or_teleport_controls(self):
         for role in ("guest","waiting"):
-            with self.subTest(role=role):
-                self.start(role)
-                page = self.click("Missioni e gestione","Cooperativa","Teleport per tutti")
-                self.assertEqual(page.title,"Non disponibile")
-                self.request.assert_not_called()
+            for label in ("Teleport per tutti","Chat · Solo comandi","Silenzia voce"):
+                with self.subTest(role=role,label=label):
+                    self.start(role)
+                    page = self.click("Missioni e gestione","Cooperativa",label)
+                    self.assertEqual(page.title,"Non disponibile")
+                    self.request.assert_not_called()
 
     def test_party_tp_state_change_invalidates_old_toggle(self):
         self.start(party_tp=True)

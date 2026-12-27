@@ -87,6 +87,29 @@ class HostFrameTests(unittest.TestCase):
         self.render(20)
         self.assertIsNone(frames.report)
 
+    def test_ai_spawns_distinguish_busiest_and_slowest_frame_and_reset(self):
+        frames = self.bridge._frames
+        frames.observe_ai = True
+        self.bridge._ai_spawn(None,None)
+        self.render()
+        for _ in range(8):
+            self.bridge._ai_spawn(None,None)
+        self.render(50)
+        for _ in range(2):
+            self.bridge._ai_spawn(None,None)
+        self.render(150)
+        for _ in range(490):
+            self.render(20)
+        self.assertEqual([frames.report[k] for k in ("ai_spawns","ai_spawn_peak","ai_spawn_slow")],
+                         [10,8,2])
+        self.measure()
+        # The last frame in measure starts the next interval.
+        self.assertEqual(frames.ai_total,0)
+
+    def test_ai_counts_absent_without_spawn_hook(self):
+        self.measure()
+        self.assertNotIn("ai_spawns",self.bridge._frames.report)
+
     def test_worst_frame_does_not_inherit_work_from_an_unrelated_peak(self):
         self.render()
         frames = self.bridge._frames

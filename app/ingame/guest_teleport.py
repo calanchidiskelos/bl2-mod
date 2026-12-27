@@ -11,15 +11,55 @@ from . import lobby
 from .coop import guest_pawn, valid_size
 
 
-_FILTERS = {"missioni":"objective","echo":"echo","stazioni":"fast","uscite":"exit","veicoli":"ride"}
-_COMMAND = re.compile(r"!tp(?: (aiuto|alleati(?: [12])?|(?:lista|"+"|".join(_FILTERS)
-                      +r")(?: [1-9][0-9]?)?|[1-9][0-9]{0,2}))?",re.ASCII|re.I)
+_FILTERS = {"quest":"objective","echo":"echo","fast":"fast","exit":"exit","ride":"ride"}
+_COMMAND = re.compile(r"!tp(?: (help|go|next|prev|team(?: [12])?|(?:list|"+"|".join(_FILTERS)
+                      +r")(?: [1-9][0-9]{0,2})?|[1-9][0-9]{0,2}))?",re.ASCII|re.I)
+_HELP = ("!tp go | !tp list | !tp quest | !tp team",
+         "!tp echo | !tp fast | !tp exit | !tp ride",
+         "!tp N | !tp next | !tp prev | !tp list 2")
 _TTL = 35.
 _PAGE = 2
+_LABELS = {"obiettivo attivo":"Objective", "consegna":"Turn in", "consegna missione":"Turn in quest",
+           "uscita":"Exit", "uscita a piedi":"Exit", "viaggio rapido":"Fast travel",
+           "echo perduta":"Lost ECHO","registrazione echo":"ECHO log","registratore echo":"ECHO recorder",
+           "appunti di tannis":"Tannis' notes","notiziario":"News"}
 _REPLIES = {
+    "wait":"Checking destination. Stand still on foot.",
+    "busy":"Host busy. Try again in a few seconds.",
+    "blocked":"Session changed. Use !tp list.",
+    "menu":"Close the menu and try again.",
+    "movie":"Wait for the cutscene to end.",
+    "inputs":"Wait for the game to unlock your controls.",
+    "duel":"Wait for the duel to end.",
+    "travel":"Game paused or changing maps. Please wait.",
+    "saving":"Saving. Try again in a few seconds.",
+    "trade":"Finish trading before teleporting.",
+    "injured":"Wait until you revive or respawn.",
+    "foot":"Exit your vehicle and stand on the ground.",
+    "moving":"Stand still on foot and try again.",
+    "expired":"Request expired. Try again.",
+    "selection":"Invalid or expired choice. Use !tp list.",
+    "changed":"Destination changed. Use !tp list.",
+    "empty":"No destinations here. Use !tp help.",
+    "first":"Already on the first page.",
+    "last":"Already on the last page.",
+    "alone":"No teammate standing still. Retry !tp team.",
+    "stale":"Teammate moved or left. Use !tp team.",
+    "near":"You are already near that teammate.",
+    "joined":"Teleported near your teammate.",
+    "scan":"Scan failed. Try again.",
+    "collision":"Destination blocked or out of reach.",
+    "weapon":"Equip a weapon and try again.",
+    "done":"Teleported.",
+    "adjusted":"Teleported to a clear spot nearby.",
+    "floor":"No safe spot near the marker. Move closer.",
+    "approach":"Near the marker. Continue on foot.",
+    "error":"Teleport unconfirmed. Check before retrying.",
+}
+_NOTES = {
     "wait":"Cerco le destinazioni. Resta fermo a piedi.",
     "busy":"Host occupato. Riprova fra qualche secondo.",
-    "blocked":"Partita o personaggio cambiato. Riprova con !tp lista.",
+    "blocked":"Partita o personaggio cambiato.",
     "menu":"BL2 segnala un menu aperto. Chiudilo e riprova.",
     "movie":"Scena di gioco in corso. Attendi la fine della scena.",
     "inputs":"BL2 ha bloccato i comandi. Riprova quando sono attivi.",
@@ -31,11 +71,13 @@ _REPLIES = {
     "foot":"Scendi dal veicolo e attendi di essere a terra.",
     "moving":"Ti sei mosso. Fermati a piedi e riprova.",
     "expired":"Richiesta scaduta. Riprova.",
-    "selection":"Selezione non valida o scaduta. Scrivi !tp lista.",
-    "changed":"Destinazione cambiata. Scrivi !tp lista.",
-    "empty":"Nessun arrivo in questa lista. Prova !tp aiuto.",
-    "alone":"Nessun compagno disponibile. Riprova con !tp alleati quando è fermo a piedi.",
-    "stale":"Il compagno si è mosso o non è più disponibile. Scrivi !tp alleati.",
+    "selection":"Selezione non valida o scaduta.",
+    "changed":"Destinazione cambiata.",
+    "empty":"Nessun arrivo in questa lista.",
+    "first":"Prima pagina già visualizzata.",
+    "last":"Ultima pagina già visualizzata.",
+    "alone":"Nessun compagno disponibile.",
+    "stale":"Il compagno si è mosso o non è più disponibile.",
     "near":"Sei già vicino a questo compagno.",
     "joined":"Teletrasporto eseguito vicino al compagno.",
     "scan":"Verifica delle destinazioni non riuscita. Riprova.",
@@ -46,9 +88,6 @@ _REPLIES = {
     "floor":"Nessun arrivo sicuro alla quota del rombo. Avvicinati a piedi e riprova.",
     "approach":"Arrivo verificato vicino al rombo. Prosegui a piedi.",
     "error":"Operazione non confermata. Controlla la partita prima di riprovare.",
-}
-_NOTES = {
-    **_REPLIES,
     "off":"Funzione disattivata.",
     "hook":"Errore nella lettura del comando.",
     "format":"Formato non riconosciuto.",
@@ -95,6 +134,24 @@ class Request:
     action: str
     kismet: tuple
     selected: tuple | _Ally = ()
+
+
+@dataclass(frozen=True)
+class _Page:
+    expires: float
+    host: tuple
+    choices: dict
+    kind: str
+    number: int
+    pages: int
+
+
+def _parse(text):
+    if (type(text) is str and len(text)<=32 and text.isascii()
+            and text.replace("\t"," ").isprintable()):
+        match = _COMMAND.fullmatch(" ".join(text.split()))
+        if match:
+            return (match[1] or "help").lower()
 
 
 def _xyz(vector):
@@ -239,7 +296,7 @@ def _allies(pc,owner):
             continue
         name = getattr(pri,"PlayerName","")
         clean = "".join(c for c in name[:64] if c.isalnum() or c in " ._-").strip()[:16] if type(name) is str else ""
-        yield (91 if host else number), ("Host "+clean if host else clean or "Alleato").strip(), token
+        yield (91 if host else number), ("Host "+clean if host else clean or "Teammate").strip(), token
 
 
 def _resolve(pc,owner,selected):
@@ -455,6 +512,7 @@ class Guests:
         self._off_reported = False
         self._probed = None
         self._arrivals = {}
+        self._sending = None
 
     def _move(self,pc,owner,pawn,job,spot):
         _ready(pc,owner,pawn,job)
@@ -536,9 +594,12 @@ class Guests:
         except Exception:
             self.note("probe_api")
 
+    @staticmethod
+    def is_command(text):
+        return _parse(text) is not None
+
     def inactive(self,text):
-        if (not self._off_reported and type(text) is str and len(text)<=32
-                and _COMMAND.fullmatch(" ".join(text.split()))):
+        if not self._off_reported and self.is_command(text):
             self._off_reported = True
             self.note("off")
 
@@ -550,14 +611,22 @@ class Guests:
         except Exception:
             pass
 
-    def _tell(self,pc,owner,message):
+    def is_reply(self,owner,text):
+        # Only trust our own synchronous delivery, never a prefix in player text.
+        return self._sending is not None and self._sending==(owner,text)
+
+    def tell(self,pc,owner,message):
         # Target the sender's controller only. Never broadcast through GameInfo.
         text = "BL2 Mod | "+message[:140]
+        previous = self._sending
         try:
+            self._sending = owner,text
             if owner.TeamMessage(pc.PlayerReplicationInfo,text,"Say",8.) is not False:
                 return True
         except Exception:
             pass
+        finally:
+            self._sending = previous
         try:
             if owner.ClientMessage(text,"Event",4.) is not False:
                 return True
@@ -567,14 +636,12 @@ class Guests:
         return False
 
     def _reply(self,pc,owner,reason):
-        if self._tell(pc,owner,_REPLIES[reason]):
+        if self.tell(pc,owner,_REPLIES[reason]):
             self.note(reason)
 
     def receive(self,get_pc,owner,text,session,submit):
-        if not session or type(text) is not str or len(text)>32 or not text.replace("\t"," ").isprintable():
-            return False
-        match = _COMMAND.fullmatch(" ".join(text.split()))
-        if not match:
+        action = _parse(text)
+        if not session or action is None:
             return False
         try:
             pc = get_pc()
@@ -600,6 +667,15 @@ class Guests:
             self.note("session")
             return False
         try:
+            if action=="help":
+                # Help does not require standing still, a scan, or a new selection.
+                pri = owner.PlayerReplicationInfo
+                if (lobby._identity(pc)[:4]==session[0] and pri in lobby._members(pc)
+                        and pri.Owner==owner and pri.bSaveGameLoaded):
+                    for line in _HELP:
+                        if not self.tell(pc,owner,line):
+                            break
+                return True
             snapshot = _check(pc,owner,session)
             if not snapshot:
                 self._reply(pc,owner,"blocked")
@@ -610,22 +686,24 @@ class Guests:
                 self._reply(pc,owner,"busy")
                 return True
             host,guest,origin = snapshot
-            action = (match[1] or "quick").lower()
-            self._lists = {k:v for k,v in self._lists.items() if v[0]>now and v[1]==host}
-            if action=="aiuto":
-                for line in ("!tp lista | !tp missioni | !tp echo",
-                             "!tp uscite | !tp stazioni | !tp veicoli",
-                             "!tp alleati | !tp lista 2 | !tp N"):
-                    if not self._tell(pc,owner,line):
-                        break
-                return True
+            self._lists = {k:v for k,v in self._lists.items() if v.expires>now and v.host==host}
+            if action in ("next","prev"):
+                page = self._lists.get(guest)
+                if page is None:
+                    self._reply(pc,owner,"selection")
+                    return True
+                target = page.number+(1 if action=="next" else -1)
+                if not 1<=target<=page.pages:
+                    self._reply(pc,owner,"first" if target<1 else "last")
+                    return True
+                action = f"{page.kind} {target}"
             selected = ()
             options = self._lists.pop(guest,None)
             if action.isdecimal():
-                if options is None or int(action) not in options[2]:
+                if options is None or int(action) not in options.choices:
                     self._reply(pc,owner,"selection")
                     return True
-                selected = options[2][int(action)]
+                selected = options.choices[int(action)]
             queued = submit(Request(session,now,host,guest,origin,action,_kismet(pc,owner),selected))
             if not queued:
                 # Only an explicit queue rejection permits retry. Keep the
@@ -677,7 +755,7 @@ class Guests:
                     return self._reply(pc,owner,"changed")
             ready.sort(key=lambda p:(p.category!="objective",p.distance,p.key))
             objectives = [p for p in ready if p.category=="objective"]
-            if job.action=="quick" and len(objectives)==1:
+            if job.action=="go" and len(objectives)==1:
                 ready = objectives
             elif not job.selected:
                 return self._offer(pc,owner,job,ready)
@@ -801,7 +879,11 @@ class Guests:
             if category and p.category!=category:
                 continue
             number = i if i<91 else i+4  # Never use a teammate's number for a map point.
-            label = "".join(c for c in p.label if c.isalnum() or c in " .,-'()").strip() or p.kind
+            if number>999:
+                break  # Only offer numbers that the command grammar accepts.
+            # Translate the mod's prefixes and fallbacks. Keep game-localized titles.
+            title = " ".join(_LABELS.get(part.casefold(),part) for part in p.label.split(" · "))
+            label = "".join(c for c in title if c.isalnum() or c in " .,-'()").strip() or "Target"
             if len(label)>25:
                 label = label[:16]+"…"+label[-8:]
             prefix = "~ " if p.probe else ""
@@ -810,24 +892,24 @@ class Guests:
     def _offer(self,pc,owner,job,points):
         # BL2 shows six chat messages. Leave room for the command and wrapping.
         kind,_,arg = job.action.partition(" ")
-        if kind=="quick":
-            kind = "lista"
+        if kind=="go":
+            kind = "list"
         page = int(arg or 1)
         start = (page-1)*_PAGE
-        rows = (sorted(_allies(pc,owner)) if kind=="alleati"
+        rows = (sorted(_allies(pc,owner)) if kind=="team"
                 else list(self._map_rows(job,points,kind)))
         if not rows:
-            return self._reply(pc,owner,"alone" if kind=="alleati" else "empty")
+            return self._reply(pc,owner,"alone" if kind=="team" else "empty")
         pages = (len(rows)+_PAGE-1)//_PAGE
         if page>pages:
-            return self._tell(pc,owner,f"Pagina assente. Riparti da !tp {kind}.")
+            return self.tell(pc,owner,f"No such page. Use !tp {kind}.")
         more = f" | !tp {kind} {page+1}" if page<pages else ""
-        if not self._tell(pc,owner,f"{page}/{pages} | !tp N (35s){more} | !tp aiuto"):
+        if not self.tell(pc,owner,f"{page}/{pages} | !tp N (35s){more} | !tp help"):
             return
         options = {}
         for number,label,token in rows[start:start+_PAGE]:
-            if not self._tell(pc,owner,f"{number} - {label}"):
+            if not self.tell(pc,owner,f"{number} - {label}"):
                 return
             options[number] = token
-        self._lists[job.guest] = (monotonic()+_TTL,job.host,options)
+        self._lists[job.guest] = _Page(monotonic()+_TTL,job.host,options,kind,page,pages)
         self.note("list")

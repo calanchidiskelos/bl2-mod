@@ -156,7 +156,7 @@ class Menu:
     @staticmethod
     def _stamp(s):
         return (s.role,s.character,s.farm,s.farm_warning,s.gate,s.missions,s.single,s.escape,
-                s.exit_key,s.robot,s.hosting,s.fifth,s.dialog_skip,s.party_tp)
+                s.exit_key,s.robot,s.hosting,s.fifth,s.dialog_skip,s.party_tp,s.commands_only,s.voice_muted)
 
     def home(self):
         self.close()
@@ -249,7 +249,7 @@ class Menu:
             "Visualizza le offerte, cerca le missioni ignote o attiva l’accettazione durante i dialoghi.",
             "Controlla le mod attive, le fonti del bottino e le ultime operazioni.",
             "Disattiva le modifiche in corso. Le missioni già accettate restano nel diario.",
-            "Gestisci l’host permanente, il quinto posto e il teletrasporto degli ospiti via chat.",
+            "Gestisci l’host permanente, il quinto posto, il teleport degli ospiti e la chat.",
             "Salta le battute dei personaggi e le comunicazioni ECHO durante il gioco. I filmati restano attivi."))
 
     def _coop(self):
@@ -259,22 +259,29 @@ class Menu:
             "Solo l’host può attivare le mod. Il quinto posto è sperimentale.",[
             ("Host permanente  ·  "+_flag(s.hosting),partial(self._instant,"hosting",not s.hosting,self._coop)),
             ("Quinto giocatore  ·  "+_flag(s.fifth),partial(self._instant,"fifth",not s.fifth,self._coop)),
-            ("Aggiorna stato",partial(self._request,"status",then=self._coop)),
-            ("Teleport per tutti  ·  "+_flag(s.party_tp),partial(self._instant,"party_tp",not s.party_tp,self._coop))
+            ("Silenzia voce  ·  "+_flag(s.voice_muted),partial(self._instant,"voice_muted",not s.voice_muted,self._coop)),
+            ("Teleport per tutti  ·  "+_flag(s.party_tp),partial(self._instant,"party_tp",not s.party_tp,self._coop)),
+            ("Chat · Solo comandi  ·  "+_flag(s.commands_only),
+             partial(self._instant,"commands_only",not s.commands_only,self._coop))
         ],self._more,tips=(
             "Lascia BL2 aperto e l’host al sicuro. Attiva il raduno per un giocatore e i backup periodici. Danni normali.",
             "Prova sperimentale. Attiva prima degli inviti. In cinque sono possibili errori nell’interfaccia o arresti del gioco.",
-            "Rileggi lo stato delle opzioni. In cinque il moltiplicatore di Nemici e bottino arriva a ×7.",
-            "In chat usa !tp lista per le mete, !tp alleati per i compagni, !tp aiuto per i filtri. "
-            "!tp N sceglie il numero N. Il profilo server lo attiva all’avvio."))
+            "Chiede a BL2 di silenziare la chat vocale per la squadra. Il profilo server lo richiede all’avvio. "
+            "La musica e i dialoghi restano attivi.",
+            "In chat usa !tp per la guida, !tp list per le mete, !tp quest per gli obiettivi e !tp team per i compagni. "
+            "!tp N sceglie il numero N. Il profilo server lo attiva all’avvio.",
+            "Filtra i messaggi di testo del gruppo. Restano i comandi !tp se Teleport per tutti è attivo. "
+            "Il profilo server attiva il filtro all’avvio."))
 
     def _status(self):
         s = self.state
-        text = (self._who()+f"\nNemici e bottino ×3 {_farm_flag(s)}   ·   Raduno con un giocatore {_flag(s.gate)}"
+        text = (self._who()+f"   ·   Silenzia voce {_flag(s.voice_muted)}"
+                f"\nNemici e bottino ×3 {_farm_flag(s)}   ·   Raduno con un giocatore {_flag(s.gate)}"
                 f"   ·   Teleport per tutti {_flag(s.party_tp)}"
                 f"\nMissioni automatiche {_flag(s.missions)}   ·   Viaggio con E {_flag(s.exit_key)}"
                 f"   ·   Salta dialoghi {_flag(s.dialog_skip)}"
-                f"\nDeathtrap {_flag(s.robot==_ROBOT)}   ·   "+(s.robot.label() if s.robot else "Non rilevato"))
+                f"\nDeathtrap {_flag(s.robot==_ROBOT)}   ·   "+(s.robot.label() if s.robot else "Non rilevato")
+                +f"   ·   Chat solo comandi {_flag(s.commands_only)}")
         return self._page("Stato delle mod",text,[
             ("Aggiorna",partial(self._request,"status",then=self._status)),
             ("Resoconto delle mod",self._notes),("Ultime operazioni",self._history),
@@ -313,7 +320,8 @@ class Menu:
 
     def _denied(self,action,value):
         if action in ("stop","stop_escape") or (not value and action in (
-                "farm","missions","gate","exit_key","hosting","fifth","dialog_skip","party_tp")):
+                "farm","missions","gate","exit_key","hosting","fifth","dialog_skip","party_tp",
+                "commands_only","voice_muted")):
             return ""
         role = self.state.role
         if role=="guest":

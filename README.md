@@ -1,10 +1,10 @@
-# BL2 Mod Server 0.8.34
+# BL2 Mod Server 0.8.36
 
-Menu interno sperimentale per **Borderlands 2 su Steam, Windows, build 9218157**. Sul PC che ospita la partita usa **BL2 Mod Server 0.8.34**. Per l’installazione standard sul PC di gioco resta disponibile la **0.8.11**. Le due versioni hanno strumenti di aggiornamento separati.
+Menu interno sperimentale per **Borderlands 2 su Steam, Windows, build 9218157**. Sul PC che ospita la partita usa **BL2 Mod Server 0.8.36**. Per l’installazione standard sul PC di gioco resta disponibile la **0.8.11**. Le due versioni hanno strumenti di aggiornamento separati.
 
 ## Server su un secondo PC
 
-**BL2-Mod-Server-0.8.34.exe** installa le mod e controlla la partita. Lascia aperti Steam, la sessione Windows, il Monitor e BL2 sul server. Puoi scollegare il desktop remoto e spegnere il PC da cui giochi. Il personaggio dell’host occupa un posto e resta vulnerabile. Lascialo al sicuro.
+**BL2-Mod-Server-0.8.36.exe** installa le mod e controlla la partita. Lascia aperti Steam, la sessione Windows, il Monitor e BL2 sul server. Puoi scollegare il desktop remoto e spegnere il PC da cui giochi. Il personaggio dell’host occupa un posto e resta vulnerabile. Lascialo al sicuro.
 
 ### Avvio in background
 
@@ -43,6 +43,8 @@ Se premi **Continua** a mano, il monitor può riconoscere la partita solo nella 
 
 ### Mod automatiche sul server
 
+Il Monitor, l'updater e la mod in gioco escludono le funzioni del vecchio editor che scrivevano sul pacchetto di Gaige. Il server installa i propri componenti separatamente e lascia intatti l'eseguibile e i pacchetti originali di BL2. Alcune funzioni, tra cui il quinto posto, il viaggio rapido e i filtri del bottino, modificano parametri della sessione in memoria. BL2 continua a salvare normalmente equipaggiamento e progressi di missione.
+
 - **Host permanente**, **quinto posto sperimentale** e **Nemici e bottino** si attivano insieme all’accettazione delle secondarie nei dialoghi dell’host. Con il primo ospite si aggiungono **Raduno con un giocatore** e **Viaggio con E**. Deathtrap resta spento. Anche **Teleport per tutti** parte in automatico, già con il solo host. F7, T e sblocco restano azioni locali.
 - **Salta dialoghi** parte disattivato a ogni avvio e il monitor lo lascia spento anche durante il recupero delle mod. Solo **F8 → 5 → 5** lo attiva per la sessione corrente. Se attivo, chiede a BL2 di terminare le battute riconosciute, comprese quelle ECHO. I filmati restano attivi. **F8 → 5 → 2 → Resoconto delle mod** mostra le richieste inviate. Le missioni in dialogo sono una funzione separata.
 - Se le voci mancano con **Salta dialoghi OFF**, controlla sul PC di gioco il volume dei dialoghi e i sottotitoli. Su Steam verifica anche **Borderlands 2 → Proprietà → Generali → Opzioni di avvio**. Il parametro `-nosound` disattiva l’audio sul PC dove viene usato. Per verificare il suo effetto sulla cooperativa, riavvia l’host senza quel parametro e confronta una nuova battuta di missione sul PC ospite.
@@ -60,6 +62,7 @@ Per controllare gli scatti apri **Prestazioni** nel monitor. Con **Host permanen
 
 - La CPU totale e quella del gioco e la memoria disponibile vengono campionate ogni secondo. Per BL2 il 100% equivale a un processore logico occupato. Nello storico trovi i massimi della CPU e il minimo della RAM disponibile per intervallo.
 - Le segnalazioni evidenziano fotogrammi oltre 100 ms, media sotto 30 FPS, CPU totale dal 90%, RAM disponibile sotto 1 GiB, picchi dei controlli periodici o del bottino da 8 ms, cicli in background da 250 ms e ping stimato degli ospiti da 150 ms. Il trattino indica una misura assente. Il ping usa il dato replicato da [UE3](https://wiki.beyondunreal.com/UE3%3APlayerReplicationInfo_%28UDK%29).
+- Se BL2 espone l’evento di inizializzazione delle IA, lo storico riporta quante IA hanno iniziato l’attività durante il campione, il massimo per fotogramma e il numero nel fotogramma più lento. Il conteggio include anche alleati e personaggi caricati con la zona. Un picco suggerisce un intervallo da controllare, senza dimostrare la causa di uno scatto.
 - Alla fine di ogni riga trovi i millisecondi dedicati ai controlli e al bottino durante il fotogramma più lento. Se un controllo ha richiesto almeno 1 ms, compare anche il nome di quello più lungo su quel fotogramma. I massimi dei dieci secondi possono riferirsi ad altri momenti. Durante i caricamenti le misure di rete e i giocatori non confermati restano vuoti.
 - Se scatta solo l’IA, confronta l’orario con FPS dell’host, carico CPU, IA e ping. I picchi nello stesso intervallo sono indizi. Il monitor non misura i tempi interni dell’IA, la perdita di pacchetti o gli FPS del PC ospite.
 - Il monitor mostra gli ultimi 100 intervalli. Conserva solo sul server due registri da massimo 1 MiB ciascuno, `%LOCALAPPDATA%\BL2 Mod\Server\prestazioni.log` e `prestazioni-precedenti.log`, senza nomi o identificativi di giocatori.
@@ -88,10 +91,10 @@ Il monitor raggruppa gli avvisi ripetuti e usa testi predefiniti. La chat non co
 
 ### Aggiornare il monitor da GitHub
 
-1. Scarica [Updater-Server.exe](https://github.com/calanchidiskelos/bl2-mod/releases/download/server-v0.8.34/Updater-Server.exe) una volta sul PC host. Tienilo nella stessa cartella di **BL2-Mod-Server-0.8.34.exe** e conserva i nomi originali. Se manca il monitor, puoi scaricarlo anche da una cartella vuota con il solo updater.
+1. Scarica [Updater-Server.exe](https://github.com/calanchidiskelos/bl2-mod/releases/download/server-v0.8.36/Updater-Server.exe) una volta sul PC host. Tienilo nella stessa cartella di **BL2-Mod-Server-0.8.36.exe** e conserva i nomi originali. Se manca il monitor, puoi scaricarlo anche da una cartella vuota con il solo updater.
 2. Apri **Updater-Server.exe**. Il controllo usa il profilo GitHub CLI del PC host con accesso al repository privato. Per accedere, apri un nuovo terminale sul server e usa [gh auth login](https://cli.github.com/manual/gh_auth_login) con `gh auth login --hostname github.com --web`. In alternativa seleziona **Usa token temporaneo** e inserisci sul server un token GitHub fine-grained limitato a `calanchidiskelos/bl2-mod`, con **Contents** in sola lettura. Premi **Verifica**. L’updater tiene il token in memoria per questa operazione. Evita di condividere il token o di salvarlo nella cartella del programma.
 3. Confronta la versione locale con quella disponibile. **Aggiorna** scarica il nuovo monitor accanto al precedente, verifica dimensioni e SHA-256 e conserva gli altri file. Questo passaggio si può fare anche durante una partita. Il controllo parte solo quando apri l’updater o premi **Verifica**.
-4. Quando puoi interrompere la sessione, salva e chiudi BL2 sul server e chiudi il vecchio monitor. Premi **Apri monitor**. Se necessario, conferma **Aggiorna BL2 Mod** per aggiornare anche i file della mod in Steam. Il personaggio rimane abbinato. Quando la finestra **Server 0.8.34** indica **BL2 Mod verificato**, puoi premere **Avvia host**.
+4. Quando puoi interrompere la sessione, salva e chiudi BL2 sul server e chiudi il vecchio monitor. Premi **Apri monitor**. Se necessario, conferma **Aggiorna BL2 Mod** per aggiornare anche i file della mod in Steam. Il personaggio rimane abbinato. Quando la finestra **Server 0.8.36** indica **BL2 Mod verificato**, puoi premere **Avvia host**.
 
 Lo stesso repository privato ospita due tipi di release. Per pubblicare un aggiornamento del monitor compila con `python build_setup.py --server percorso-archivio-willow2 cartella-output` e `python build_setup.py --server-updater cartella-output`. Dopo i test crea una release stabile **senza contrassegnarla come ultima** (`--latest=false`) con tag `server-vX.Y.Z`, file `BL2-Mod-Server-X.Y.Z.exe` e `Updater-Server.exe`. L’updater sceglie la versione server stabile più alta. La release più recente per **Updater.exe** sul PC di gioco mantiene il tag `vX.Y.Z` e i suoi pacchetti separati. I singoli commit e le bozze non attivano aggiornamenti.
 
@@ -129,7 +132,7 @@ Le mod partono **OFF**. Premi il numero accanto a una voce per attivarla, disatt
 
 F8 usa la freccia di Windows quando è visibile. Quando BL2 la nasconde, muovendo il mouse compare una freccia bianca con bordo scuro nel pannello. Il pannello usa il carattere dei sottotitoli da 33 pixel ridotto alla dimensione della voce. Se manca, prova il font dell’HUD e limita l’ingrandimento dei caratteri di riserva. Le dimensioni dei sottotitoli e dell’interfaccia del gioco restano invariate.
 
-- **Nemici e bottino ×3** aumenta i nemici comuni e le varianti, aggiunge estrazioni di equipaggiamento e raccoglie le risorse compatibili. Nella 0.8.11 il filtro dal blu in su comprende le armi. Sul server 0.8.34 le armi possono essere anche bianche o verdi. Il profilo è fisso. Le vecchie preferenze del programma desktop vengono ignorate.
+- **Nemici e bottino ×3** aumenta i nemici comuni e le varianti, aggiunge estrazioni di equipaggiamento e raccoglie le risorse compatibili. Nella 0.8.11 il filtro dal blu in su comprende le armi. Sul server 0.8.36 le armi possono essere anche bianche o verdi. Il profilo è fisso. Le vecchie preferenze del programma desktop vengono ignorate.
 - **Raduno con un giocatore** si attiva con **F8 → 2** dall’host in gruppi da 2 a 4, oppure da 5 con il quinto posto attivo. Con ON basta un giocatore. Con OFF servono tutti. Se l’host o un compagno è già dentro, la mod chiede una volta a BL2 di ricontrollare l’ingresso nei punti compatibili. Se un compagno è fuori e il gioco prevede la disattivazione all’uscita, OFF fa ricontrollare anche il pulsante già abilitato. Le fasi già avviate restano attive. In pausa, riprendi entro 30 secondi. Durante la guida la ricerca dei nuovi punti si sospende. Al cambio di mappa la mod attende fino a un minuto e verifica di nuovo l’host e la zona. Se perde l’host o la sessione, si disattiva e indica il motivo nel pannello.
 - **Deathtrap** porta a ×100 salute e danni dalla prossima evocazione. La velocità rimane normale. Serve Gaige nella squadra e il file originale di Deathtrap.
 
@@ -144,6 +147,8 @@ In **Strage di banditi**, se attivi il raduno dopo un ingresso rifiutato, BL2 Mo
 | 5 con quinto posto attivo | ×7 | 7 |
 
 La mod applica il moltiplicatore agli incontri comuni riconosciuti, anche misti con Badass. Esclude boss, unici e incontri di missione riconosciuti. Il gioco può limitare i nemici simultanei, gli spazi delle casse e le rarità disponibili al livello corrente. Aumentare sia i nemici sia le estrazioni può generare molto bottino e ridurre le prestazioni.
+
+**Rinforzi graduali sul server.** Il moltiplicatore aumenta il limite totale di ciascun gruppo compatibile. La quota di nemici simultanei parte da quella di BL2. A gruppo attivo e con i posti occupati, la mod apre al massimo un posto aggiuntivo per controllo, a distanza di almeno un secondo. Un controllo in ritardo non accumula posti arretrati. BL2 conserva le proprie ondate, i passaggi fra calma e allerta e la scelta dei punti di comparsa. Più gruppi possono attivarsi insieme.
 
 Durante un cambio mappa, **IN ATTESA** indica che BL2 Mod aspetta la nuova zona per un massimo di un minuto. Il pannello mostra **PARZIALE** quando una funzione è inattiva e indica quale. In quel caso controlla il resoconto prima di spegnere e riaccendere la mod. Se il ripristino risulta incompleto, riavvia BL2.
 
@@ -211,6 +216,14 @@ Le tabelle condivise modificate dall’host si applicano anche se il colpo final
 
 ## Cooperativa sperimentale
 
+### Chat della partita
+
+Il profilo del server abilita **Solo comandi** e **Silenzia voce** all’avvio. Le opzioni sono indipendenti dal teleport e si gestiscono dal menu **F8 → 5 → 4**.
+
+- **3 · Silenzia voce** chiede a BL2 di filtrare la voce fra i partecipanti alla partita. La mod controlla gli ingressi ogni due secondi e rispetta i silenziamenti personali. Il registro dell’host indica quando il filtro è confermato nelle liste del gioco. La verifica della voce fra due ospiti richiede una prova in cooperativa. Microfono di Windows, chat esterne, dialoghi e altri suoni restano invariati.
+- **4 · Teleport per tutti** permette agli ospiti di usare i comandi qui sotto.
+- **5 · Chat solo comandi** blocca l’inoltro dei messaggi di chat generale e di squadra. Chi invia testo libero o un comando errato riceve in privato «Commands only. Type !tp for help.» al massimo una volta ogni 15 secondi. L’ospite potrebbe vedere il proprio testo sullo schermo. Le risposte della mod e gli avvisi del gioco restano attivi. La mod non registra il contenuto dei messaggi. Se il teleport è spento, il filtro continua a bloccare il testo libero.
+
 ### Teleport per tutti, senza installazione sugli ospiti
 
 Sul server **Avvia host** attiva **Teleport per tutti** dopo la verifica del personaggio e di **Host permanente**, sia in **Solo amici online** sia in **Pubblica online**. Gli ospiti possono usare la chat senza installare mod. **F8 → 5 → 4 → 4** permette di spegnerlo. Il cambio mappa rispetta questa scelta. La scelta resta valida fino al prossimo avvio del profilo. Anche **Disattiva tutto** lo spegne. Se avvii il gioco senza profilo server, l’opzione parte disattivata. F7 e T restano comandi locali dell’host. Durante un caricamento, **Host permanente** può conservare la scelta fino a 60 secondi. I comandi riprendono dopo la verifica della stessa sessione. Richiedi un nuovo elenco dopo il cambio di mappa.
@@ -219,22 +232,23 @@ Fermati a piedi e scrivi nella chat normale di BL2. Ogni comando riguarda solo c
 
 | Comando dell’ospite | Effetto |
 | --- | --- |
-| `!tp` | Se il rombo verificato è uno solo, salta subito. Negli altri casi chiedi l’elenco delle destinazioni disponibili. |
-| `!tp aiuto` | Riepiloga i comandi e i filtri in tre messaggi privati. |
-| `!tp lista` | Mostra due mete della mappa per pagina. La prima riga indica la pagina corrente e il comando successivo. |
-| `!tp missioni` | Mostra solo gli obiettivi di missione. |
+| `!tp go` | Se il rombo verificato è uno solo, salta subito. Altrimenti mostra le destinazioni disponibili. |
+| `!tp` o `!tp help` | Riepiloga i comandi e i filtri in tre messaggi privati. |
+| `!tp list` | Mostra due mete della mappa per pagina. La prima riga indica la pagina corrente e il comando successivo. |
+| `!tp quest` | Mostra solo gli obiettivi di missione. |
 | `!tp echo` | Mostra solo le registrazioni ECHO riconosciute e raggiungibili. |
-| `!tp uscite` | Mostra solo le uscite a piedi. |
-| `!tp stazioni` | Mostra solo le stazioni di viaggio rapido. |
-| `!tp veicoli` | Mostra solo i terminali dei veicoli. |
-| `!tp alleati` | Elenca solo i compagni fermi e a piedi. L’host ha il numero 91, gli altri alleati i numeri da 92 a 94. |
+| `!tp exit` | Mostra solo le uscite a piedi. |
+| `!tp fast` | Mostra solo le stazioni di viaggio rapido. |
+| `!tp ride` | Mostra solo i terminali dei veicoli. |
+| `!tp team` | Elenca solo i compagni fermi e a piedi. L’host ha il numero 91, gli altri alleati i numeri da 92 a 94. |
 | `!tp 91` | Se l’host è nell’ultimo elenco, cerca terreno libero accanto a lui. Per un altro compagno usa il numero indicato nell’elenco. |
-| `!tp lista 2` | Mostra la seconda pagina. Puoi indicare la pagina anche dopo un filtro, per esempio `!tp echo 2` o `!tp alleati 2`. |
+| `!tp next` o `!tp prev` | Scorre le pagine mantenendo il filtro corrente. |
+| `!tp list 2` | Mostra la seconda pagina. Puoi indicare la pagina anche dopo un filtro, per esempio `!tp echo 2` o `!tp team 2`. |
 | `!tp 2` | Seleziona il numero 2 nell’ultima pagina ricevuta. La scelta è personale, vale 35 secondi e si usa una volta. Se l’host è occupato, riprova con lo stesso numero entro la scadenza originale. |
 
 Ogni pagina occupa al massimo tre dei sei messaggi visibili in chat. I filtri mantengono i numeri della lista generale. Puoi selezionare solo le due mete mostrate nell’ultima pagina. Se la disponibilità cambia, richiedi un nuovo elenco. I numeri dal 91 al 94 sono riservati ai compagni.
 
-In **!tp missioni** il simbolo **~** indica un rombo senza un punto di arrivo già verificato. Selezionalo con un’arma equipaggiata. Su tutte le mappe la mod cerca fino a 32 posizioni vicino all’altezza del rombo, entro un breve limite di tempo. Controlla il terreno e lo spazio per il personaggio ed evita di saltare oltre gli eventi di missione rilevati. Se non trova un arrivo adatto, resti dove sei. La ricerca riguarda gli obiettivi ordinari compatibili e non garantisce l’accesso a ogni rombo.
+In **!tp quest** il simbolo **~** indica un rombo senza un punto di arrivo già verificato. Selezionalo con un’arma equipaggiata. Su tutte le mappe la mod cerca fino a 32 posizioni vicino all’altezza del rombo, entro un breve limite di tempo. Controlla il terreno e lo spazio per il personaggio ed evita di saltare oltre gli eventi di missione rilevati. Se non trova un arrivo adatto, resti dove sei. La ricerca riguarda gli obiettivi ordinari compatibili e non garantisce l’accesso a ogni rombo.
 
 Resta fermo durante il controllo. Dopo un cambio di mappa la mod distingue gli indicatori rimasti attivi da un filmato ancora in corso. La risposta indica se BL2 segnala un menu, un duello, un caricamento o un blocco dei comandi.
 
@@ -246,7 +260,11 @@ L’host calcola gli arrivi nella mappa corrente e ricontrolla personaggio, live
 
 ### Lotta per la vita
 
-Con **Host permanente** attivo, sulla definizione standard del giocatore la mod porta la velocità base da 150 a 440, consente lo scatto e riduce il tempo di rianimazione da 5 a 2,5 secondi. Disattiva l’accovacciamento forzato e, se il personaggio resta accovacciato senza un comando del giocatore, prova una volta a rialzarlo. BL2 verifica lo spazio disponibile. L’ospite senza mod può avere ancora vincoli locali sulla postura o sul movimento. Restano invariati il dissanguamento, le regole di Seconda vita e la rigenerazione di salute e scudo. Disattivando Host permanente la mod ripristina i parametri che ha cambiato.
+Con **Host permanente** attivo, la velocità di Lotta per la vita rimane quella definita da BL2. Quando il giocatore a terra può muoversi, la mod chiede al gioco di aggiungere un modificatore personale a `FootSpeed`. Se la base è 150, il bonus aggiunge 290 prima delle percentuali. Se la base è ancora 440 ma il gioco ha ridotto la velocità corrente a 150, un modificatore neutro chiede di ricalcolare i bonus attivi. In questo modo una base di 440 con un bonus attivo del 25% produce 550, in assenza di altri effetti. Con una base sconosciuta la mod si astiene.
+
+La mod toglie solo il proprio modificatore quando il giocatore si rialza, muore o lascia la partita e quando si disattiva Host permanente. Scudi, penalità e abilità seguono le regole di BL2, anche se un effetto termina mentre il giocatore è a terra. Il gioco può sospendere alcune abilità. La mod non le riattiva. Per il giocatore a terra nella modalità standard il server prova ad aggiungere un permesso temporaneo per le granate solo in assenza di bonus o penalità sullo stesso attributo. Alla fine rimuove il proprio permesso. La mod non simula comandi e non assegna abilità. Il gioco dell’ospite può impedire localmente salto, corsa e lancio di granate prima di inviare i comandi al server.
+
+Restano temporanee in memoria tre impostazioni della definizione standard condivisa. La mod richiede lo scatto sull’host, disattiva l'accovacciamento forzato e riduce la rianimazione da 5 a 2,5 secondi. Se il giocatore resta accovacciato senza un suo comando, la mod prova una volta a rialzarlo. BL2 verifica lo spazio disponibile. Disattivando Host permanente la mod ripristina solo i parametri ancora di sua competenza.
 
 Apri **F8 → 5 → 4** dopo aver caricato la mappa. Per una prova manuale con la versione standard puoi usare **Solo invito** e invitare gli amici dopo aver scelto le opzioni. Sul server, **Pubblica online** permette anche a chi non è tra gli amici di unirsi alla partita. Con **Solo amici online** l’accesso è limitato agli amici. L’host attiva le mod e conserva l’uso esclusivo del teletrasporto con F7, F8 o T. La scelta **Pubblica online all’avvio** nel Monitor è facoltativa e disattivata in origine.
 
@@ -262,7 +280,7 @@ Lascia BL2 aperto, fuori dai menu e con il personaggio al sicuro. L’host parte
 
 ### 2 · Quinto giocatore
 
-L’host richiede a BL2 un solo posto aggiuntivo per questa partita. **Limite locale 5** indica il valore letto nel gioco. L’accesso tramite Steam o SHiFT richiede una prova reale e può ancora essere rifiutato. Usa **Aggiorna stato** per verificare se BL2 rileva tutti e cinque. Il quinto partecipante può occupare una squadra separata. Il quinto posto vuoto non aumenta i moltiplicatori.
+L’host richiede a BL2 un solo posto aggiuntivo per questa partita. **Limite locale 5** indica il valore letto nel gioco. L’accesso tramite Steam o SHiFT richiede una prova reale e può ancora essere rifiutato. Riapri **Cooperativa** con **F8 → 5 → 4** per verificare se BL2 rileva tutti e cinque. Il quinto partecipante può occupare una squadra separata. Il quinto posto vuoto non aumenta i moltiplicatori.
 
 Oltre i quattro giocatori possono verificarsi problemi con l’interfaccia, le abilità di squadra, gli inviti o la stabilità. Prova prima in una zona tranquilla, fuori dalle arene e senza duelli. Verifica una raccolta, un raduno e un cambio zona prima di proseguire una missione importante. Se si verifica un problema, torna a quattro e spegni il quinto posto. Se lo spegni in cinque, il ripristino attende l’uscita di un giocatore. La mod non espelle nessuno.
 

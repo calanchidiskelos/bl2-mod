@@ -41,6 +41,8 @@ _BANDITS = {
 }
 _LIMITS = (0x250, 0x1F4, 0x1F8, 0x270)
 _RESCAN = 20.
+_SLOT_INTERVAL = 1.
+_MEMBER_LIMIT = 128
 _OFF = "Moltiplicatore disattivato."
 _STALE = "La partita o i gruppi sono cambiati. Riprova in singolo o come host."
 _LAYOUT = "Struttura dei gruppi non riconosciuta. Moltiplicatore sospeso."
@@ -263,7 +265,7 @@ def _group(f, den, player, randomize, *, enabled=True):
     if _RAKK.fullmatch(path):
         _check(balances[0][1] == "Rakk")
     known = {bal for bal, _ in balances}
-    for member in f.rows(den, _DEN, "SpawnedDenMembers", 128):
+    for member in f.rows(den, _DEN, "SpawnedDenMembers", _MEMBER_LIMIT):
         if member:
             _check(_kind(s, member) == "WillowAIPawn" and s._uint(member + 0xE0) == world
                    and s._uint(member + 0x680) in known
@@ -283,7 +285,7 @@ def _baseline(f, group):
     total, normal, threatened, active = caps
     spawned = s._uint(den + f.counter("NumTotalActors"))
     live_count = s._uint(den + f.counter("NumActiveActors"))
-    _check(2 <= total <= 128 and max(normal, threatened) <= 128
+    _check(2 <= total <= 128 and max(normal, threatened) <= _MEMBER_LIMIT
            and max(normal, threatened) > 0 and active in (normal, threatened)
            and live_count <= spawned < total)
     return caps
@@ -295,6 +297,7 @@ class _Record:
     original: tuple
     applied: list = field(init=False)
     active_base: int = field(init=False)
+    next_slot: float | None = field(default=None, init=False)
 
     def __post_init__(self):
         # Track each field separately, including a half-completed resize. The
@@ -319,10 +322,31 @@ class _Record:
         living = f.s._uint(self.group.den + f.counter("NumActiveActors"))
         _check(living <= spawned <= self.applied[0])
         total, normal, threatened, _ = self.original
-        # Never lower the active mod's total below the number already spawned.
-        # Do not touch the live actors or either game-owned counter.
-        return [max(spawned,total*multiplier),normal*multiplier,
-                threatened*multiplier,self.active_base*multiplier]
+        # Only the encounter budget scales immediately. A smaller party cannot
+        # undo previous spawns. Never change the actors or either native counter.
+        budget = max(spawned,total*multiplier)
+        active = self.applied[3]
+        extra = active - self.active_base
+        if not living or not active:
+            self.next_slot = None
+            extra = 0
+        elif self.next_slot is None:
+            self.next_slot = monotonic()+_SLOT_INTERVAL
+        elif living>=active and spawned<budget and monotonic()>=self.next_slot:
+            # Never bank slots between polls or while BL2 still has room.
+            extra += 1
+
+        def maximum(base):
+            # Preserve zero and keep distinct modes identifiable even at the
+            # member validation ceiling. BL2 owns the actual state transitions.
+            ceiling = _MEMBER_LIMIT - int(base < max(normal,threatened))
+            return min(base*multiplier,ceiling)
+
+        # Only the active mode can earn increments. A calm group cannot
+        # pre-fill its entire alert quota before anyone triggers combat.
+        extra = min(extra, maximum(self.active_base)-self.active_base)
+        return [budget,min(maximum(normal),normal+extra),min(maximum(threatened),threatened+extra),
+                self.active_base+extra]
 
     def _write(self, f, i, after):
         s = f.s
@@ -336,6 +360,7 @@ class _Record:
 
     def update(self, f, player, multiplier):
         self.verify(f.s)
+        previous = self.applied[3]
         for i, after in enumerate(self.target(f,multiplier)):
             if self.applied[i] == after:
                 continue
@@ -344,6 +369,9 @@ class _Record:
                 after = self.target(f,multiplier)[0]
             self._write(f,i,after)
         self.verify(f.s)
+        if self.applied[3]>previous:
+            # Schedule from the confirmed write, even after a long discovery.
+            self.next_slot = monotonic()+_SLOT_INTERVAL
 
     def restore(self, f):
         # During a partial transition an old active quota can still be valid

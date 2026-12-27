@@ -42,9 +42,12 @@ sys.path.insert(0,sys.argv[1])
 with zipfile.ZipFile(sys.argv[1]) as z:
     for name in z.namelist():
         importlib.import_module(name[:-3].replace("/","."))
-from bl2_mod import runtime, menu, local_session, solo_bl2, steam_bl2
+from bl2_mod import runtime, menu, local_session, solo_bl2, steam_bl2, deathtrap
 assert solo_bl2._session is local_session.session
 assert steam_bl2.probe is local_session.probe
+assert not {"apply","_ensure_closed","_keep_original"}.intersection(vars(deathtrap))
+assert callable(deathtrap.build) and callable(deathtrap._identify)
+assert deathtrap.inspect_game({}).compatible is False
 rt = runtime.Runtime()
 try:
     ui = menu.Menu(rt)
@@ -121,6 +124,11 @@ assert not workers()
         finally:
             sys.path.remove(str(ROOT))
         self.assertEqual(items["app/bl2_mod.zip"],self.payload)
+        desktop = items["app/deathtrap.py"]
+        self.assertIn(b"class PatchError(",desktop)
+        self.assertIn(b"import lzo1x",desktop)
+        for token in (b"def apply(",b"os.replace(",b"def _keep_original(",b"from . import"):
+            self.assertNotIn(token,desktop)
         self.assertNotIn("app/manager.py",items)
         self.assertNotIn("app/overlay.py",items)
         self.assertNotIn(b"Dashboard",items["app/__main__.py"])

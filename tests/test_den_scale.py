@@ -176,7 +176,17 @@ class DenTests(unittest.TestCase):
         self.enterContext(patch.object(ds.objects, "classes", return_value=s.schema))
         self.enterContext(patch.object(ds.objects, "properties", side_effect=lambda s,k: s.meta[k].items()))
         self.enterContext(patch.object(ds.objects, "path", side_effect=lambda s,k: s._path(k)))
+        self.clock = self.enterContext(patch.object(ds,"monotonic",return_value=0.))
         self.mod = ds.DenScale()
+
+    def members(self,living,spawned=None,*,den=None):
+        den = den or self.s.den
+        self.s.memory[den+0x274] = living if spawned is None else spawned
+        self.s.memory[den+0x278] = living
+
+    def advance(self,elapsed=1.):
+        self.clock.return_value += elapsed
+        return self.mod.tick(self.steam)
 
     def test_schema_reuse_only_in_one_read_scan_and_never_for_live_values(self):
         s = self.s
@@ -208,11 +218,11 @@ class DenTests(unittest.TestCase):
         self.mod.tick(self.steam)
         self.assertFalse(self.s.writes)
         self.assertIn("×3", self.mod.start(self.steam,3,False))
-        self.assertEqual(ds._limits(self.s,self.s.den), (24,3,9,3))
+        self.assertEqual(ds._limits(self.s,self.s.den), (24,1,3,1))
         self.mod.tick(self.steam)
-        self.assertEqual(len(self.s.writes),4)
+        self.assertEqual(self.s.writes,[self.s.den+0x250])
         self.assertIn("×2", self.mod.start(self.steam,2,True))
-        self.assertEqual(ds._limits(self.s,self.s.den), (16,2,6,2))
+        self.assertEqual(ds._limits(self.s,self.s.den), (16,1,3,1))
         self.mod.start(self.steam,1,False)
         self.assertFalse(self.mod.active)
         self.assertEqual(ds._limits(self.s,self.s.den), self.s.original)
@@ -230,7 +240,7 @@ class DenTests(unittest.TestCase):
                     scale = base+players-1
                     status = self.mod.start(self.steam,base,True)
                     self.assertIn(f"×{scale}",status)
-                    self.assertEqual(ds._limits(s,s.den),tuple(value*scale for value in s.original))
+                    self.assertEqual(ds._limits(s,s.den),(8*scale,1,3,1))
                     writes = len(s.writes)
                     self.mod.tick(self.steam)
                     self.assertEqual(len(s.writes),writes)
@@ -238,19 +248,131 @@ class DenTests(unittest.TestCase):
             self.assertEqual(self.mod.stop(),ds._OFF)
             self.assertEqual(ds._limits(s,s.den),s.original)
 
+    def test_alert_growth_reaches_party_target_one_slot_at_a_time_and_resets_on_restart(self):
+        s = self.s
+        s.role = "host"
+        s.memory[s.den+0x270] = 3
+        for players in range(1,6):
+            with self.subTest(players=players):
+                s.players = players
+                factor = 2+players
+                self.members(3)
+                self.mod.start(self.steam,3,True)
+                self.assertEqual(ds._limits(s,s.den),(8*factor,1,3,3))
+                for n in range(3,3*factor):
+                    self.members(n)
+                    self.advance(.75)
+                    self.assertEqual(ds._limits(s,s.den)[3],n)
+                    self.advance(.25)
+                    self.assertEqual(ds._limits(s,s.den)[3],n+1)
+                self.members(3*factor)
+                self.advance(4.)
+                self.assertEqual(ds._limits(s,s.den),(8*factor,factor,3*factor,3*factor))
+                self.assertEqual(self.mod.stop(),ds._OFF)
+                self.assertEqual(ds._limits(s,s.den),(8,1,3,3))
+
+    def test_late_discovery_during_fight_has_no_immediate_burst_or_delayed_catchup(self):
+        s = self.s
+        s.role = "host"
+        s.memory[s.den+0x194] = 0
+        self.mod.start(self.steam,3,True)
+        s.memory[s.den+0x194] = 1
+        s.memory[s.den+0x270] = 3
+        self.members(3,6)
+        self.advance(19.5)
+        self.assertEqual(ds._limits(s,s.den),(8,1,3,3))
+        self.advance(1.)
+        self.assertEqual(ds._limits(s,s.den),(32,1,3,3))
+        self.advance(30.)
+        self.assertEqual(ds._limits(s,s.den),(32,2,4,4))
+        self.members(4,7)
+        self.advance(.5)
+        self.assertEqual(ds._limits(s,s.den),(32,2,4,4))
+        self.advance(.5)
+        self.assertEqual(ds._limits(s,s.den),(32,3,5,5))
+        self.assertEqual((s.memory[s.den+0x274],s.memory[s.den+0x278]),(7,4))
+
+    def test_empty_and_underfilled_groups_do_not_bank_slots(self):
+        s = self.s
+        second = self.two_groups()
+        self.advance(60.)
+        self.assertEqual(ds._limits(s,s.den),(32,1,3,1))
+        self.members(1)
+        self.advance(10.)
+        self.assertEqual(ds._limits(s,s.den),(32,1,3,1))
+        self.advance()
+        self.advance(20.)
+        self.assertEqual(ds._limits(s,s.den),(32,2,4,2))
+        self.assertEqual(ds._limits(s,second),(32,1,3,1))
+        self.members(0,5)
+        self.advance()
+        self.assertEqual(ds._limits(s,s.den),(32,1,3,1))
+        self.members(1,6)
+        self.advance(20.)
+        self.assertEqual(ds._limits(s,s.den),(32,1,3,1))
+        self.advance()
+        self.assertEqual(ds._limits(s,s.den),(32,2,4,2))
+
+    def test_calm_and_alert_transitions_keep_the_stock_gap_without_banking_alert_slots(self):
+        s = self.s
+        self.members(1)
+        self.mod.start(self.steam,3,True)
+        self.advance()
+        self.members(2)
+        self.advance()
+        self.members(3)
+        self.advance(30.)
+        self.assertEqual(ds._limits(s,s.den),(24,3,5,3))
+        s.memory[s.den+0x270] = 5
+        self.advance()
+        self.assertEqual(ds._limits(s,s.den),(24,3,5,5))
+        self.members(5)
+        self.advance()
+        self.assertEqual(ds._limits(s,s.den),(24,3,6,6))
+        s.memory[s.den+0x270] = 3
+        self.advance()
+        self.assertEqual(ds._limits(s,s.den),(24,3,5,3))
+        self.assertEqual(s.memory[s.den+0x278],5)
+        self.assertEqual(self.mod.stop(),ds._OFF)
+        self.assertEqual(ds._limits(s,s.den),s.original)
+
+    def test_simultaneous_limits_stay_verifiable_without_lowering_the_total_budget(self):
+        s = self.s
+        s.role,s.players = "host",5
+        for off,value in zip(ds._LIMITS,(25,19,20,20)):
+            s.memory[s.den+off] = value
+        self.members(20)
+        self.mod.start(self.steam,3,True)
+        for n in range(20,129):
+            self.members(n)
+            self.advance()
+        self.assertEqual(ds._limits(s,s.den),(175,127,128,128))
+        s.memory[s.den+0x270] = 127
+        self.advance()
+        self.assertEqual(ds._limits(s,s.den),(175,127,128,127))
+        # The guard on the actual array must still reject an excessive count.
+        s.arrays[s.den+0x258] = [0]*129
+        self.assertEqual(self.advance(),ds._STALE)
+        self.assertFalse(self.mod.active)
+        self.assertEqual(ds._limits(s,s.den),(25,19,20,19))
+
     def test_departure_preserves_spawned_count_and_threat_switch(self):
         s = self.s
         s.role,s.players = "host",4
+        s.memory[s.den+0x270] = 3
+        self.members(3)
         self.assertIn("×6",self.mod.start(self.steam,3,True))
-        s.memory[s.den+0x274] = 38
-        s.memory[s.den+0x278] = 12
-        s.memory[s.den+0x270] = 18
+        for count in range(3,18):
+            self.members(count)
+            self.advance()
+        self.assertEqual(ds._limits(s,s.den),(48,6,18,18))
+        self.members(12,38)
         s.role = "solo"
         self.assertIn("8 → 38",self.mod.tick(self.steam))
         self.assertEqual(ds._limits(s,s.den),(38,3,9,9))
         s.role = "host"
-        self.assertIn("×6",self.mod.tick(self.steam))
-        self.assertEqual(ds._limits(s,s.den),(48,6,18,18))
+        self.assertIn("×6",self.advance())
+        self.assertEqual(ds._limits(s,s.den),(48,6,10,10))
         self.assertEqual(self.mod.stop(),ds._OFF)
         self.assertEqual(ds._limits(s,s.den),(8,1,3,3))
         self.assertEqual((s.memory[s.den+0x274],s.memory[s.den+0x278]),(38,12))
@@ -262,8 +384,8 @@ class DenTests(unittest.TestCase):
             return [s.den]
         self.scan.side_effect = find
         self.assertIn("×6",self.mod.start(self.steam,3,True))
-        self.assertEqual(ds._limits(s,s.den),(48,6,18,6))
-        self.assertEqual(len(s.writes),4)
+        self.assertEqual(ds._limits(s,s.den),(48,1,3,1))
+        self.assertEqual(s.writes,[s.den+0x250])
         self.assertEqual(self.mod.stop(),ds._OFF)
         self.assertEqual(ds._limits(s,s.den),s.original)
 
@@ -273,8 +395,12 @@ class DenTests(unittest.TestCase):
             with self.subTest(offset=fail):
                 s.role = "solo"
                 s.memory[s.den+0x270] = 1
+                self.members(1)
                 self.mod.start(self.steam,3,True)
-                s.memory[s.den+0x270] = 9
+                self.advance()
+                self.assertEqual(ds._limits(s,s.den),(24,2,4,2))
+                s.memory[s.den+0x270] = 4
+                self.members(4)
                 s.role,s.players = "host",4
                 put = s._put
                 def reject_once(*args):
@@ -284,7 +410,7 @@ class DenTests(unittest.TestCase):
                     return put(*args)
                 s.reject = s.den+fail
                 with patch.object(s,"_put",side_effect=reject_once):
-                    self.mod.tick(self.steam)
+                    self.advance()
                 self.assertFalse(self.mod.active)
                 self.assertIsNone(s.reject)
                 self.assertEqual(ds._limits(s,s.den),(8,1,3,3))
@@ -307,7 +433,9 @@ class DenTests(unittest.TestCase):
     def test_eligibility_checked_again_before_resizing(self):
         s = self.s
         bad = self.bandits()
+        self.members(1)
         self.mod.start(self.steam,2,True)
+        self.advance()
         self.assertEqual(len(s.writes),4)
         s.role = "host"
         s.names[bad] = "GD_Population_Psycho.Balance.PawnBalance_Boss"
@@ -332,8 +460,10 @@ class DenTests(unittest.TestCase):
         self.assertEqual(ds._limits(s,s.den),s.original)
 
     def test_foreign_change_preserved_and_threat_switch_restored(self):
+        self.members(1)
         self.mod.start(self.steam,3,True)
-        self.s.memory[self.s.den+0x270] = 9
+        self.advance()
+        self.s.memory[self.s.den+0x270] = 4
         self.s.memory[self.s.den+0x250] = 77
         self.mod.stop()
         self.assertEqual(ds._limits(self.s,self.s.den), (77,1,3,3))
@@ -341,7 +471,11 @@ class DenTests(unittest.TestCase):
     def test_idle_den_with_zero_calm_limit_restores_threatened_quota(self):
         self.s.memory[self.s.den+0x1F4] = self.s.memory[self.s.den+0x270] = 0
         self.mod.start(self.steam,3,True)
-        self.s.memory[self.s.den+0x270] = 9
+        self.s.memory[self.s.den+0x270] = 3
+        self.members(3)
+        self.advance()
+        self.advance()
+        self.assertEqual(ds._limits(self.s,self.s.den),(24,0,4,4))
         self.mod.stop()
         self.assertEqual(ds._limits(self.s,self.s.den), (8,0,3,3))
 
@@ -372,27 +506,33 @@ class DenTests(unittest.TestCase):
         self.scan.return_value = [s.den,second]
         self.assertIn("Gruppi compatibili 2",self.mod.start(self.steam,3,True))
         for den in s.editable:
-            self.assertEqual(ds._limits(s,den),(32,4,12,4))
+            self.assertEqual(ds._limits(s,den),(32,1,3,1))
         return second
 
     def test_disabled_den_only_restores_its_limits_and_can_return_after_rescan(self):
         s = self.s
         with patch.object(ds,"monotonic",return_value=100.) as clock:
             second = self.two_groups()
+            self.members(1,den=second)
+            self.mod.tick(self.steam)
+            clock.return_value += 1.
+            self.mod.tick(self.steam)
+            self.assertEqual(ds._limits(s,second),(32,2,4,2))
+            before = len(s.writes)
             s.memory[second+0x194] = 0
-            s.memory[second+0x270] = 12
-            s.memory[second+0x274] = 5
+            s.memory[second+0x270] = 4
+            self.members(0,5,den=second)
             self.assertIn("Gruppi compatibili 1",self.mod.tick(self.steam))
-            self.assertEqual(ds._limits(s,s.den),(32,4,12,4))
+            self.assertEqual(ds._limits(s,s.den),(32,1,3,1))
             self.assertEqual(ds._limits(s,second),(8,1,3,3))
             self.assertEqual(s.memory[second+0x274],5)
-            self.assertEqual(s.writes[8:],[second+off for off in ds._LIMITS])
+            self.assertEqual(s.writes[before:],[second+off for off in ds._LIMITS])
             s.memory[second+0x194] = 1
             self.mod.tick(self.steam)
             self.scan.assert_called_once()
             clock.return_value = 121.
             self.assertIn("Gruppi compatibili 2",self.mod.tick(self.steam))
-            self.assertEqual(ds._limits(s,second),(32,4,12,12))
+            self.assertEqual(ds._limits(s,second),(32,1,3,3))
             self.assertEqual(self.mod.stop(),ds._OFF)
             self.assertEqual(ds._limits(s,s.den),s.original)
             self.assertEqual(ds._limits(s,second),(8,1,3,3))
@@ -413,10 +553,10 @@ class DenTests(unittest.TestCase):
         s.editable.remove(second)
         s.players = 4
         self.assertIn("×6 · Gruppi compatibili 1",self.mod.tick(self.steam))
-        self.assertEqual(ds._limits(s,s.den),(48,6,18,6))
+        self.assertEqual(ds._limits(s,s.den),(48,1,3,1))
         self.assertEqual(self.mod.stop(),ds._OFF)
         self.assertEqual(ds._limits(s,s.den),s.original)
-        self.assertEqual(ds._limits(s,second),(32,4,12,4))
+        self.assertEqual(ds._limits(s,second),(32,1,3,1))
 
     def test_recycled_slot_is_not_adopted_on_the_retirement_pass(self):
         s = self.s
@@ -433,7 +573,7 @@ class DenTests(unittest.TestCase):
             self.scan.return_value = [s.den,new]
             clock.return_value = 121.
             self.assertIn("Gruppi compatibili 1",self.mod.tick(self.steam))
-            self.assertEqual(len(s.writes),8)
+            self.assertEqual(len(s.writes),2)
             self.assertEqual(self.mod.stop(),ds._OFF)
 
     def test_removal_between_scan_and_restore_never_writes_to_old_address(self):
@@ -447,7 +587,7 @@ class DenTests(unittest.TestCase):
             return session.party_size(player)
         with patch.object(ds.live,"party_size",side_effect=transition):
             self.assertIn("Gruppi compatibili 1",self.mod.tick(self.steam))
-        self.assertEqual(len(s.writes),8)
+        self.assertEqual(len(s.writes),2)
         self.assertEqual(self.mod.stop(),ds._OFF)
 
     def test_disabled_den_with_foreign_limit_still_stops_and_preserves_it(self):
@@ -539,7 +679,9 @@ class DenTests(unittest.TestCase):
 
     def test_stop_on_authority_loss_and_rollback_on_write_error(self):
         self.s.reject = self.s.den + 0x1F8
+        self.members(1)
         self.mod.start(self.steam, 2, False)
+        self.advance()
         self.assertFalse(self.mod.active)
         self.assertEqual(ds._limits(self.s,self.s.den), self.s.original)
         self.s.reject = None
@@ -553,13 +695,17 @@ class DenTests(unittest.TestCase):
         self.assertEqual(ds._limits(self.s,self.s.den), self.s.original)
 
     def test_never_restore_to_reused_slot(self):
+        self.members(1)
         self.mod.start(self.steam, 2, False)
+        self.advance()
         self.s.table[self.s.memory[self.s.den+0x20]] = self.s.actor
         self.mod.stop()
         self.assertEqual(len(self.s.writes),4)
 
     def test_process_stamp_change_never_writes(self):
+        self.members(1)
         self.mod.start(self.steam, 2, False)
+        self.advance()
         self.s.identity += (0,)
         self.mod.tick(self.steam)
         self.assertFalse(self.mod.active)
@@ -651,7 +797,7 @@ class DenTests(unittest.TestCase):
         self.mod.stop()
         status = self.mod.start(self.steam,3,True)
         self.assertIn("8 → 24",status)
-        self.assertEqual(ds._limits(s,s.den),(24,3,9,3))
+        self.assertEqual(ds._limits(s,s.den),(24,1,3,1))
         self.mod.stop()
         self.assertEqual(ds._limits(s,s.den),s.original)
 

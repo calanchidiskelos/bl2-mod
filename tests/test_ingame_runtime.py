@@ -326,7 +326,7 @@ class RuntimeTest(unittest.TestCase):
             self.assertFalse(self.app.guest_command(pc,object(),"!tpfoo"))
             note.assert_not_called()
             self.assertFalse(self.app.guest_command(pc,object(),"!tp"))
-            self.assertFalse(self.app.guest_command(pc,object(),"!tp lista"))
+            self.assertFalse(self.app.guest_command(pc,object(),"!tp list"))
             note.assert_called_once_with("off")
         pc.assert_not_called()
         self.assertFalse(self.app.request("party_tp",False,server_session=stamp))
@@ -381,6 +381,115 @@ class RuntimeTest(unittest.TestCase):
         self.assertTrue(enable().party_tp)
         self.assertFalse(self.send("stop").party_tp)
 
+    def test_commands_only_standalone_requires_working_filter_and_the_same_authority(self):
+        self.app._next_tick = monotonic()+120.
+        self.assertFalse(self.app.chat_filter_available or self.app.commands_only)
+        self.assertFalse(self.send("commands_only",True).ok)
+        stamp = (10,30,50,90,110,120)
+        self.app.chat_filter_available = True
+        identity = self.enterContext(patch.object(rt.hosting,"_identity",return_value=(stamp,False)))
+        self.assertFalse(self.send("commands_only",True).ok)
+        identity.return_value = stamp,True
+        self.assertTrue(self.send("commands_only",True).commands_only)
+        self.assertTrue(self.app.commands_only and self.app._monitoring())
+        self.host()
+        self.assertTrue(self.send("status").commands_only)
+        identity.return_value = (*stamp[:5],999),True
+        self.assertFalse(self.send("status").commands_only)
+        self.assertFalse(self.app._monitoring())
+        self.assertTrue(self.send("commands_only",True).commands_only)
+        self.info.return_value = ("guest","Maya")
+        self.assertFalse(self.send("status").commands_only)
+        self.host()
+        self.assertFalse(self.send("status").commands_only)
+
+    def test_server_commands_only_binds_to_permanent_host_and_travels_independently_of_tp(self):
+        self.app._next_tick = monotonic()+120.
+        stamp = (10,30,50,90,110,120)
+        identity = self.enterContext(patch.object(rt.hosting,"_identity",return_value=(stamp,True)))
+        def enable(session=stamp[:4]):
+            self.assertTrue(self.app.request("commands_only",True,server_session=session))
+            return self.wait("commands_only")
+        self.app.chat_filter_available = True
+        self.assertFalse(enable().ok)
+        self.assertTrue(self.send("hosting",True).hosting)
+        self.assertFalse(enable((1,2,3,4)).ok)
+        self.assertFalse(self.app.request("commands_only",False,server_session=stamp[:4]))
+        identity.side_effect = [(stamp,True),((*stamp[:5],999),True)]
+        self.assertFalse(enable().ok)
+        identity.side_effect = None
+        self.app.chat_filter_available = False
+        unavailable = enable()
+        self.assertFalse(unavailable.ok or unavailable.commands_only)
+        self.assertTrue(unavailable.hosting)
+        self.app.chat_filter_available = True
+        active = enable()
+        self.assertTrue(active.ok and active.commands_only)
+        self.assertFalse(active.party_tp)
+        self.host()
+        self.app.guest_tp.available = True
+        self.assertTrue(self.send("party_tp",True).commands_only)
+        self.assertTrue(self.send("party_tp",False).commands_only)
+        self.info.return_value = ("waiting","")
+        self.assertTrue(self.send("status").commands_only)
+        self.host()
+        self.assertTrue(self.send("status").commands_only)
+        self.assertFalse(self.send("commands_only",False).commands_only)
+        self.assertTrue(enable().commands_only)
+        self.assertFalse(self.send("hosting",False).commands_only)
+
+    def test_voice_mute_is_bound_independent_of_text_and_follows_verified_travel(self):
+        self.app._next_tick = monotonic()+120.
+        stamp = (10,30,50,90,110,120)
+        self.enterContext(patch.object(rt.hosting,"_identity",return_value=(stamp,True)))
+        self.assertFalse(self.send("status").voice_muted)
+        self.assertFalse(self.app.request("voice_muted",False,server_session=stamp[:4]))
+        self.assertTrue(self.app.request("voice_muted",True,server_session=stamp[:4]))
+        self.assertFalse(self.wait("voice_muted").ok)
+        self.assertTrue(self.send("hosting",True).hosting)
+        self.assertTrue(self.app.request("voice_muted",True,server_session=(1,2,3,4)))
+        self.assertFalse(self.wait("voice_muted").ok)
+        self.assertTrue(self.app.request("voice_muted",True,server_session=stamp[:4]))
+        self.assertTrue(self.wait("voice_muted").voice_muted)
+        self.assertFalse(self.app.commands_only)
+        self.assertTrue(self.app.voice_muted)
+        self.info.return_value = ("waiting","")
+        self.assertTrue(self.send("status").voice_muted)
+        self.host()
+        self.assertTrue(self.send("status").voice_muted)
+        self.app.chat_filter_available = True
+        self.assertTrue(self.send("commands_only",True).voice_muted)
+        manual = self.send("voice_muted",False)
+        self.assertFalse(manual.voice_muted)
+        self.assertTrue(manual.commands_only)
+        self.assertTrue(self.send("voice_muted",True).voice_muted)
+        self.info.return_value = ("guest","Maya")
+        self.assertFalse(self.send("status").voice_muted)
+        self.assertFalse(self.app.commands_only or self.app.voice_muted)
+
+    def test_text_and_voice_drop_on_stop_close_lost_probe_and_replaced_session(self):
+        stamp = (10,30,50,90,110,120)
+        identity = self.enterContext(patch.object(rt.hosting,"_identity",return_value=(stamp,True)))
+        self.app.chat_filter_available = True
+        self.app._next_tick = monotonic()+120.
+        for reason in ("probe","stop","lost","close"):
+            with self.subTest(reason=reason):
+                if not self.app._hosting:
+                    self.assertTrue(self.send("hosting",True).hosting)
+                self.assertTrue(self.send("commands_only",True).commands_only)
+                self.assertTrue(self.send("voice_muted",True).voice_muted)
+                if reason=="probe":
+                    with patch.object(self.app,"_probe",side_effect=OSError):
+                        self.assertFalse(self.send("status").commands_only)
+                elif reason=="lost":
+                    identity.return_value = (*stamp[:5],999),True
+                    self.assertFalse(self.send("status").commands_only)
+                elif reason=="stop":
+                    self.assertFalse(self.send("stop").commands_only)
+                else:
+                    self.assertTrue(self.app.close(2.))
+                self.assertFalse(self.app.commands_only or self.app.voice_muted)
+
     def guest_chat(self):
         self.host()
         self.app.guest_tp.available = True
@@ -399,7 +508,7 @@ class RuntimeTest(unittest.TestCase):
         self.assertTrue(self.send("party_tp",True).party_tp)
 
     def guest_scan(self):
-        self.assertTrue(self.app.guest_command(self.get_pc,self.sender,"!tp lista"))
+        self.assertTrue(self.app.guest_command(self.get_pc,self.sender,"!tp list"))
         until = monotonic()+2
         while monotonic()<until:
             with self.app._lock:
@@ -417,7 +526,8 @@ class RuntimeTest(unittest.TestCase):
     def test_party_tp_keeps_only_opt_in_across_verified_host_travel(self):
         self.permanent_guest_chat()
         job,_ = self.guest_scan()
-        self.app.guest_tp._lists[job.guest] = (monotonic()+35.,job.host,{1:("old",)})
+        self.app.guest_tp._lists[job.guest] = rt.guest_teleport._Page(
+            monotonic()+35.,job.host,{1:("old",)},"list",1,1)
         self.info.return_value = ("waiting","")
         waiting = self.send("status")
         self.assertTrue(waiting.party_tp and waiting.hosting)
@@ -434,7 +544,7 @@ class RuntimeTest(unittest.TestCase):
         self.app.service_guests(self.get_pc)
         self.finish.assert_not_called()
         self.assertTrue(self.app.guest_command(self.get_pc,self.sender,"!tp 1"))
-        self.assertIn("non valida",self.sender.ClientMessage.call_args.args[0])
+        self.assertIn(rt.guest_teleport._REPLIES["selection"],self.sender.ClientMessage.call_args.args[0])
         self.assertFalse(self.app.guest_tp._lists)
         self.scan.assert_called_once()
 
@@ -511,7 +621,7 @@ class RuntimeTest(unittest.TestCase):
         job,points = self.guest_scan()
         self.assertEqual(threads,[self.app._worker.ident])
         self.scan.assert_called_once_with(dict(self.game,role="host"),*self.snapshot)
-        self.assertEqual(job.action,"lista")
+        self.assertEqual(job.action,"list")
         self.assertIs(points,self.scan.return_value)
         self.assertEqual(self.app.drain(),())
         self.finish.assert_not_called()
@@ -564,7 +674,7 @@ class RuntimeTest(unittest.TestCase):
             return self.scan.return_value
         self.scan.side_effect = blocked
         try:
-            self.assertTrue(self.app.guest_command(self.get_pc,self.sender,"!tp"))
+            self.assertTrue(self.app.guest_command(self.get_pc,self.sender,"!tp go"))
             self.assertTrue(started.wait(2))
             self.assertTrue(self.app.request("stop"))
             self.assertFalse(self.app.guest_command(self.get_pc,self.sender,"!tp"))
@@ -612,6 +722,8 @@ class RuntimeTest(unittest.TestCase):
         for action,value in (("inject",None),("farm",True),("missions",1),("gate",None),
                              ("dialog_skip",1),("dialog_skip",None),("dialog_skip","on"),
                              ("party_tp",1),("party_tp",None),("party_tp","on"),
+                             ("commands_only",1),("commands_only",None),("commands_only","on"),
+                             ("voice_muted",1),("voice_muted",None),("voice_muted","on"),
                              ("jump",None),("robot",{}),("back","x"),("choose","quest"),
                              ("confirm_exit",2),("status",1),("stop_escape",None)):
             self.assertFalse(self.app.request(action,value))
@@ -626,7 +738,7 @@ class RuntimeTest(unittest.TestCase):
         self.assertEqual(self.send("status").character,"Gaige")
         self.info.return_value = ("guest","Maya")
         for action,value in (("farm",rt.engine.FarmSettings()),("gate",True),("robot",None),
-                             ("dialog_skip",True),("party_tp",True),
+                             ("dialog_skip",True),("party_tp",True),("commands_only",True),("voice_muted",True),
                              ("robot",rt.deathtrap.Tuning(100,100,10)),("hosting",True),("fifth",True),
                              ("missions",True),("back",None),("ghost",None),("narrow",None),
                              ("exit",None),("exit_key",True),("confirm_exit","1"),("quests",None)):

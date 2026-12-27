@@ -102,6 +102,77 @@ class BridgeTests(unittest.TestCase):
             self.assertIs(self.fire(name,sender,msg="!tp"),self.hooks.Block)
             self.runtime.guest_command.assert_called_with(self.ui._pc,sender,"!tp")
 
+    def chat_party(self):
+        self.runtime.commands_only = True
+        world = self.pc.WorldInfo = Record(NetMode=2,Game=Record(BroadcastHandler=object()),
+                                           _get_address=lambda:11)
+        guest = Record(Class=Record(Name="WillowPlayerController"),WorldInfo=world,
+                       _get_address=lambda:21,bDeleteMe=False)
+        guest.PlayerReplicationInfo = Record(Class=Record(Name="WillowPlayerReplicationInfo"),
+                                              Owner=guest)
+        self.pc.PlayerReplicationInfo.Class = Record(Name="WillowPlayerReplicationInfo")
+        self.pc.PlayerReplicationInfo.Owner = self.pc
+        self.runtime.guest_tp.is_command.side_effect = lambda msg:msg in ("!tp","!tp list")
+        self.runtime.guest_tp.is_reply.return_value = False
+        return guest
+
+    def test_commands_only_blocks_both_rpc_paths_and_gives_only_private_throttled_help(self):
+        guest = self.chat_party()
+        self.assertIs(self.runtime.chat_filter_available,True)
+        for event in ("ServerSay","ServerTeamSay"):
+            for msg in ("private input","!tp private input","!tp list\ntext","x"*1300,
+                        "BL2 Mod | OK",None):
+                self.assertIs(self.fire(event,guest,msg=msg),self.hooks.Block)
+        self.runtime.guest_tp.tell.assert_called_once_with(
+            self.pc,guest,"Commands only. Type !tp for help.")
+        self.assertNotIn("private input",str(self.log.mock_calls))
+        self.runtime.guest_command.assert_not_called()
+        self.now += 15.
+        self.assertIs(self.fire("ServerSay",guest,msg="again"),self.hooks.Block)
+        self.assertEqual(self.runtime.guest_tp.tell.call_count,2)
+        self.assertIs(self.fire("ServerSay",self.pc,msg="from host"),self.hooks.Block)
+        self.assertEqual(self.runtime.guest_tp.tell.call_count,2)
+
+    def test_valid_commands_never_reach_public_chat_even_when_disabled_or_failing(self):
+        guest = self.chat_party()
+        self.runtime.guest_command.side_effect = [True,False,ValueError("private data")]
+        for _ in range(3):
+            self.assertIs(self.fire("ServerTeamSay",guest,msg="!tp list"),self.hooks.Block)
+        self.assertEqual(self.runtime.guest_command.call_count,3)
+        self.runtime.guest_tp.tell.assert_called_once_with(self.pc,guest,"Teleport unavailable.")
+        self.assertNotIn("private data",str(self.log.mock_calls))
+        with patch.object(self.ui,"_pc",side_effect=RuntimeError):
+            self.assertIs(self.fire("ServerSay",guest,msg="anything"),self.hooks.Block)
+        self.pc.WorldInfo.NetMode = 3
+        self.assertIsNone(self.fire("ServerSay",guest,msg="ordinary client"))
+
+    def test_suppresses_all_player_deliveries_but_keeps_system_events_and_private_responses(self):
+        guest = self.chat_party()
+        pri,game = guest.PlayerReplicationInfo,self.pc.WorldInfo.Game
+        for event,obj,args in (("Broadcast",game,dict(Sender=guest,msg="secret")),
+                    ("BroadcastTeam",game,dict(Sender=guest,msg="secret")),
+                    ("BroadcastText",game.BroadcastHandler,dict(SenderPRI=pri,Receiver=guest,msg="!tp")),
+                    ("TeamMessage",guest,dict(PRI=pri,S="!tp"))):
+            for kind in ("Say","TeamSay"):
+                self.assertIs(self.fire(event,obj,Type=kind,**args),self.hooks.Block)
+            self.assertIsNone(self.fire(event,obj,Type="Event",**args))
+        self.runtime.guest_command.assert_not_called()
+        self.assertIsNone(self.fire("Broadcast",game,Sender=None,Type="Say",msg="event"))
+        incoming = dict(PRI=self.pc.PlayerReplicationInfo,Type="Say",S="BL2 Mod | !tp")
+        self.assertIs(self.fire("TeamMessage",guest,**incoming),self.hooks.Block)
+        self.runtime.guest_tp.is_reply.return_value = True
+        self.assertIsNone(self.fire("TeamMessage",guest,**incoming))
+        self.runtime.guest_tp.is_reply.assert_called_with(guest,incoming["S"])
+
+    def test_voice_filter_runs_with_the_requested_flag_and_releases_on_shutdown(self):
+        self.ui.voice = Mock()
+        self.ui.voice.update.return_value = None
+        self.runtime.voice_muted = True
+        self.tick()
+        self.ui.voice.update.assert_called_once_with(self.ui._pc,True)
+        self.ui.shutdown()
+        self.ui.voice.update.assert_called_with(self.ui._pc,False)
+
     def test_injured_post_checks_the_specific_player_pawn_without_blocking_setup(self):
         self.ui.revive = Mock()
         self.ui.revive.on_injured.return_value = None
@@ -109,6 +180,15 @@ class BridgeTests(unittest.TestCase):
         path = "WillowGame.WillowPlayerPawn:SetupPlayerInjuredState"
         self.assertIsNone(self.fire(path,pawn))
         self.ui.revive.on_injured.assert_called_once_with(pawn)
+        self.assertEqual([phase for (name,phase,_,_),_ in self.hooks.add_hook.call_args_list
+                          if name==path],[self.hooks.Type.POST])
+
+    def test_recovery_cleans_only_the_recovered_pawn_after_the_native_handler(self):
+        self.ui.revive = Mock()
+        pawn = object()
+        path = "WillowGame.WillowPlayerPawn:ClearPlayerInjuredState"
+        self.assertIsNone(self.fire(path,pawn))
+        self.ui.revive.on_recovered.assert_called_once_with(pawn)
         self.assertEqual([phase for (name,phase,_,_),_ in self.hooks.add_hook.call_args_list
                           if name==path],[self.hooks.Type.POST])
 
@@ -166,18 +246,18 @@ class BridgeTests(unittest.TestCase):
         game = object()
         self.pc.WorldInfo = Record(Game=game)
         self.runtime.guest_command.return_value = True
-        for event,target,fields in (("Broadcast",game,dict(Sender=guest,msg="!tp lista")),
-                                    ("BroadcastTeam",game,dict(Sender=guest,msg="!tp lista")),
-                                    ("TeamMessage",self.pc,dict(PRI=pri,S="!tp lista")),
-                                    ("AddChatMessage",object(),dict(PRI=pri,msg="!tp lista"))):
+        for event,target,fields in (("Broadcast",game,dict(Sender=guest,msg="!tp list")),
+                                    ("BroadcastTeam",game,dict(Sender=guest,msg="!tp list")),
+                                    ("TeamMessage",self.pc,dict(PRI=pri,S="!tp list")),
+                                    ("AddChatMessage",object(),dict(PRI=pri,msg="!tp list"))):
             with self.subTest(event=event):
                 self.runtime.guest_command.reset_mock()
                 self.assertIs(self.fire(event,target,**fields),self.hooks.Block)
-                self.runtime.guest_command.assert_called_once_with(self.ui._pc,guest,"!tp lista")
-        self.assertNotIn("!tp lista",str(self.log.info.call_args_list))
+                self.runtime.guest_command.assert_called_once_with(self.ui._pc,guest,"!tp list")
+        self.assertNotIn("!tp list",str(self.log.info.call_args_list))
         self.runtime.guest_command.reset_mock()
-        self.assertIsNone(self.fire("TeamMessage",guest,PRI=pri,S="!tp lista"))
-        self.assertIsNone(self.fire("TeamMessage",self.pc,PRI=pri,S="BL2 Mod | !tp lista"))
+        self.assertIsNone(self.fire("TeamMessage",guest,PRI=pri,S="!tp list"))
+        self.assertIsNone(self.fire("TeamMessage",self.pc,PRI=pri,S="BL2 Mod | !tp list"))
         self.assertIsNone(self.fire("AddChatMessage",object(),PRI=None,PlayerName="name",msg="!tp"))
         self.assertIsNone(self.fire("Broadcast",object(),Sender=guest,msg="!tp"))
         guest.PlayerReplicationInfo = None

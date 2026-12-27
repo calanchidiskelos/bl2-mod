@@ -1,13 +1,22 @@
-"""Game-thread changes to the stock player's Fight For Your Life definition."""
+"""Fight For Your Life. Each temporary bonus belongs to the affected player."""
+from math import isfinite
 from time import monotonic
 
 
 _CLASS = "WillowGame.InjuredDefinition"
 _PATH = "GD_PlayerShared.injured.PlayerInjuredDefinition"
-_FIELDS = (("ReviveDuration",5.,2.5),("bForceCrouch",True,False),("bAllowSprinting",False,True),
-           ("InjuredMovementSpeed",150.,440.))
+_FIELDS = (("ReviveDuration",5.,2.5),("bForceCrouch",True,False),("bAllowSprinting",False,True))
+_FOOT = "D_Attributes.GameplayAttributes.FootSpeed"
+_GRENADE = "CanThrowGrenadesWhileInDownState"
+_CRAWL = 150.
+_WALK = 440.
 _INTERVAL = 2.
-_ON = "Lotta per la vita · velocità di movimento 440, sprint consentito e rianimazione in 2,5 s."
+_ON = "Lotta per la vita · bonus personale, sprint richiesto sull’host e rianimazione in 2,5 s."
+_BONUS = "Lotta per la vita · bonus di movimento individuale confermato."
+_PERMITTED = "Lotta per la vita · permesso granate verificato sull’host. Il comando dipende dal client."
+_UNCONFIRMED = "Lotta per la vita · permesso granate non confermato sull’host."
+_SKIP = "Lotta per la vita · bonus non confermato. Nessuna velocità forzata."
+_RETRY = "Lotta per la vita · rimozione del bonus non confermata. Riprovo."
 _WAIT = "Lotta per la vita · definizione non disponibile. Riprovo in partita."
 _OTHER = "Lotta per la vita · valori diversi da quelli originali. Modifica sospesa."
 _FAIL = "Lotta per la vita · modifica non confermata. Ripristinati i valori di proprietà della mod."
@@ -27,18 +36,201 @@ def _matches(obj,name,expected):
     return type(value) is type(expected) and value==expected
 
 
-def _crouched_player(pawn):
+def _injured_player(pawn):
     if (pawn is None or pawn.Class.Name!="WillowPlayerPawn" or pawn.bDeleteMe
-            or not pawn.InjuredState or pawn.bIsCrouched is not True
+            or pawn.InjuredState not in (1,2) or getattr(pawn,"InjuredDeadState",0)
             or getattr(pawn,"DrivenVehicle",None) is not None):
         return False
     world,pc,pri = pawn.WorldInfo,pawn.Controller,pawn.PlayerReplicationInfo
-    return (world.NetMode in (0,2) and not getattr(world,"PreparingLevelNames",())
+    return (world is not None and pc is not None and pri is not None
+            and world.NetMode in (0,2) and not getattr(world,"PreparingLevelNames",())
             and pc.Class.Name=="WillowPlayerController" and not pc.bDeleteMe
             and pc.WorldInfo==world and pc.Pawn==pawn and pc.PlayerReplicationInfo==pri
             and pri.Owner==pc and pri.WorldInfo==world and not pri.bDeleteMe
             and not pri.bIsSpectator and not pri.bOnlySpectator and not pri.bBot
-            and not pri.InjuredDeadState and pc.bDuck==0 and pc.bCrouchToggle is False)
+            and not pri.InjuredDeadState and not getattr(pri,"bIsInactive",False)
+            and not getattr(pri,"bFromPreviousLevel",False))
+
+
+def _can_stand(pawn):
+    pc = pawn.Controller
+    return (pawn.bIsCrouched is True and pc.bDuck==0 and pc.bCrouchToggle is False
+            and not getattr(pawn,"bBeingRevived",False))
+
+
+def _speed(pawn,sdk):
+    # Some SDK builds expose FloatAttribute properties via the resolver only.
+    try:
+        base,current = pawn.GroundSpeedBaseValue,pawn.GroundSpeed
+    except (AttributeError,TypeError,RuntimeError):
+        base = current = None
+    if type(base) not in (float,int) or type(current) not in (float,int):
+        attr = sdk.find_object("AttributeDefinition",_FOOT)
+        base,current = attr.GetBaseValueFromContext(pawn),attr.GetValueFromContext(pawn)
+    if not (isfinite(base) and isfinite(current)):
+        raise ValueError
+    return base,current
+
+
+class _Grenades:
+    """Host-side permission only. Never send input, grant a skill or spawn a projectile."""
+    def __init__(self,pawn,weak):
+        # The controller can outlive its pawn, including across a respawn.
+        self.owner = weak(pawn.Controller)
+        self.pri = weak(pawn.PlayerReplicationInfo)
+        self.mod = None
+        self.attempted = self.busy = self.removing = False
+
+    def _eligible(self,pawn,pc):
+        pri = self.pri()
+        return (pc is not None and pri is not None and pawn.Controller==pc
+                and pawn.PlayerReplicationInfo==pri and pawn.WorldInfo.NetMode==2
+                and pawn.InjuredState==2 and not pawn.bBeingRevived
+                and getattr(pawn,"UseInjuredDefinitionOverride",None)==0 and pawn.InjuredPreDeathState==0
+                and pri.Class.Name=="WillowPlayerReplicationInfo" and pri.bSaveGameLoaded
+                and pri.InjuredState==2 and not pri.bIsSaving and not pc.bCinematicMode)
+
+    def _confirmed(self,pc):
+        mod = self.mod()
+        stack = pc.CanThrowGrenadesWhileInDownStateModifierStack
+        return (mod is not None and len(stack)==1 and stack[0]==mod
+                and _matches(pc,_GRENADE+"BaseValue",0.) and _matches(pc,_GRENADE,1.))
+
+    def remove(self):
+        if self.busy:
+            return False
+        if self.mod is None:
+            return True
+        self.removing = self.busy = True
+        try:
+            pc,mod = self.owner(),self.mod()
+            if (pc is not None and not pc.bDeleteMe and mod is not None
+                    and mod in pc.CanThrowGrenadesWhileInDownStateModifierStack):
+                pc.RemoveModifier(mod,_GRENADE,False)
+                if mod in pc.CanThrowGrenadesWhileInDownStateModifierStack:
+                    return False
+            self.mod = None
+            self.removing = False
+            return True
+        except Exception:
+            return False
+        finally:
+            self.busy = False
+
+    def update(self,pawn,sdk):
+        if self.busy or (self.attempted and self.mod is None):
+            return
+        if self.removing:
+            return None if self.remove() else _RETRY
+        try:
+            pc = self.owner()
+            if not self._eligible(pawn,pc):
+                if not self.remove():
+                    return _RETRY
+                if pawn.bBeingRevived:
+                    self.attempted = False
+                return
+            if self.mod is not None:
+                if self._confirmed(pc):
+                    return _PERMITTED
+                return _UNCONFIRMED if self.remove() else _RETRY
+            self.attempted = True
+            # Use the confirmed stack on this controller, independent of Axton's
+            # class asset. Do not stack with an existing permission or penalty.
+            if (not _matches(pc,_GRENADE,0.) or not _matches(pc,_GRENADE+"BaseValue",0.)
+                    or len(pc.CanThrowGrenadesWhileInDownStateModifierStack)
+                    or not callable(getattr(pc,"AddModifier",None))
+                    or not callable(getattr(pc,"RemoveModifier",None))):
+                return
+            kind = sdk.find_enum("EModifierType").MT_PreAdd
+            mod = sdk.construct_object("AttributeModifier",pc)
+            mod.Type,mod.Value = kind,1.
+            if mod.Type!=kind or mod.Value!=1.:
+                return _UNCONFIRMED
+            self.mod = sdk.unreal.WeakPointer(mod)
+            self.busy = True
+            try:
+                if (self.mod()==mod and pc.AddModifier(mod,_GRENADE,False) is True
+                        and self._confirmed(pc) and self._eligible(pawn,pc)):
+                    return _PERMITTED
+            finally:
+                self.busy = False
+        except Exception:
+            if self.mod is None:
+                return
+        # A failed setter can still have inserted our object. Undo it by identity.
+        return _UNCONFIRMED if self.remove() else _RETRY
+
+
+class _Injury:
+    """Only weak references survive callbacks. Never save or write player stats."""
+    def __init__(self,pawn,weak):
+        self.ref = weak(pawn)
+        self.grenades = _Grenades(pawn,weak)
+        self.mod = self.original_base = None
+        self.attempted = self.retiring = self.applying = self.paused = False
+
+    def remove(self,pawn,sdk):
+        if self.applying:
+            return False
+        mod = self.mod() if self.mod is not None else None
+        if mod is not None and mod in pawn.GroundSpeedModifierStack:
+            attr = sdk.find_object("AttributeDefinition",_FOOT)
+            self.applying = True
+            try:
+                attr.RemoveAttributeModifier(pawn,mod)
+            finally:
+                self.applying = False
+            if mod in pawn.GroundSpeedModifierStack:
+                return False
+        self.mod = self.original_base = None
+        return True
+
+    def move(self,pawn,sdk):
+        if self.applying or self.retiring or pawn.InjuredState!=2:
+            return
+        if pawn.bBeingRevived:
+            # BL2 stops movement during assistance. Recomputing now could undo it.
+            self.paused = True
+            return
+        if self.attempted and self.mod is None:
+            return
+        base,current = _speed(pawn,sdk)
+        if current<=0:
+            return  # Wait for the native weapon transition, never undo a freeze.
+        if self.paused or (self.mod is not None and base!=self.original_base):
+            if not self.remove(pawn,sdk):
+                return _RETRY
+            self.paused = self.attempted = False
+            base,current = _speed(pawn,sdk)
+        if self.attempted or self.retiring or current<=0:
+            return
+        # BL2 can assign the crawl speed directly, leaving the walking base intact.
+        # A neutral modifier then asks BL2 to re-evaluate the real stack. Adding
+        # 290 on top of an unchanged 440 base would give 730 before any skills.
+        if base==_CRAWL:
+            bonus = _WALK-_CRAWL
+        elif base==_WALK and current==_CRAWL:
+            bonus = 0.
+        else:
+            return
+        self.attempted = self.applying = True
+        try:
+            attr = sdk.find_object("AttributeDefinition",_FOOT)
+            kind = sdk.find_enum("EModifierType").MT_PreAdd
+            mod = sdk.construct_object("AttributeModifier",pawn)
+            if mod in pawn.GroundSpeedModifierStack:
+                return _SKIP
+            mod.Type,mod.Value = kind,bonus
+            if mod.Type!=kind or mod.Value!=bonus:
+                return _SKIP
+            self.mod = sdk.unreal.WeakPointer(mod)
+            self.original_base = base
+            # Register ownership first, even if native code raises after insertion.
+            attr.AddAttributeModifier(pawn,mod)
+            return _BONUS if mod in pawn.GroundSpeedModifierStack else _SKIP
+        finally:
+            self.applying = False
 
 
 class Revive:
@@ -47,8 +239,8 @@ class Revive:
         self._enabled = self._suspended = False
         self._next = 0.
         self._address = self._weak = None
-        self._pointer = None
-        self._attempted = {}
+        self._pointer = self._sdk = None
+        self._injuries = {}
         self._owned = []
         self._reported = set()
 
@@ -62,10 +254,11 @@ class Revive:
 
     def _ready(self,pawn):
         if (not self._enabled or self._suspended or len(self._owned)!=len(_FIELDS)
-                or not self._pointer or not _crouched_player(pawn)):
+                or not self._pointer or not _injured_player(pawn)):
             return False
         obj = pawn.GetInjuredDefinition()
-        return self._same(obj) and all(_matches(obj,k,v) for k,_,v in _FIELDS)
+        return obj is not None and self._same(obj) and _matches(obj,"InjuredMovementSpeed",_CRAWL) and all(
+            _matches(obj,k,v) for k,_,v in _FIELDS)
 
     def on_injured(self,pawn):
         """Post-SetupPlayerInjuredState only. Never simulate input from the tick."""
@@ -73,16 +266,17 @@ class Revive:
             if not self._ready(pawn):
                 return
             key = pawn._get_address()
-            if type(key) is not int or key<=0 or key in self._attempted:
+            if type(key) is not int or key<=0 or key in self._injuries:
+                return
+            self._injuries[key] = _Injury(pawn,self._pointer)
+            if not _can_stand(pawn):
                 return
             forced = pawn.bForceInjuredCrouch
             if type(forced) is not bool:
                 return
-            # Mark before either native callback, including re-entry or rejection.
-            self._attempted[key] = self._pointer(pawn)
             if forced:
                 pawn.ShouldCrouch(False)
-                if not self._ready(pawn):
+                if not self._ready(pawn) or not _can_stand(pawn):
                     return
             # Leave headroom checks and any other forced posture to BL2.
             # UndoForceCrouch might also cancel an unrelated restriction.
@@ -91,20 +285,66 @@ class Revive:
             # An uncertain native result is never a reason to repeat an input.
             return
 
-    def _forget_recovered(self):
-        for key,ref in tuple(self._attempted.items()):
+    def on_targeted(self,pawn):
+        """Fallback if the setup hook ran before the controller was attached."""
+        try:
+            if not self._enabled or pawn.InjuredState!=2:
+                return
+            key = pawn._get_address()
+            if type(key) is int and key>0 and key not in self._injuries and self._ready(pawn):
+                self._injuries[key] = _Injury(pawn,self._pointer)
+        except Exception:
+            return self._once(_SKIP)
+
+    def _finish(self,key,entry,pawn):
+        entry.retiring = True
+        removed = entry.grenades.remove()
+        if pawn is not None and not pawn.bDeleteMe and not entry.remove(pawn,self._sdk):
+            return _RETRY
+        if not removed:
+            return _RETRY
+        if self._injuries.get(key) is entry:
+            del self._injuries[key]
+
+    def on_recovered(self,pawn):
+        """Clear immediately, even if another injury occurs before the next tick."""
+        if not self._injuries:
+            return
+        try:
+            key = pawn._get_address()
+            entry = self._injuries.get(key)
+            if entry and entry.ref()==pawn and self._finish(key,entry,pawn):
+                return self._once(_RETRY)
+        except Exception:
+            return self._once(_RETRY)
+
+    def _service(self):
+        notice = None
+        for key,entry in tuple(self._injuries.items()):
             try:
-                pawn = ref()
-                if pawn is not None and not pawn.bDeleteMe and pawn.InjuredState:
-                    continue
+                pawn = entry.ref()
+                try:
+                    ready = not entry.retiring and self._ready(pawn)
+                except Exception:
+                    ready = False  # Do not leave a bonus on an unverified player.
+                if not ready:
+                    problem = self._finish(key,entry,pawn)
+                else:
+                    permission = entry.grenades.update(pawn,self._sdk)
+                    if entry.retiring:
+                        problem = self._finish(key,entry,pawn)
+                    else:
+                        movement = entry.move(pawn,self._sdk)
+                        problem = permission if permission in (_RETRY,_UNCONFIRMED) else movement or permission
             except Exception:
-                continue  # An unreadable pawn is not evidence of a recovery.
-            del self._attempted[key]
+                problem = _RETRY if entry.retiring else _SKIP
+            if problem and (not notice or notice in (_BONUS,_PERMITTED)):
+                notice = self._once(problem) or notice
+        return notice
 
     def _release(self):
         self._owned.clear()
         self._address = self._weak = self._pointer = None
-        self._attempted.clear()
 
     def _restore(self,obj):
         # Leave externally changed fields alone. Keep failed restores for a later retry.
@@ -127,6 +367,12 @@ class Revive:
 
     def update(self,sdk,enabled):
         """Call on the game thread. Returns a log line at most once per event per activation."""
+        self._sdk = sdk
+        note = self._definition(sdk,enabled)
+        movement = self._service() if self._injuries else None
+        return note or movement
+
+    def _definition(self,sdk,enabled):
         enabled = enabled is True
         if enabled!=self._enabled:
             self._enabled = enabled
@@ -136,9 +382,6 @@ class Revive:
                 self._suspended = bool(self._owned)
         if not self._owned and (not enabled or self._suspended):
             return
-        # Recovery and a second injury can both occur between definition polls.
-        if self._attempted:
-            self._forget_recovered()
         now = monotonic()
         if now<self._next:
             return
@@ -159,11 +402,13 @@ class Revive:
                     if not self._restore(obj):
                         return self._once(_RESTORE)
                     return
-                if all(_matches(obj,name,target) for name,_,target in _FIELDS):
+                if (_matches(obj,"InjuredMovementSpeed",_CRAWL)
+                        and all(_matches(obj,name,target) for name,_,target in _FIELDS)):
                     return
                 self._suspended = True
                 return self._once(_OTHER if self._restore(obj) else _RESTORE)
-            if not all(_matches(obj,name,original) for name,original,_ in _FIELDS):
+            if (not _matches(obj,"InjuredMovementSpeed",_CRAWL)
+                    or not all(_matches(obj,name,original) for name,original,_ in _FIELDS)):
                 self._suspended = True
                 return self._once(_OTHER)
             weak = getattr(getattr(sdk,"unreal",None),"WeakPointer",None)

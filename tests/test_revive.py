@@ -56,6 +56,31 @@ class Actor:
         return id(self)
 
 
+class Modifier:
+    def __init__(self,kind=None,value=0.):
+        self.Type,self.Value = kind,value
+
+
+class Foot:
+    """Simulate engine recalculation, with a live skill, shield and flat effects."""
+    def refresh(self,pawn):
+        stack = pawn.GroundSpeedModifierStack
+        def total(kind):
+            return sum(m.Value for m in stack if m.Type==kind)
+        pawn.GroundSpeed = ((pawn.GroundSpeedBaseValue+total("Pre")) *
+                            (1+total("Scale"))+total("Post"))
+
+    def AddAttributeModifier(self,pawn,mod):
+        pawn.GroundSpeedModifierStack.append(mod)
+        self.refresh(pawn)
+        return True
+
+    def RemoveAttributeModifier(self,pawn,mod):
+        pawn.GroundSpeedModifierStack.remove(mod)
+        self.refresh(pawn)
+        return True
+
+
 class ReviveTests(unittest.TestCase):
     def setUp(self):
         self.now = 0.
@@ -77,6 +102,8 @@ class ReviveTests(unittest.TestCase):
         pc.PlayerReplicationInfo = pri
         pc.Pawn = Actor("WillowPlayerPawn",world,Controller=pc,PlayerReplicationInfo=pri,
                         InjuredState=1,bIsCrouched=True,bForceInjuredCrouch=forced,
+                        bBeingRevived=False,InjuredDeadState=0,GroundSpeedModifierStack=[],
+                        GroundSpeed=0.,
                         bCanSprintWhileInjured=True,GroundSpeedBaseValue=440.,
                         GetInjuredDefinition=Mock(return_value=self.obj),
                         ShouldCrouch=Mock(),UnCrouch=Mock(),UndoForceCrouch=Mock())
@@ -104,6 +131,361 @@ class ReviveTests(unittest.TestCase):
         pawn.InjuredState = 1
         self.mod.on_injured(pawn)
         self.assertEqual(pawn.UnCrouch.call_count,2)
+
+    def moving(self,base=150.,current=150.,*,standing=True):
+        self.foot = Foot()
+        def lookup(cls,name):
+            if (cls,name)==(revive._CLASS,revive._PATH):
+                return self.obj
+            if (cls,name)==("AttributeDefinition","D_Attributes.GameplayAttributes.FootSpeed"):
+                return self.foot
+            raise LookupError(name)
+        self.sdk.find_object.side_effect = lookup
+        self.sdk.find_enum = Mock(return_value=SimpleNamespace(MT_PreAdd="Pre"))
+        self.sdk.construct_object = Mock(side_effect=lambda cls,owner:Modifier())
+        self.update()
+        pawn = self.player()
+        pawn.bIsCrouched = not standing
+        pawn.GroundSpeedBaseValue,pawn.GroundSpeed = base,current
+        self.mod.on_injured(pawn)
+        pawn.InjuredState = 2
+        return pawn
+
+    def grenade_player(self):
+        pawn = self.moving(440.,440.)
+        pawn.UseInjuredDefinitionOverride = pawn.InjuredPreDeathState = 0
+        pc,pri = pawn.Controller,pawn.PlayerReplicationInfo
+        pri.InjuredState,pri.bSaveGameLoaded,pri.bIsSaving = 2,True,False
+        pc.bCinematicMode = False
+        pc.CanThrowGrenadesWhileInDownState = 0.
+        pc.CanThrowGrenadesWhileInDownStateBaseValue = 0.
+        stack = pc.CanThrowGrenadesWhileInDownStateModifierStack = []
+        def refresh():
+            pc.CanThrowGrenadesWhileInDownState = (pc.CanThrowGrenadesWhileInDownStateBaseValue
+                                                   +sum(mod.Value for mod in stack))
+        def add(mod,name,suppress):
+            stack.append(mod)
+            refresh()
+            return True
+        def remove(mod,name,suppress):
+            stack.remove(mod)
+            refresh()
+            return True
+        pc.AddModifier,pc.RemoveModifier = Mock(side_effect=add),Mock(side_effect=remove)
+        return pawn,pc,stack
+
+    def test_permission_is_only_an_individual_host_controller_effect(self):
+        pawn,pc,stack = self.grenade_player()
+        self.assertEqual(self.update(),revive._PERMITTED)
+        other,another,others = self.grenade_player()
+        self.assertIsNone(self.update())
+        effect, = stack
+        self.assertIsNot(effect,others[0])
+        self.assertEqual((effect.Type,effect.Value),("Pre",1.))
+        pc.AddModifier.assert_called_once_with(effect,"CanThrowGrenadesWhileInDownState",False)
+        self.assertEqual(pc.CanThrowGrenadesWhileInDownStateBaseValue,0.)
+        self.assertEqual(pc.CanThrowGrenadesWhileInDownState,1.)
+        pawn.InjuredState = 0
+        self.mod.on_recovered(pawn)
+        pc.RemoveModifier.assert_called_once_with(effect,"CanThrowGrenadesWhileInDownState",False)
+        self.assertFalse(stack)
+        self.assertEqual(pc.CanThrowGrenadesWhileInDownState,0.)
+        self.assertEqual(another.CanThrowGrenadesWhileInDownState,1.)
+        self.update(False)
+        self.assertFalse(others)
+
+    def test_no_permission_for_special_injury_existing_skill_or_uncertain_identity(self):
+        for target,field,value in (
+                ("world","NetMode",0),("world","NetMode",3),
+                ("pawn","UseInjuredDefinitionOverride",1),("pawn","InjuredPreDeathState",1),
+                ("pawn","InjuredState",1),("pawn","bBeingRevived",True),
+                ("pri","InjuredState",0),("pri","bIsSaving",True),("pri","bSaveGameLoaded",False),
+                ("pc","bCinematicMode",True),("pc","CanThrowGrenadesWhileInDownState",1.),
+                ("pc","CanThrowGrenadesWhileInDownStateBaseValue",1.),
+                ("pc","CanThrowGrenadesWhileInDownStateModifierStack",[Modifier("Pre",0.)]),
+                ("pc","CanThrowGrenadesWhileInDownStateModifierStack",None),
+                ("pc","RemoveModifier",None)):
+            with self.subTest(field=field,value=value):
+                pawn,pc,stack = self.grenade_player()
+                obj = dict(world=pawn.WorldInfo,pawn=pawn,pc=pc,pri=pawn.PlayerReplicationInfo)[target]
+                setattr(obj,field,value)
+                self.update()
+                pc.AddModifier.assert_not_called()
+                self.assertFalse(stack)
+                self.mod.on_recovered(pawn)
+
+    def test_permission_removed_even_after_the_player_pawn_has_been_collected(self):
+        pawn,pc,stack = self.grenade_player()
+        self.update()
+        self.assertTrue(stack)
+        pc.Pawn = None
+        ref = weakref.ref(pawn)
+        del pawn
+        self.assertIsNone(ref())
+        self.update()
+        self.assertFalse(stack)
+        pc.RemoveModifier.assert_called_once()
+        self.assertFalse(self.mod._injuries)
+
+    def test_permission_ends_on_respawn_travel_or_controller_change(self):
+        for reason in ("death","deleted","travel","replaced","special"):
+            with self.subTest(reason=reason):
+                pawn,pc,stack = self.grenade_player()
+                self.update()
+                self.assertTrue(stack)
+                if reason=="death":
+                    pawn.InjuredDeadState = 1
+                elif reason=="deleted":
+                    pawn.bDeleteMe = True
+                elif reason=="travel":
+                    pawn.WorldInfo.PreparingLevelNames = ["next"]
+                elif reason=="replaced":
+                    pc.Pawn = self.player()
+                else:
+                    pawn.UseInjuredDefinitionOverride = 1
+                self.update()
+                self.assertFalse(stack)
+                self.mod.on_recovered(pawn)
+                pc.RemoveModifier.assert_called_once()
+
+    def test_foreign_permission_granted_during_injury_remains_untouched(self):
+        pawn,pc,stack = self.grenade_player()
+        self.update()
+        own, = stack
+        skill = Modifier("Pre",1.)
+        pc.AddModifier(skill,revive._GRENADE,False)
+        self.update()
+        self.assertEqual(stack,[skill])
+        self.mod.on_recovered(pawn)
+        self.assertEqual(pc.CanThrowGrenadesWhileInDownState,1.)
+        pc.RemoveModifier.assert_called_once_with(own,revive._GRENADE,False)
+
+    def test_permission_rollback_when_add_throws_refuses_or_does_not_update_value(self):
+        for reason in ("error","refused","unchanged"):
+            with self.subTest(reason=reason):
+                pawn,pc,stack = self.grenade_player()
+                def uncertain(mod,name,suppress):
+                    stack.append(mod)
+                    if reason=="error":
+                        raise RuntimeError("details")
+                    return reason!="refused"
+                pc.AddModifier.side_effect = uncertain
+                self.assertEqual(self.update(),revive._UNCONFIRMED)
+                self.update()
+                self.assertFalse(stack)
+                pc.AddModifier.assert_called_once()
+                pc.RemoveModifier.assert_called_once()
+                self.update(False)
+
+    def test_missing_remove_confirmation_retries_without_leaking_speed_bonus(self):
+        pawn,pc,stack = self.grenade_player()
+        pawn.GroundSpeedBaseValue = pawn.GroundSpeed = 150.
+        self.update()
+        self.assertTrue(pawn.GroundSpeedModifierStack)
+        self.assertTrue(stack)
+        with patch.object(pc,"RemoveModifier",return_value=False):
+            self.assertEqual(self.update(False),revive._RETRY)
+            self.assertFalse(pawn.GroundSpeedModifierStack)
+            self.assertTrue(stack)
+        self.update(False)
+        self.assertFalse(stack)
+        self.assertFalse(self.mod._injuries)
+
+    def test_reentrant_revival_during_grenade_grant_does_not_keep_the_effect(self):
+        pawn,pc,stack = self.grenade_player()
+        add = pc.AddModifier.side_effect
+        def revive_now(*args):
+            self.mod.on_recovered(pawn)
+            return add(*args)
+        pc.AddModifier.side_effect = revive_now
+        self.update()
+        self.assertFalse(stack)
+        self.assertFalse(self.mod._injuries)
+
+    def test_shield_recharged_and_new_kill_skill_during_injury_survive_ally_revive(self):
+        pawn = self.moving()
+        shield,skill,flat = Modifier("Scale",.5),Modifier("Scale",.25),Modifier("Post",10.)
+        self.foot.AddAttributeModifier(pawn,shield)
+        self.foot.AddAttributeModifier(pawn,flat)
+        self.assertEqual(self.update(),revive._BONUS)
+        self.assertEqual(pawn.GroundSpeed,670.)
+        self.assertEqual(pawn.GroundSpeedBaseValue,150.)
+        self.assertEqual(pawn.GroundSpeedModifierStack[-1].Value,290.)
+        self.foot.RemoveAttributeModifier(pawn,shield)
+        self.foot.AddAttributeModifier(pawn,skill)
+        self.update(elapsed=3.)
+        self.assertEqual(pawn.GroundSpeed,560.)
+        pawn.bBeingRevived = True
+        pawn.GroundSpeed = 0.
+        self.update()
+        self.assertEqual(pawn.GroundSpeed,0.)
+        pawn.InjuredState,pawn.GroundSpeedBaseValue = 0,440.
+        self.mod.on_recovered(pawn)
+        self.assertEqual(pawn.GroundSpeedModifierStack,[flat,skill])
+        self.assertEqual(pawn.GroundSpeed,560.)
+        self.sdk.construct_object.assert_called_once_with("AttributeModifier",pawn)
+        self.assertFalse(self.mod._injuries)
+
+    def test_crawl_with_walking_base_recalculates_without_double_bonus_on_second_wind(self):
+        pawn = self.moving(440.)
+        skill = Modifier("Scale",.25)
+        pawn.GroundSpeedModifierStack.append(skill)
+        self.update()
+        self.assertEqual(pawn.GroundSpeed,550.)
+        self.assertEqual(pawn.GroundSpeedModifierStack[-1].Value,0.)
+        self.foot.RemoveAttributeModifier(pawn,skill)
+        self.assertEqual(pawn.GroundSpeed,440.)
+        pawn.InjuredState,pawn.GroundSpeed = 0,150.
+        self.update()  # Even without the immediate recovery callback.
+        self.assertEqual(pawn.GroundSpeed,440.)
+        self.assertFalse(pawn.GroundSpeedModifierStack)
+
+    def test_immediate_second_injury_rearms_without_waiting_for_a_tick(self):
+        pawn = self.moving(standing=False)
+        self.update()
+        pawn.InjuredState = 0
+        self.mod.on_recovered(pawn)
+        pawn.InjuredState = 1
+        self.mod.on_injured(pawn)
+        pawn.InjuredState = 2
+        self.update()
+        self.assertEqual(pawn.UnCrouch.call_count,2)
+        self.assertEqual(pawn.GroundSpeed,440.)
+        self.assertEqual(len(pawn.GroundSpeedModifierStack),1)
+
+    def test_simultaneous_players_and_duplicates_never_share_a_modifier(self):
+        first,second = self.moving(),self.moving()
+        same_value = Modifier("Pre",290.)
+        second.GroundSpeedModifierStack.append(same_value)
+        for _ in range(5):
+            self.mod.on_injured(first)
+            self.mod.on_injured(second)
+            self.update()
+        self.assertEqual(self.sdk.construct_object.call_count,2)
+        self.assertIsNot(first.GroundSpeedModifierStack[-1],second.GroundSpeedModifierStack[-1])
+        first.InjuredState = 0
+        self.mod.on_recovered(first)
+        self.assertFalse(first.GroundSpeedModifierStack)
+        self.assertEqual(len(second.GroundSpeedModifierStack),2)
+        self.update(False)
+        self.assertEqual(second.GroundSpeedModifierStack,[same_value])
+
+    def test_targeted_only_no_bonus_while_frozen_reviving_or_dead(self):
+        pawn = self.moving()
+        for state,speed,helping in ((1,150.,False),(2,0.,False),(2,150.,True)):
+            pawn.InjuredState,pawn.GroundSpeed,pawn.bBeingRevived = state,speed,helping
+            self.update()
+            self.assertFalse(pawn.GroundSpeedModifierStack)
+        pawn.bBeingRevived = False
+        self.update()
+        self.assertEqual(pawn.GroundSpeed,440.)
+        pawn.InjuredDeadState = 1
+        self.update()
+        self.assertFalse(pawn.GroundSpeedModifierStack)
+
+    def test_aborted_revive_and_disconnect_or_travel_release_the_right_effect(self):
+        for reason in ("bIsInactive","travel","client","detached","alternate"):
+            with self.subTest(reason=reason):
+                pawn = self.moving()
+                self.update()
+                pawn.bBeingRevived,pawn.GroundSpeed = True,0.
+                self.update()
+                pawn.bBeingRevived,pawn.GroundSpeed = False,150.
+                self.update()
+                self.assertEqual(pawn.GroundSpeed,440.)
+                self.assertEqual(len(pawn.GroundSpeedModifierStack),1)
+                if reason=="travel":
+                    pawn.WorldInfo.PreparingLevelNames = ["new"]
+                elif reason=="client":
+                    pawn.WorldInfo.NetMode = 3
+                elif reason=="detached":
+                    pawn.Controller.Pawn = None
+                elif reason=="alternate":
+                    pawn.GetInjuredDefinition.return_value = Definition(88)
+                else:
+                    pawn.PlayerReplicationInfo.bIsInactive = True
+                self.update()
+                self.assertFalse(pawn.GroundSpeedModifierStack)
+
+    def test_unrecognized_base_or_custom_movement_is_untouched(self):
+        for base,current in ((610.,150.),(440.,300.),(440.,540.),(440.,float("nan"))):
+            with self.subTest(base=base,current=current):
+                pawn = self.moving(base,current)
+                self.update()
+                self.sdk.construct_object.assert_not_called()
+                self.assertFalse(pawn.GroundSpeedModifierStack)
+                self.mod.on_recovered(pawn)
+
+    def test_fallback_at_targeted_stage_never_forces_input_and_respects_sdk_wrappers(self):
+        pawn = self.moving(standing=False)
+        self.mod.on_recovered(pawn)
+        pawn.GroundSpeedBaseValue = pawn.GroundSpeed = object()
+        self.foot.GetBaseValueFromContext = Mock(return_value=440.)
+        self.foot.GetValueFromContext = Mock(return_value=150.)
+        self.foot.refresh = Mock()
+        self.mod.on_targeted(pawn)
+        self.mod.on_targeted(pawn)
+        self.update()
+        pawn.UnCrouch.assert_called_once()
+        self.assertEqual(len(pawn.GroundSpeedModifierStack),1)
+        self.assertEqual(pawn.GroundSpeedModifierStack[0].Value,0.)
+
+    def test_native_base_change_during_injury_never_keeps_the_additive_bonus(self):
+        pawn = self.moving()
+        self.update()
+        pawn.GroundSpeedBaseValue = 440.
+        self.foot.refresh(pawn)
+        self.update()
+        self.assertFalse(pawn.GroundSpeedModifierStack)
+        self.assertEqual(pawn.GroundSpeed,440.)
+
+    def test_canceled_revival_does_not_recalculate_while_movement_is_frozen(self):
+        pawn = self.moving()
+        self.update()
+        pawn.bBeingRevived,pawn.GroundSpeed = True,0.
+        self.update()
+        pawn.bBeingRevived = False
+        self.update()
+        self.assertEqual(pawn.GroundSpeed,0.)
+        pawn.GroundSpeed = 150.
+        self.update()
+        self.assertEqual(pawn.GroundSpeed,440.)
+
+    def test_missing_controller_pri_or_definition_cleans_up_our_modifier(self):
+        for attr in ("PlayerReplicationInfo","Controller","WorldInfo","GetInjuredDefinition"):
+            with self.subTest(attr=attr):
+                pawn = self.moving()
+                self.update()
+                setattr(pawn,attr,None)
+                self.update()
+                self.assertFalse(pawn.GroundSpeedModifierStack)
+                self.assertFalse(self.mod._injuries)
+
+    def test_uncertain_add_never_stacks_and_failed_removal_retries_after_disable(self):
+        pawn = self.moving()
+        add = self.foot.AddAttributeModifier
+        def uncertain(owner,mod):
+            add(owner,mod)
+            raise RuntimeError("private details")
+        self.foot.AddAttributeModifier = uncertain
+        self.assertEqual(self.update(),revive._SKIP)
+        self.update()
+        self.assertEqual(len(pawn.GroundSpeedModifierStack),1)
+        with patch.object(self.foot,"RemoveAttributeModifier",return_value=False):
+            self.assertEqual(self.update(False),revive._RETRY)
+            self.assertEqual(len(pawn.GroundSpeedModifierStack),1)
+        self.update(False)
+        self.assertFalse(pawn.GroundSpeedModifierStack)
+        self.assertFalse(self.mod._injuries)
+
+    def test_no_sdk_modifier_support_never_falls_back_to_a_direct_write(self):
+        pawn = self.moving()
+        self.sdk.find_enum.side_effect = ValueError("not available")
+        self.assertEqual(self.update(),revive._SKIP)
+        self.update()
+        self.assertEqual((pawn.GroundSpeed,pawn.GroundSpeedBaseValue),(150.,150.))
+        self.assertEqual(self.obj.InjuredMovementSpeed,150.)
+        self.sdk.construct_object.assert_not_called()
 
     def test_only_current_down_player_without_crouch_input_on_authority_is_eligible(self):
         self.update()
@@ -148,7 +530,7 @@ class ReviveTests(unittest.TestCase):
         del self.obj
         self.assertIsNone(self.mod._weak())
         self.update(elapsed=3.)
-        self.assertEqual(replacement.values(),(2.5,False,True,440.))
+        self.assertEqual(replacement.values(),(2.5,False,True,150.))
         self.update(False)
         self.assertEqual(replacement.values(),(5.,True,False,150.))
 
@@ -212,23 +594,24 @@ class ReviveTests(unittest.TestCase):
                     pawn.UnCrouch.assert_not_called()
                 pawn.UndoForceCrouch.assert_not_called()
 
-    def test_only_four_fields_changed_throttle_and_immediate_restore(self):
+    def test_only_three_fields_changed_never_writes_speed_and_immediate_restore(self):
         before = vars(self.obj).copy()
         self.assertIsNone(self.update(False))
         self.sdk.find_object.assert_not_called()
         note = self.update()
         self.assertIn("2,5",note)
-        self.assertIn("440",note)
-        self.assertEqual(self.obj.values(),(2.5,False,True,440.))
+        self.assertIn("bonus personale",note)
+        self.assertEqual(self.obj.values(),(2.5,False,True,150.))
         for _ in range(50):
             self.assertIsNone(self.update(elapsed=.01))
         self.sdk.find_object.assert_called_once_with("WillowGame.InjuredDefinition",
                                                      "GD_PlayerShared.injured.PlayerInjuredDefinition")
         self.assertIsNone(self.update(elapsed=3.))
-        self.assertEqual(len(self.obj.writes),4)
+        self.assertEqual(len(self.obj.writes),3)
         self.assertIsNone(self.update(False))
         self.assertEqual(self.obj.values(),(5.,True,False,150.))
-        self.assertEqual(len(self.obj.writes),8)
+        self.assertEqual(len(self.obj.writes),6)
+        self.assertNotIn("InjuredMovementSpeed",[key for key,_ in self.obj.writes])
         for field,value in before.items():
             self.assertEqual(getattr(self.obj,field),value)
         self.assertIn("2,5",self.update())
@@ -259,7 +642,7 @@ class ReviveTests(unittest.TestCase):
 
     def test_partial_write_failure_and_ignored_setter_roll_back_every_owned_field(self):
         for attr in ("ignore","fail"):
-            for field in ("ReviveDuration","bForceCrouch","bAllowSprinting","InjuredMovementSpeed"):
+            for field in ("ReviveDuration","bForceCrouch","bAllowSprinting"):
                 with self.subTest(attr=attr,field=field):
                     setattr(self.obj,attr,field)
                     message = self.update()

@@ -14,6 +14,7 @@ _LOG = "prestazioni.log"
 _OLD = "prestazioni-precedenti.log"
 _HEADER = b"BL2 Mod Server - prestazioni v1\n"
 _LIMIT = 1024 * 1024
+_LINE_LIMIT = 2048
 
 
 def _number(value,limit):
@@ -32,6 +33,9 @@ def _validated(data,now):
             or not 0<=data["end"]-data["peak_at"]<=data["seconds"]+.001):
         return
     clean = {key:data[key] for key in (*bounds,"zone")}
+    total,peak,slow = (data.get(key) for key in ("ai_spawns","ai_spawn_peak","ai_spawn_slow"))
+    if all(type(n) is int for n in (total,peak,slow)) and 0<=slow<=peak<=total<=10000:
+        clean.update(ai_spawns=total,ai_spawn_peak=peak,ai_spawn_slow=slow)
     if all(_number(data.get(k),60000) for k in ("frame_mod_ms","frame_drop_ms")):
         clean.update(frame_mod_ms=data["frame_mod_ms"],frame_drop_ms=data["frame_drop_ms"])
         if (data.get("section") in ("teleport","lobby e viaggio","missioni e raduno","dialoghi",
@@ -74,6 +78,10 @@ def _line(row):
                   f" · bottino {row['frame_drop_ms']} ms")
         if row.get("section_ms",0)>=1.:
             detail += f" · controllo più lungo · {row['section']} {row['section_ms']} ms"
+    if "ai_spawns" in row:
+        detail += (f" · Eventi di comparsa IA nell’intervallo {row['ai_spawns']}"
+                   f" · massimo per fotogramma {row['ai_spawn_peak']}"
+                   f" · nel fotogramma più lento {row['ai_spawn_slow']}")
     return (f"{row['time']} · {row['zone']} · {players} · IA {val('ai')} · "
             f"{val('fps')} FPS · max {val('peak_ms')} ms alle {row['peak_time']} · "
             f"oltre 100 ms {val('slow')} · controlli {val('mod_ms')} ms · bottino {val('drop_ms')} ms · "
@@ -119,14 +127,17 @@ class Monitor:
         self.error = False
         try:
             root = server_link._root()
+            # Rich samples can exceed 655 bytes. Read enough for all 100
+            # records plus the partial line discarded at the start.
+            tail = (self.history.maxlen+1)*_LINE_LIMIT
             for path in (root/_OLD,root/_LOG):
                 size = _size(path)
                 if size:
                     with path.open("rb") as f:
-                        f.seek(max(len(_HEADER),size-65536))
+                        f.seek(max(len(_HEADER),size-tail))
                         if f.tell()>len(_HEADER):
-                            f.readline(2048)
-                        self.history.extend(f.read(65536).decode("utf-8").splitlines())
+                            f.readline(_LINE_LIMIT)
+                        self.history.extend(f.read(tail).decode("utf-8").splitlines())
         except FileNotFoundError:
             pass
         except (OSError,ValueError):

@@ -8,7 +8,8 @@ from .menu import _FARM
 
 # Dialogue skipping is an F8 choice for the current run. Keep it out of
 # startup, map recovery and the list of missing server features.
-_PLAN = {"hosting": ("Host permanente", True), "fifth": ("Quinto posto", True),
+_PLAN = {"hosting": ("Host permanente", True), "commands_only": ("Chat solo comandi", True),
+         "voice_muted": ("Silenzia voce", True), "fifth": ("Quinto posto", True),
          "farm": ("Nemici e bottino", _FARM), "missions": ("Missioni in dialogo", True),
          "party_tp": ("Teleport per tutti", True),
          "exit_key": ("Viaggio con E", True)}

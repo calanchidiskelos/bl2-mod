@@ -184,8 +184,8 @@ class Server:
         label(right, "Salta dialoghi OFF all’avvio · F8 → 5 → 5 per attivarlo.\n"
                      "Con ospiti si attivano Raduno e Viaggio con E.",
               gap=7, width=400)
-        label(right, "Teleport per tutti all’avvio · F8 → 5 → 4 → 4", 15, GOLD, True, 11, 400)
-        label(right, "Menu sul server    F8 oppure Ins", 15, TEXT, True, 5, 400)
+        label(right, "Chat solo comandi · Voce silenziata · Aiuto !tp", 15, GOLD, True, 11, 400)
+        label(right, "Voce, teleport e chat    F8 o Ins → 5 → 4", 15, TEXT, True, 5, 400)
 
         activity = row(main, BG, 17)
         label(activity, "Attività", 18, TEXT, True, side="left")

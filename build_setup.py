@@ -93,9 +93,10 @@ def payload(source=None,*,updater=False,server=False):
     app = build_installer.ROOT/"app"
     if server and updater:
         # Only the updater and its imports. No game runtime, save data or credentials.
-        modules = ("server_update", "server_watch", "github_release", "deathtrap", "lzo1x",
+        modules = ("server_update", "server_watch", "github_release", "lzo1x",
                    "steam_bl2", "save_backup", "map_bl2", "level_files")
         content = {f"app/{m}.py": (app/f"{m}.py").read_bytes() for m in modules}
+        content["app/deathtrap.py"] = build_installer.readonly_deathtrap()
         content["app/__main__.py"] = (app/"server_updater_main.py").read_bytes()
     else:
         content = {p:b for p,b in build_installer.files().items() if p.startswith("app/")}

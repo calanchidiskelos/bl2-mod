@@ -1,4 +1,5 @@
 """Synthetic host telemetry and temporary monitor files only."""
+import json
 import os
 from pathlib import Path
 import sys
@@ -52,6 +53,58 @@ class PerformanceTests(unittest.TestCase):
             row = perf._validated(dict(data,**change),100.)
             self.assertNotIn("section",row)
             self.assertNotIn("section_ms",row)
+
+    def test_spawn_window_peak_and_slowest_frame_are_distinct_and_do_not_trigger_alerts(self):
+        counts = dict(ai_spawns=97,ai_spawn_peak=43,ai_spawn_slow=2)
+        data = dict(self.sample,slow=0,peak_ms=50.,mod_ms=1.,ping_ms=16,**counts)
+        _,row,history,_ = self.monitor.poll(11,data)
+        self.assertEqual({k:row[k] for k in counts},counts)
+        self.assertEqual(row["reason"],"Nessuna soglia superata.")
+        self.assertIn("IA 13",history[-1])
+        self.assertIn("Eventi di comparsa IA nell’intervallo 97",history[-1])
+        self.assertIn("massimo per fotogramma 43",history[-1])
+        self.assertIn("nel fotogramma più lento 2",history[-1])
+        self.assertEqual(perf.Monitor().history,history)
+        zeros = dict.fromkeys(counts,0)
+        self.assertIn("nell’intervallo 0",self.monitor.poll(12,dict(self.sample,**zeros))[2][-1])
+        self.assertNotIn("comparsa IA",self.monitor.poll(13,self.sample)[2][-1])
+
+    def test_invalid_or_partial_spawn_counts_drop_only_the_optional_group(self):
+        data = dict(self.sample,frame_mod_ms=3.,frame_drop_ms=.4,section="monitor",section_ms=2.)
+        expected = perf._validated(data,100.)
+        counts = dict(ai_spawns=4,ai_spawn_peak=2,ai_spawn_slow=1)
+        for name in counts:
+            other = {k:v for k,v in counts.items() if k!=name}
+            self.assertEqual(perf._validated(dict(data,**other),100.),expected)
+            for value in (None,True,False,1.,-1,"1",10001):
+                with self.subTest(field=name,value=value):
+                    group = dict(counts,**{name:value})
+                    self.assertEqual(perf._validated(dict(data,**group),100.),expected)
+        for change in (dict(ai_spawn_peak=5),dict(ai_spawn_slow=3)):
+            self.assertEqual(perf._validated(dict(data,**dict(counts,**change)),100.),expected)
+
+    def test_full_spawn_report_fits_heartbeat_and_single_log_record(self):
+        sample = dict(self.sample,zone="x"*80,end=10000000.12345679,peak_at=9999998.12345679,
+                      seconds=11.999,peak_ms=1499.9,slow=120,fps=9999.9,mod_ms=59999.99,
+                      drop_ms=59999.99,worker_ms=119999.99,players=5,ai=256,ping_ms=1020,
+                      frame_mod_ms=59999.99,frame_drop_ms=59999.99,section="menu e rianimazione",
+                      section_ms=59999.99,ai_spawns=10000,ai_spawn_peak=10000,ai_spawn_slow=10000)
+        self.clock.return_value = sample["end"]
+        self.assertLessEqual(len(json.dumps(sample,allow_nan=False)),640)
+        client = perf.server_link.Client(self.folder)
+        client.metrics,client.network,client.token = sample,"Pubblica online","a"*32
+        client.publish("è"*360,"a"*64)
+        state = (self.folder/"state.json").read_bytes()
+        self.assertLessEqual(len(state),2048)
+        self.assertEqual(json.loads(state)["metrics"],sample)
+        _,row,history,_ = self.monitor.poll(11,sample)
+        self.assertEqual(row["ai_spawns"],10000)
+        self.assertIn("menu e rianimazione",history[-1])
+        self.assertLessEqual(len((history[-1]+"\n").encode("utf-8")),perf._LINE_LIMIT)
+        self.assertEqual(perf.Monitor().history,history)
+        lines = [f"{i} {history[-1]}" for i in range(300)]
+        (self.folder/perf._LOG).write_bytes(perf._HEADER+("\n".join(lines)+"\n").encode("utf-8"))
+        self.assertEqual(list(perf.Monitor().history),lines[-100:])
 
     def test_invalid_stale_or_incomplete_samples(self):
         for change in (dict(zone="bad\nname"),dict(peak_at=10),dict(fps=float("nan")),
