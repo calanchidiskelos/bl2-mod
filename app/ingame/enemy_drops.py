@@ -1,4 +1,5 @@
 """Multiply actual ordinary resource drops, keeping gear and quest items separate."""
+from collections import OrderedDict
 from copy import copy
 from math import cos, isfinite, sin
 from random import choice, random
@@ -19,6 +20,8 @@ _RARE = stock._BASE+"EnemyDropPools.Pool_GunsAndGear_04_Rare"
 _VERY_RARE = stock._BASE+"EnemyDropPools.Pool_GunsAndGear_05_VeryRare"
 _RESOURCES = frozenset((stock._MONEY,stock._BIG,stock._HEALTH,*stock._AMMO,_ALWAYS,
                         stock._RES+"Eridium_Bar",stock._RES+"Eridium_Stick"))
+_AMMO_SOURCES = frozenset((*stock._AMMO,_ALWAYS))
+_STOCK_FIRST = {items[0]:name for name,(_,items) in stock._LISTS.items()}
 _BADASS_LISTS = {
     package+".ListDefs."+name: (tier,size)
     for package in ("GD_Itempools","GD_Anemone_ItemPools")
@@ -199,28 +202,35 @@ def _bonus(row,general,chance,sdk,blocked,tier=1):
 
 
 def _source(rows,names,blocked):
-    # The tail may contain quests, enemy loadout, cosmetics or unique rewards.
-    paths = []
+    # The three stock lists have distinct first pools. Stop on a mismatch
+    # instead of walking Badass rows twice or touching a scripted tail.
+    prefix = []
     for row in rows:
         pool = row.ItemPool
         if pool is None or pool.Class.Name!="ItemPoolDefinition":
-            break
+            return None
         path = pool._path_name()
-        paths.append(stock._MONEY if path==stock._BIG else path)
-        if len(paths)>=8:
+        if path==stock._BIG:
+            path = stock._MONEY
+        if not prefix:
+            source = _STOCK_FIRST.get(path)
+            if source is None or source not in names:
+                return None
+            expected = stock._LISTS[source][1]
+        if path!=expected[len(prefix)]:
+            return None
+        prefix.append((row,pool))
+        if len(prefix)==len(expected):
             break
-    source = next((name for name,(_,items) in stock._LISTS.items()
-                   if name in names and tuple(paths[:len(items)])==items),None)
-    if not source:
+    else:
         return None
     resources,gear = set(),None
-    for i,name in enumerate(stock._LISTS[source][1]):
-        row = rows[i]
-        if _address(row.ItemPool) in blocked:
+    for name,(row,pool) in zip(expected,prefix):
+        if _address(pool) in blocked:
             continue
         p = row.PoolProbability
-        if not (isfinite(p.BaseValueConstant) and 0<=p.BaseValueConstant<=1
-                and 0<p.BaseValueScaleConstant<=5):
+        chance = p.BaseValueConstant
+        if not (isfinite(chance) and 0<=chance<=1 and 0<p.BaseValueScaleConstant<=5):
             continue
         if name in _RESOURCES:
             resources.add(name)
@@ -355,21 +365,32 @@ def _new_pickups(pc,previous):
     return current.values()
 
 
-def _grade(item,world,blocked):
+def _grade(item,world,blocked,definitions):
     if (item is None or item.Class.Name!="WillowUsableItem" or item.bDeleteMe
             or item.WorldInfo!=world):
         return None
     data = item.DefinitionData
-    grade = data.BalanceDefinition
-    if (grade is None or grade.Class.Name!="InventoryBalanceDefinition"
-            or _address(grade) in blocked or grade._path_name() not in _GRADES
-            or data.ItemDefinition is None or data.ItemDefinition.Class.Name!="UsableItemDefinition"
-            or data.ItemDefinition._path_name().casefold() not in auto_collect._ALLOWED):
+    grade,definition = data.BalanceDefinition,data.ItemDefinition
+    if grade is None or definition is None:
         return None
-    return grade
+    key = _address(grade),_address(definition)
+    if not all(key) or key[0] in blocked:
+        return None
+    # Only cache the immutable asset classification within this death.
+    # Never reuse eligibility, ownership or mission checks from another item.
+    kind = definitions.get(key)
+    if kind is None:
+        if (grade.Class.Name!="InventoryBalanceDefinition" or definition.Class.Name!="UsableItemDefinition"
+                or definition._path_name().casefold() not in auto_collect._ALLOWED):
+            return None
+        kind = _GRADES.get(grade._path_name())
+        if kind is None:
+            return None
+        definitions[key] = kind
+    return grade,kind
 
 
-def _resource(pickup,pawn,resources,blocked):
+def _resource(pickup,pawn,resources,blocked,definitions):
     if (pickup.Class.Name!="WillowPickup" or pickup.WorldInfo!=pawn.WorldInfo
             or pickup.bHidden or pickup.bIsMissionItem or pickup.bIsMissionDirector
             or pickup.bCostsToPickUp or pickup.bIsPickupAttachedToSomething or pickup.Base is not None):
@@ -379,12 +400,12 @@ def _resource(pickup,pawn,resources,blocked):
     if not distance2<=768**2:
         return None
     item = pickup.Inventory
-    grade = _grade(item,pawn.WorldInfo,blocked)
-    if grade is None or item.MissionDenyPickup():
+    result = _grade(item,pawn.WorldInfo,blocked,definitions)
+    if result is None or item.MissionDenyPickup():
         return None
-    kind = _GRADES[grade._path_name()]
-    if kind in resources or kind=="ammo" and resources.intersection((*stock._AMMO,_ALWAYS)):
-        return grade
+    grade,kind = result
+    if kind in resources or kind=="ammo" and not resources.isdisjoint(_AMMO_SOURCES):
+        return grade,kind
     return None
 
 
@@ -399,15 +420,16 @@ def _pool(sdk,name,blocked):
     return None
 
 
-def _scatter(pawn,items,blocked,offset,known):
+def _scatter(pawn,items,blocked,offset,known,definitions):
     # Only new items returned by our own call. Keep the pawn and all native
     # pickups untouched. A different direction lets BL2 separate the stacks.
     placed = 0
     for item in items:
-        if item is None or _address(item) in known or item.Owner is not None:
+        key = _address(item)
+        if not key or key in known or item.Owner is not None:
             continue
-        known.add(_address(item))
-        if _grade(item,pawn.WorldInfo,blocked) is None:
+        known.add(key)
+        if _grade(item,pawn.WorldInfo,blocked,definitions) is None:
             continue
         position = copy(pawn.Location)
         position.Z += 20.
@@ -436,10 +458,10 @@ def _bonus_sources(first):
 def _multiply(pawn,pc,sdk,previous,resources,count,blocked,tier):
     # Snapshot before creating anything. Our own bonus must never feed back
     # into the multiplier, even if the native list changes on every DropFrom.
-    grades,known = [],set()
+    grades,known,definitions = [],set(),{}
     for pickup in _new_pickups(pc,previous):
         try:
-            grade = _resource(pickup,pawn,resources,blocked)
+            grade = _resource(pickup,pawn,resources,blocked,definitions)
             if grade is not None:
                 grades.append(grade)
                 known.add(_address(pickup.Inventory))
@@ -452,15 +474,15 @@ def _multiply(pawn,pc,sdk,previous,resources,count,blocked,tier):
         return None
     api = sdk.find_class("WillowGame.ItemPool").ClassDefaultObject
     placed = 0
-    for grade in grades:
+    for grade,kind in grades:
         copies = count-1
         # Keep the original cash. Occasionally exchange half of its extra
         # copies for supplies within the very same budget.
-        if _GRADES[grade._path_name()]==stock._MONEY and random()<.5:
+        if kind==stock._MONEY and random()<.5:
             copies -= copies//2
         ok,items = api.SpawnBalancedInventoryFromInventoryBalanceDefinition(grade,copies,stage,0,pc,[])
         if ok:
-            placed += _scatter(pawn,tuple(items),blocked,placed,known)
+            placed += _scatter(pawn,tuple(items),blocked,placed,known,definitions)
     # A kill with no normal resources gets a minimum batch. The last pickup
     # is the independent bonus, even when the ordinary roll already succeeded.
     # One additional batch per rank, independent of the original rolls.
@@ -477,8 +499,8 @@ def _multiply(pawn,pc,sdk,previous,resources,count,blocked,tier):
             if pool is None:
                 continue
             ok,items = api.SpawnBalancedInventoryFromPool(pool,stage,0,pc,[],None,1.,False)
-            if ok:
-                placed += _scatter(pawn,tuple(items)[:1],blocked,placed,known)
+            if ok and len(items):
+                placed += _scatter(pawn,(items[0],),blocked,placed,known,definitions)
             if placed>start:
                 break
         if placed==start:
@@ -653,7 +675,7 @@ class EnemyDrops:
         self._active = {}
         self._session = None
         self._health = {}
-        self._awards = {}
+        self._awards = OrderedDict()
 
     def before(self,pawn,pc,sdk,rules):
         if not rules or pc is None or pawn is None:
@@ -683,7 +705,14 @@ class EnemyDrops:
         if draw:
             # One independent draw per hostile, including short, protected
             # and empty lists. Bosses never enter the resource multiplier.
-            self._awards = {addr:ref for addr,ref in self._awards.items() if ref() is not None}
+            # Rotate through weak pointers rather than rechecking the entire
+            # map's kill history on every award. The exact pawn was checked above.
+            for _ in range(min(4,len(self._awards))):
+                addr = next(iter(self._awards))
+                if self._awards[addr]() is None:
+                    del self._awards[addr]
+                else:
+                    self._awards.move_to_end(addr)
             self._awards[key] = sdk.unreal.WeakPointer(pawn)
             self._active[key] = draw
             if boss:

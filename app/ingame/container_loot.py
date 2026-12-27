@@ -197,38 +197,44 @@ def _resource(pc,pickup):
         return path,item,base
 
 
-def _full_pools(pc):
-    """Read only the player's live pools. Unknown layouts retain native checks."""
-    full = set()
+def _ammo_pools(pc):
+    """Index once per player and scan. Keep duplicate pools and defer native calls."""
+    by_name = {}
     try:
         pools = pc.ResourcePoolManager.ResourcePools
         if len(pools)>64:
-            return full
+            return by_name
         for pool in pools:
             try:
                 if pool is None or pool.Class.Name not in ("AmmoResourcePool","ResourcePool"):
                     continue
                 name = pool.Definition._path_name().casefold()
-                if name not in _POOL_PATHS:
-                    continue
-                # The SDK may expose MaxValue as an attribute wrapper. In
-                # that case ask for the effective limit including modifiers.
-                try:
-                    value,limit = pool.CurrentValue,pool.MaxValue
-                except (AttributeError,TypeError,RuntimeError):
-                    value = limit = None
-                if type(value) not in (float,int):
-                    value = pool.GetCurrentValue()
-                if type(limit) not in (float,int):
-                    limit = pool.GetMaxValue(False)
-                if (type(value) in (float,int) and type(limit) in (float,int)
-                        and isfinite(value) and isfinite(limit) and value>=limit>0):
-                    full.add(name)
+                if name in _POOL_PATHS:
+                    by_name.setdefault(name,[]).append(pool)
             except Exception:
                 continue
     except Exception:
         pass
-    return full
+    return by_name
+
+
+def _full(pool):
+    """Read effective limits only for the ammo being considered."""
+    try:
+        # The SDK may expose MaxValue as an attribute wrapper.
+        try:
+            value,limit = pool.CurrentValue,pool.MaxValue
+        except (AttributeError,TypeError,RuntimeError):
+            value = limit = None
+        if type(value) not in (float,int):
+            value = pool.GetCurrentValue()
+        if type(limit) not in (float,int):
+            limit = pool.GetMaxValue(False)
+        return (type(value) in (float,int) and type(limit) in (float,int)
+                and isfinite(value) and isfinite(limit) and value>=limit>0)
+    except Exception:
+        # Unknown layouts and invalidated SDK objects retain native checks.
+        return False
 
 
 def _permission(pc,pickup,path,capacity):
@@ -241,8 +247,11 @@ def _permission(pc,pickup,path,capacity):
             capacity = {}
         key = pc._get_address()
         if key not in capacity:
-            capacity[key] = _full_pools(pc)
-        if pool in capacity[key]:
+            capacity[key] = _ammo_pools(pc),{}
+        by_name,full = capacity[key]
+        if pool not in full:
+            full[pool] = any(_full(entry) for entry in by_name.get(pool,()))
+        if full[pool]:
             return False
     room = pc.HasRoomInInventoryFor(pickup)
     if room is not True:
@@ -684,6 +693,7 @@ class ContainerLoot:
                         unreadable = True
                     if not valid:
                         sample = _sample(pc)
+                        capacity.clear()
                         continue
                 # Save weak identities before BL2 can invalidate them. A normal
                 # SDK return is not proof that a pack really was consumed.

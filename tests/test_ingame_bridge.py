@@ -37,6 +37,7 @@ def load_bridge():
     spec = spec_from_file_location(root + ".bridge", path)
     module = module_from_spec(spec)
     with patch.dict(sys.modules, {root: package, root + ".menu": menu, panel.__name__: panel,
+                                  root + ".lobby": Mock(spec=["_identity"]),
                                   version.__name__: version, spec.name: module}):
         spec.loader.exec_module(module)
     return module
@@ -172,6 +173,15 @@ class BridgeTests(unittest.TestCase):
         self.ui.voice.update.assert_called_once_with(self.ui._pc,True)
         self.ui.shutdown()
         self.ui.voice.update.assert_called_with(self.ui._pc,False)
+
+    def test_fifth_damage_follows_lobby_and_releases_on_shutdown(self):
+        self.ui.fifth_damage = Mock()
+        self.ui.fifth_damage.update.return_value = "Danni nemici verificati."
+        self.tick()
+        self.ui.fifth_damage.update.assert_called_once_with(self.ui._pc,self.sdk,self.runtime.lobby)
+        self.log.info.assert_any_call("BL2 Mod | Danni nemici verificati.")
+        self.ui.shutdown()
+        self.ui.fifth_damage.update.assert_called_with(self.ui._pc,self.sdk,None)
 
     def test_rank_events_only_schedule_checks_after_native_calls(self):
         self.ui.rank50 = Mock()

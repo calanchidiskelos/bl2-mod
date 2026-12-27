@@ -100,6 +100,7 @@ class _SeatRequest:
     deadline: float
     done: Event
     expected: tuple
+    separate_host: bool = False
     message: str = ""
     error: str = ""
 
@@ -451,13 +452,14 @@ class Runtime:
         try:
             _check(not self._closing and monotonic()<job.deadline and
                    (not job.enable or not self._interrupt.is_set()),"Richiesta lobby scaduta.")
-            job.message = self.lobby.toggle(get_pc(),job.enable,expected=job.expected)
+            job.message = self.lobby.toggle(get_pc(),job.enable,expected=job.expected,
+                                            separate_host=job.separate_host)
         except Exception as exc:
             job.error = _message(exc)
         finally:
             job.done.set()
 
-    def _seat_request(self,enable,data=None):
+    def _seat_request(self,enable,data=None,*,separate_host=False):
         expected = ()
         if enable:
             stamp,ready = hosting._identity(data)
@@ -465,7 +467,7 @@ class Runtime:
             expected = stamp[:4]
             engine._backup()
             _check(hosting._identity(data)==(stamp,True),"La partita è cambiata. Riapri Cooperativa.")
-        job = _SeatRequest(enable,monotonic()+2.,Event(),expected)
+        job = _SeatRequest(enable,monotonic()+2.,Event(),expected,separate_host)
         with self._lock:
             _check(not self._closing and (not enable or not self._interrupt.is_set()))
             self._seat = job
@@ -1010,11 +1012,12 @@ class Runtime:
             _check(isinstance(value,_ServerJob) and self._hosting and not self._hosting.waiting_until,
                    "Recupero sospeso. Verifica Host permanente.")
         party_stamp = None
+        separate_host = action=="fifth" and isinstance(value,_ServerJob) and self._hosting is not None
         if isinstance(value,_ServerJob):
             stamp,ready = hosting._identity(data)
             _check(ready and stamp[:4]==value.identity and monotonic()-pressed<5.,
                    "Partita cambiata. Profilo del server sospeso.")
-            if action in _BOUND_OPTIONS:
+            if action in _BOUND_OPTIONS or separate_host:
                 # Bind automatic options to the exact permanent host,
                 # including object slots. Never arm a replacement session.
                 _check(value.value is True and self._hosting and not self._hosting.waiting_until
@@ -1067,7 +1070,7 @@ class Runtime:
         elif action=="hosting":
             self._emit(action,self._set_hosting(data,value))
         elif action=="fifth":
-            self._emit(action,self._seat_request(value,data))
+            self._emit(action,self._seat_request(value,data,separate_host=separate_host))
         elif action=="dialog_skip":
             self._set_dialog_skip(value)
             self._emit(action,"Salta dialoghi ON. I filmati restano attivi." if value else "Salta dialoghi OFF.")

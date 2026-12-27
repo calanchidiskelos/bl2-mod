@@ -367,6 +367,35 @@ class EnemyDropTests(unittest.TestCase):
         self.assertIn("0/1",self.boss_drop(pawn))
         mission.DropFrom.assert_not_called()
 
+    def test_award_cleanup_bounds_weak_reads_without_repeating_a_live_award(self):
+        enemies = [self.boss() for _ in range(24)]
+        checks = []
+        expired = set()
+        def weak(pawn):
+            def read():
+                checks.append(pawn.addr)
+                return None if pawn.addr in expired else pawn
+            return read
+        self.sdk.unreal.WeakPointer = weak
+        for pawn in enemies:
+            checks.clear()
+            self.drops.before(pawn,self.pc,self.sdk,self.rules)
+            self.assertLessEqual(len(checks),4)
+            self.drops.after(pawn,self.pc,self.sdk,self.rules)
+        self.assertEqual(self.roll.call_count,len(enemies))
+        for pawn in enemies:
+            self.drops.before(pawn,self.pc,self.sdk,self.rules)
+            self.drops.after(pawn,self.pc,self.sdk,self.rules)
+        self.assertEqual(self.roll.call_count,len(enemies))
+        expired.update(p.addr for p in enemies[::2])
+        for _ in range(8):
+            pawn = self.boss()
+            self.sdk.unreal.WeakPointer = weak
+            self.drops.before(pawn,self.pc,self.sdk,self.rules)
+            self.drops.after(pawn,self.pc,self.sdk,self.rules)
+        self.assertTrue(expired.isdisjoint(self.drops._awards))
+        self.assertTrue(all(p.addr in self.drops._awards for p in enemies[1::2]))
+
     def test_boss_bonus_cancelled_by_rule_party_or_map_change_after_native_drop(self):
         for mode in ("rules","party","map"):
             with self.subTest(mode=mode):
@@ -1137,6 +1166,66 @@ class EnemyDropTests(unittest.TestCase):
         self.assertEqual(OldPickup.reads, 1000)
         self.spawn.assert_called_once_with(ammo, 2, 14, 0, self.pc, [])
         self.sdk.find_object.assert_called_once_with("WillowGame.ItemPoolDefinition", _ALWAYS)
+
+    def test_sevenfold_ultimate_reuses_only_static_asset_checks_within_one_death(self):
+        self.enterContext(patch.object(party_size,"_host",(self.pc.addr,self.world.addr,self.world.GRI.addr)))
+        rules = self.party(5)
+        self.player.GetMaxHealth = lambda:100.
+        pawn,_,_ = self.hostile("Loader","UltimateBadass",_ULTIMATE)
+        pawn.GetMaxHealth = lambda:350.
+        original = snapshot(pawn)
+        grade = self.balances[_SMG[1]]
+        definition = Object("UsableItemDefinition",_SMG[0])
+        grade._path_name = Mock(return_value=_SMG[1])
+        definition._path_name = Mock(return_value=_SMG[0])
+        def ammo():
+            item = self.item(grade)
+            item.DefinitionData.ItemDefinition = definition
+            return item
+        self.spawn.side_effect = lambda balance,n,*args: (True,[ammo() for _ in range(n)])
+        self.roll.side_effect = lambda pool,*args: (True,[self.boss_weapon() if pool.path==d._VERY_RARE else ammo()])
+        self.drops.before(pawn,self.pc,self.sdk,rules)
+        self.pickup(ammo())
+        self.pickup(ammo()).bIsMissionItem = True
+        denied = ammo()
+        denied.MissionDenyPickup = Mock(return_value=True)
+        self.pickup(denied)
+        different = ammo()
+        different.DefinitionData.ItemDefinition = Object("UsableItemDefinition","GD_Quest.Special")
+        self.pickup(different)
+        note = self.drops.after(pawn,self.pc,self.sdk,rules)
+        self.assertEqual(snapshot(pawn),original)
+        self.assertIn("tiro viola",note)
+        self.assertIn("equipaggiamenti extra confermati 1/1",note)
+        self.assertIn("risorse normali 1 · aggiunte 31/31",note)
+        self.spawn.assert_called_once_with(grade,6,14,0,self.pc,[])
+        self.assertEqual(len(self.pickups),4+31+1)
+        self.assertEqual(self.pickups[-1].Inventory.Class.Name,"WillowWeapon")
+        denied.MissionDenyPickup.assert_called_once_with()
+        definition._path_name.assert_called_once_with()
+        grade._path_name.assert_called_once_with()
+        # Even a new kill in the same map must recheck the definition pair.
+        self.spawn.reset_mock()
+        definition._path_name.return_value = "GD_Quest.Changed"
+        self.roll.side_effect = self.bonus
+        second = self.enemy()
+        self.drops.before(second,self.pc,self.sdk,rules)
+        self.pickup(ammo())
+        self.assertEqual(self.drops.after(second,self.pc,self.sdk,rules),(0,8,8,0))
+        self.spawn.assert_not_called()
+        self.assertEqual(definition._path_name.call_count,2)
+
+    def test_stock_lookup_stops_before_unrelated_or_scripted_tail(self):
+        def rows(prefix):
+            yield from prefix
+            self.fail("read past a complete stock prefix or a rejected list")
+        names,blocked = self.rules[2:]
+        for name in stock._LISTS:
+            with self.subTest(name=name):
+                found = d._source(rows(self.enemy(name).ItemPoolList),names,blocked)
+                self.assertEqual(found[2],name)
+        self.assertIsNone(d._source(rows([self.row(_BLUE)]),names,blocked))
+        self.assertIsNone(d._source(rows([self.row(_GEAR),self.row(_MISSION)]),names,blocked))
 
     def test_minimum_only_reward_checks_both_sizes_without_walking_the_map(self):
         class CountedPickups(list):

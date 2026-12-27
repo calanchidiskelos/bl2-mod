@@ -4,6 +4,7 @@ from time import monotonic, monotonic_ns
 from types import SimpleNamespace
 
 from . import map_target, system_pointer
+from .fifth_damage import FifthDamage
 from .menu import Page, travel_notice
 from .version import VERSION
 from .panel import Panel
@@ -148,6 +149,7 @@ class Bridge:
         self.revive = Revive()
         self.voice = Voice()
         self.rank50 = Rank50()
+        self.fifth_damage = FifthDamage()
 
     def _bind(self,name,call,*,post=False,required=True):
         phase = self.hooks.Type.POST if post else self.hooks.Type.PRE
@@ -254,7 +256,10 @@ class Bridge:
         if self.stopped:
             return
         self.stopped = True
+        if getattr(self.server,"client",None) is not None:
+            self.server.client.close()
         if not exiting:
+            self.fifth_damage.update(self._pc,self.sdk,None)
             self.rank50.update(self._pc,self.sdk,False)
             self.revive.update(self.sdk,False)
             self.voice.update(self._pc,False)
@@ -807,6 +812,9 @@ class Bridge:
         self.runtime.service_guests(self._pc)
         mark = self._frames.section(started,"teleport")
         lobby_note = self.runtime.service_lobby(self._pc)
+        damage_note = self.fifth_damage.update(self._pc,self.sdk,self.runtime.lobby)
+        if damage_note:
+            self.log.info("BL2 Mod | "+damage_note)
         if isinstance(lobby_note,str) and lobby_note:
             self.log.info("BL2 Mod | Lobby | "+lobby_note)
             self._notice(lobby_note)

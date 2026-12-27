@@ -359,3 +359,240 @@ class LobbyTests(unittest.TestCase):
         self.assertFalse(party_size.valid_host_size(*self.key,5))
         self.assertFalse(party_size.valid_host_size(*self.key,6))
         self.game.ChangeTeam.assert_called_once()
+
+
+class SeparateHostTests(unittest.TestCase):
+    """The automatic host occupies its own team. Team 0 has four guest seats."""
+    create_team = LobbyTests.create_team
+    tick = LobbyTests.tick
+    assert_limit = LobbyTests.assert_limit
+
+    def setUp(self):
+        LobbyTests.setUp(self)
+        self.gri.ActiveDuels = []
+        self.gri.PotentialDuels = []
+        self.game.TravelPostCountdownTime = 0
+
+    def member(self,*,pending=False):
+        pc = LobbyTests.member(self,pending=pending)
+        pri = pc.PlayerReplicationInfo
+        pri.bSaveGameLoaded = True
+        pri.InjuredState = pri.InjuredDeadState = pri.bGFxMenuOpen = 0
+        pc.TradeManager = None
+        pc.bReturningToMenu = pc.bIsInHolding = False
+        pc.Pawn = Actor("WillowPlayerPawn",Controller=pc,PlayerReplicationInfo=pri,WorldInfo=self.world,
+                        GetHealth=lambda:100.,InjuredState=0,InjuredDeadState=0,DrivenVehicle=None)
+        return pc
+
+    def change_team(self,pc,index,notify):
+        self.assertIn(index,(0,2))
+        self.assertIs(notify,True)
+        pri = pc.PlayerReplicationInfo
+        team = self.teams[index]
+        if pri.Team is team or team.Size>=(4 if index==0 else 1):
+            return False
+        if pri.Team is not None:
+            pri.Team.Size -= 1
+        pri.Team = team
+        team.Size += 1
+        return True
+
+    def enable(self,count=4):
+        self.others = self.others[:count-1]
+        self.gri.PRIArray = self.gri.PRIArray[:count]
+        self.game.NumPlayers = self.teams[0].Size = count
+        self.world.NetMode = 0 if count==1 else 2
+        self.lobby.toggle(self.pc,True,separate_host=True)
+        self.assert_limit(5)
+        self.game.CreateTeam.assert_called_once_with(2,"BL2Mod5")
+        self.game.ChangeTeam.assert_called_once_with(self.pc,2,True)
+        self.check_teams()
+
+    def check_teams(self):
+        self.assertIs(self.pc.PlayerReplicationInfo.Team,self.teams[2])
+        self.assertTrue(all(pc.PlayerReplicationInfo.Team is self.teams[0] for pc in self.others))
+        self.assertEqual([t.Size for t in self.teams],[len(self.others),0,1])
+
+    def test_isolate_only_the_host_and_restore_on_disable_with_one_to_four_players(self):
+        for count in (4,3,2,1):
+            with self.subTest(count=count):
+                self.enable(count)
+                self.tick()
+                self.check_teams()
+                self.lobby.toggle(self.pc,False)
+                self.assert_limit(4)
+                self.game.ChangeTeam.assert_called_with(self.pc,0,True)
+                self.assertEqual(self.game.ChangeTeam.call_count,2)
+                self.assertEqual([t.Size for t in self.teams],[count,0,0])
+                self.assertTrue(all(p.Team is self.teams[0] for p in self.gri.PRIArray))
+                self.game.ChangeTeam.reset_mock()
+
+    def test_solo_host_stays_separate_as_four_guests_join_with_repeated_login_events(self):
+        self.enable(1)
+        self.world.NetMode = 2
+        self.game.ChangeTeam.reset_mock()
+        for pending in (True,False,True,False):
+            guest = self.member(pending=pending)
+            self.lobby.joined(self.pc,guest)
+            if pending:
+                self.game.ChangeTeam.assert_called_once_with(guest,0,True)
+                self.gri.PRIArray.append(guest.PlayerReplicationInfo)
+                self.game.NumPlayers += 1
+            else:
+                self.game.ChangeTeam.assert_not_called()
+            self.others.append(guest)
+            self.game.ChangeTeam.reset_mock()
+            for player in [self.pc,*self.others]:
+                self.lobby.joined(self.pc,player)
+            self.tick()
+            self.game.ChangeTeam.assert_not_called()
+            self.check_teams()
+        self.game.CreateTeam.assert_called_once()
+        self.assertEqual(self.game.NumPlayers,5)
+
+    def test_host_restoration_waits_for_both_counts_and_a_free_team_slot(self):
+        self.enable()
+        guest = self.member()
+        self.others.append(guest)
+        self.lobby.joined(self.pc,guest)
+        self.tick()
+        self.check_teams()
+        self.game.ChangeTeam.reset_mock()
+        self.lobby.toggle(self.pc,False)
+        self.assertTrue(self.lobby.closing)
+        self.gri.PRIArray.remove(guest.PlayerReplicationInfo)
+        self.tick()
+        self.game.NumPlayers = 4
+        self.tick()
+        self.assert_limit(5)
+        self.game.ChangeTeam.assert_not_called()
+        self.teams[0].Size -= 1
+        self.tick()
+        self.assert_limit(4)
+        self.game.ChangeTeam.assert_called_once_with(self.pc,0,True)
+        self.assertIs(self.pc.PlayerReplicationInfo.Team,self.teams[0])
+
+    def test_refused_host_move_keeps_legacy_extra_seat_for_the_fifth_player(self):
+        self.game.ChangeTeam.side_effect = lambda pc,i,notify: pc!=self.pc and self.change_team(pc,i,notify)
+        self.lobby.toggle(self.pc,True,separate_host=True)
+        self.assert_limit(5)
+        self.game.ChangeTeam.assert_called_once_with(self.pc,2,True)
+        self.assertTrue(all(pri.Team is self.teams[0] for pri in self.gri.PRIArray))
+        guest = self.member(pending=True)
+        self.lobby.joined(self.pc,guest)
+        self.game.ChangeTeam.assert_called_with(guest,2,True)
+        self.assertIs(guest.PlayerReplicationInfo.Team,self.teams[2])
+        self.assertEqual([t.Size for t in self.teams],[4,0,1])
+
+    def test_retry_once_when_solo_team_creation_needs_an_online_game(self):
+        self.world.NetMode = 0
+        self.others = []
+        self.gri.PRIArray = self.gri.PRIArray[:1]
+        self.game.NumPlayers = self.teams[0].Size = 1
+        self.game.CreateTeam.side_effect = None
+        self.lobby.toggle(self.pc,True,separate_host=True)
+        self.game.ChangeTeam.assert_not_called()
+        self.game.CreateTeam.side_effect = self.create_team
+        self.world.NetMode = 2
+        self.others.append(self.member())
+        self.tick()
+        self.tick()
+        self.game.ChangeTeam.assert_called_once_with(self.pc,2,True)
+        self.check_teams()
+
+    def test_refused_guest_assignment_never_moves_existing_players_or_uses_ai_team(self):
+        self.enable()
+        guest = self.member(pending=True)
+        self.game.ChangeTeam.reset_mock()
+        self.game.ChangeTeam.side_effect = None
+        self.game.ChangeTeam.return_value = False
+        with self.assertRaises(PatchError):
+            self.lobby.joined(self.pc,guest)
+        self.game.ChangeTeam.assert_called_once_with(guest,0,True)
+        self.assertIsNone(guest.PlayerReplicationInfo.Team)
+        self.check_teams()
+
+    def test_restore_waits_during_save_duel_and_host_injury(self):
+        self.enable()
+        self.game.ChangeTeam.reset_mock()
+        with patch.object(self.others[0].PlayerReplicationInfo,"bIsSaving",True):
+            self.lobby.toggle(self.pc,False)
+            self.assertTrue(self.lobby.closing)
+            self.tick()
+        with patch.object(self.gri,"ActiveDuels",[object()]):
+            self.tick()
+        with patch.object(self.pc.Pawn,"InjuredState",2):
+            self.tick()
+        self.game.ChangeTeam.assert_not_called()
+        self.check_teams()
+        self.assert_limit(5)
+        self.tick()
+        self.game.ChangeTeam.assert_called_once_with(self.pc,0,True)
+        self.assert_limit(4)
+
+    def test_role_loss_disarms_without_moving_anyone_as_a_client(self):
+        self.enable()
+        self.world.NetMode = 3
+        self.tick()
+        self.assertFalse(self.lobby.active)
+        self.game.ChangeTeam.assert_called_once_with(self.pc,2,True)
+        self.check_teams()
+
+    def test_role_loss_inside_return_call_never_writes_capacity_or_publishes_settings(self):
+        self.enable()
+        def lose_role(*args):
+            restored = self.change_team(*args)
+            self.world.NetMode = 3
+            return restored
+        self.game.ChangeTeam.reset_mock()
+        self.game.ChangeTeam.side_effect = lose_role
+        self.pc.SetNeedsUpdateOnlineGameSettings.reset_mock()
+        with self.assertRaisesRegex(PatchError,"Ripristino"):
+            self.lobby.toggle(self.pc,False)
+        self.tick()
+        self.assertFalse(self.lobby.active)
+        self.assertFalse(party_size.valid_host_size(*self.key,5))
+        self.game.ChangeTeam.assert_called_once_with(self.pc,0,True)
+        self.assertEqual((self.game.MaxPlayers,self.game.MaxPlayersAllowed),(5,5))
+        self.assertEqual(self.settings.NumPrivateConnections,5)
+        self.pc.SetNeedsUpdateOnlineGameSettings.assert_not_called()
+
+    def test_refused_host_return_keeps_ownership_and_retries_at_five_second_intervals(self):
+        self.enable()
+        self.game.ChangeTeam.reset_mock()
+        self.game.ChangeTeam.side_effect = None
+        self.game.ChangeTeam.return_value = False
+        self.lobby.toggle(self.pc,False)
+        self.assertTrue(self.lobby.closing)
+        self.game.ChangeTeam.assert_called_once_with(self.pc,0,True)
+        for _ in range(4):
+            self.tick()
+        self.game.ChangeTeam.assert_called_once()
+        self.tick()
+        self.assertEqual(self.game.ChangeTeam.call_count,2)
+        self.assert_limit(5)
+        self.check_teams()
+        self.game.ChangeTeam.side_effect = self.change_team
+        for _ in range(4):
+            self.tick()
+        self.assertEqual(self.game.ChangeTeam.call_count,2)
+        self.tick()
+        self.assertEqual(self.game.ChangeTeam.call_count,3)
+        self.assertIs(self.pc.PlayerReplicationInfo.Team,self.teams[0])
+        self.assertFalse(self.lobby.closing)
+        self.assert_limit(4)
+
+    def test_replacement_team_is_never_treated_as_owned(self):
+        self.enable()
+        replacement = Actor("TeamInfo",TeamIndex=2,Size=1)
+        self.pc.PlayerReplicationInfo.Team = self.teams[2] = replacement
+        self.game.ChangeTeam.reset_mock()
+        self.lobby.joined(self.pc,self.member(pending=True))
+        self.tick()
+        try:
+            self.lobby.toggle(self.pc,False)
+        except PatchError:
+            pass
+        self.game.ChangeTeam.assert_not_called()
+        self.assertIs(self.pc.PlayerReplicationInfo.Team,replacement)
+        self.assertEqual(replacement.Size,1)

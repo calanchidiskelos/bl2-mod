@@ -4,7 +4,7 @@ import json
 import os
 from pathlib import Path
 import re
-from threading import RLock
+from threading import Condition, RLock, Thread
 from time import monotonic
 
 import save_backup
@@ -214,15 +214,20 @@ class Control:
 
 class Client:
     """Read the paired character and its optional public lobby preference."""
-    def __init__(self, folder):
+    def __init__(self, folder, *, background=False):
         self.folder, self.token = folder, ""
         self.network = ""
         self.last = None
         self.written = 0.
         self._write_conflicts = 0
         self.metrics = None
+        self._signal = Condition() if background else None
+        self._pending = self._writer = None
+        self._failed = self._closed = False
 
     def connected(self):
+        if self._closed or self._failed:
+            return False
         rec = _get(self.folder, "session.json")
         token, pid = rec.get("token"), os.getpid()
         if (type(token) is not str or not re.fullmatch("[0-9a-f]{32}", token)
@@ -241,18 +246,56 @@ class Client:
     def publish(self, message, candidate=""):
         now = monotonic()
         text = " ".join(message.split())[:360]
-        if not self._write_conflicts and (text, candidate) == self.last and now - self.written < 3:
-            return
         extra = {}
         if self.network in _ONLINE:
             extra["network"] = self.network
         if type(self.metrics) is dict:
             try:
                 if len(json.dumps(self.metrics,allow_nan=False))<=640:
-                    extra["metrics"] = self.metrics
+                    extra["metrics"] = self.metrics.copy()
             except (TypeError,ValueError):
                 pass
+        if self._signal is None:
+            return self._write(now,text,candidate,extra)
+        # The game thread only hands over plain data. Keep at most one pending
+        # snapshot, even when a scanner or a slow disk holds up replacement.
+        with self._signal:
+            if self._failed or self._closed:
+                return
+            self._pending = now,text,candidate,extra
+            if self._writer is None:
+                self._writer = Thread(target=self._run,name="BL2 monitor",daemon=True)
+                self._writer.start()
+            self._signal.notify()
+
+    def close(self):
+        self._closed = True
+        if self._signal is not None:
+            with self._signal:
+                self._pending = None
+                self._signal.notify()
+
+    def _run(self):
         try:
+            while True:
+                with self._signal:
+                    self._signal.wait_for(lambda:self._closed or self._pending is not None,timeout=8.)
+                    if self._closed or self._pending is None:
+                        self._writer = None
+                        return
+                    packet,self._pending = self._pending,None
+                self._write(*packet)
+        except Exception:
+            # Surface the failure on the next monitor tick. Never retry a bad
+            # file indefinitely or raise into the engine's processing loop.
+            self._failed = True
+
+    def _write(self,now,text,candidate,extra):
+        if not self._write_conflicts and (text, candidate) == self.last and now - self.written < 3:
+            return
+        try:
+            if self._signal is not None and (not self.connected() or monotonic()-now>=7.):
+                return
             _put(self.folder, "state.json", token=self.token, time=now,
                  message=text, candidate=candidate, **extra)
         except PermissionError:

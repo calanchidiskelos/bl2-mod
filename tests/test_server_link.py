@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+from threading import Event, get_ident
 import unittest
 from unittest.mock import patch
 
@@ -39,6 +40,57 @@ class ServerLinkTests(unittest.TestCase):
         self.client.publish(_LABEL, digest)
         self.assertEqual(self.control.status(), _LABEL)
         self.assertEqual(self.control.selection(), digest)
+
+    def test_busy_status_writer_keeps_latest_snapshot_and_never_blocks_game(self):
+        self.client = link.Client(self.folder,background=True)
+        self.start()
+        started,release,done = Event(),Event(),Event()
+        caller = get_ident()
+        writes = []
+        put = link._put
+        def slow(folder,name,**kwargs):
+            writes.append((get_ident(),kwargs["message"],kwargs["metrics"]["players"]))
+            started.set()
+            if not release.wait(3):
+                raise TimeoutError
+            put(folder,name,**kwargs)
+            if kwargs["message"]=="Ultimo":
+                done.set()
+        with patch.object(link,"_put",side_effect=slow):
+            self.client.metrics = {"players":4}
+            self.client.publish("Primo")
+            worker = self.client._writer
+            try:
+                self.assertTrue(started.wait(2))
+                self.client.publish("Intermedio")
+                self.client.metrics["players"] = 5
+                self.client.publish("Ultimo")
+                self.client.metrics["players"] = 1
+                self.assertEqual(len(writes),1)
+                release.set()
+                self.assertTrue(done.wait(3))
+            finally:
+                release.set()
+                self.client.close()
+                worker.join(3)
+        self.assertFalse(worker.is_alive())
+        self.assertTrue(all(thread!=caller for thread,_,_ in writes))
+        self.assertEqual([(text,count) for _,text,count in writes],[("Primo",4),("Ultimo",5)])
+        self.assertEqual(self.control.status(),"Ultimo")
+
+    def test_delayed_status_does_not_overwrite_after_expiry_or_session_change(self):
+        self.client = link.Client(self.folder,background=True)
+        self.start()
+        with patch.object(link,"_put") as put:
+            self.client._write(93.,"Scaduto","",{})
+            put.assert_not_called()
+        self.control.end()
+        with patch.object(link,"_put") as put:
+            self.client._write(100.,"Chiuso","",{})
+            put.assert_not_called()
+        self.client.close()
+        self.client.publish("Fermo")
+        self.assertIsNone(self.client._writer)
 
     def test_public_preference_is_explicit_and_bound_to_paired_save(self):
         self.assertFalse(self.control.public_online())

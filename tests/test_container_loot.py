@@ -614,6 +614,51 @@ class ContainerLootTests(unittest.TestCase):
         self.step()
         self.assertEqual(pool.Definition._path_name.call_count,2)
 
+    def test_five_players_read_only_the_ammo_types_in_the_batch(self):
+        self.enterContext(patch.object(party_size,"_host",None))
+        players = [self.pc,*self.team(5)]
+        party_size.authorize((self.pc.addr,self.world.addr,self.world.GRI.addr))
+        self.collector = loot.ContainerLoot(weakref.ref)
+        pools = []
+        for player in players:
+            for name in ("Combat_Rifle","Grenade_Protean","Patrol_SMG","Repeater_Pistol",
+                         "Combat_Shotgun","Rocket_Launcher","Sniper_Rifle"):
+                pool = self.pool(player,name,value=Record(),limit=Record())
+                pool.GetCurrentValue = Mock(return_value=18.)
+                pool.GetMaxValue = Mock(return_value=18.)
+                pools.append((name,pool))
+        for _ in range(4):
+            self.ground(AMMO)
+        self.step()
+        for name,pool in pools:
+            pool.Definition._path_name.assert_called_once()
+            self.assertEqual(pool.GetCurrentValue.call_count,int(name=="Repeater_Pistol"))
+            self.assertEqual(pool.GetMaxValue.call_count,int(name=="Repeater_Pistol"))
+        self.ground("GD_Ammodrops.Pickups.AmmoDrop_Rocket_Launcher")
+        self.ground("GD_Ammodrops.Pickups_BossOnly.AmmoDropBoss_Rocket_Launcher")
+        self.step()
+        for name,pool in pools:
+            self.assertEqual(pool.Definition._path_name.call_count,2)
+            reads = {"Repeater_Pistol":2,"Rocket_Launcher":1}.get(name,0)
+            self.assertEqual(pool.GetCurrentValue.call_count,reads)
+            self.assertEqual(pool.GetMaxValue.call_count,reads)
+        self.assertIn("6/64",self.collector.summary(self.identity))
+        for player in players:
+            player.PickupPickupable.assert_not_called()
+
+    def test_unreadable_or_partial_duplicate_does_not_mask_full_pool(self):
+        broken = self.pool(self.pc,limit=Record())
+        broken.GetMaxValue = Mock(side_effect=ReferenceError)
+        self.pool(self.pc,value=10.)
+        full = self.pool(self.pc)
+        pack = self.ground(AMMO)
+        self.step()
+        pack.DenyPickupAttempt.assert_not_called()
+        self.take.assert_not_called()
+        full.CurrentValue -= 1.
+        self.step()
+        self.take.assert_called_once_with(pack,False)
+
     def test_wrapped_attribute_uses_effective_native_limit_and_current_value(self):
         pool = self.pool(self.pc,value=Record(),limit=Record())
         pool.GetMaxValue = Mock(return_value=720.)

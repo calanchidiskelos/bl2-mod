@@ -287,6 +287,17 @@ class HostWorkerTests(unittest.TestCase):
         self.assertEqual(visitor,[get_ident(),get_ident()])
         self.backup.assert_called_once()
 
+    def test_only_monitored_fifth_seat_separates_the_permanent_host(self):
+        stamp = (11,12,13,14,15,16)
+        self.identity.return_value = (stamp,True)
+        self.assertTrue(self.send("hosting",True).hosting)
+        with patch.object(self.app,"_seat_request",return_value="OK") as request:
+            self.assertTrue(self.app.request("fifth",True,server_session=stamp[:4]))
+            self.assertTrue(self.wait("fifth").ok)
+            self.assertTrue(request.call_args.kwargs["separate_host"])
+            self.assertTrue(self.send("fifth",True).ok)
+            self.assertFalse(request.call_args.kwargs["separate_host"])
+
     def test_change_during_backup_discards_activation_before_handoff(self):
         self.host()
         self.identity.side_effect = [((3,4,5,6),True),((3,7,8,9),True)]

@@ -71,7 +71,7 @@ def connect(runtime, bind):
     except (ValueError, OSError):
         # A first launch can race the monitor's process check.
         folder = None
-    session = Session(runtime, bind, server_link.Client(folder) if folder else None)
+    session = Session(runtime, bind, server_link.Client(folder,background=True) if folder else None)
     if session.client and session._connected():
         session.observe()
     return session
@@ -552,7 +552,7 @@ class Session:
             return False
         if not self.client:
             try:
-                self.client = server_link.Client(server_link._root())
+                self.client = server_link.Client(server_link._root(),background=True)
             except FileNotFoundError:
                 return True
             except (OSError, ValueError):
