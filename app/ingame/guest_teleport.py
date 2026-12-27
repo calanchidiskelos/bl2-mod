@@ -8,7 +8,7 @@ from time import monotonic
 import teleport
 import travel_floor
 from . import lobby
-from .coop import guest_pawn, valid_size
+from .coop import guest_pawn, respawning, valid_size
 
 
 _FILTERS = {"quest":"objective","echo":"echo","fast":"fast","exit":"exit","ride":"ride"}
@@ -212,14 +212,6 @@ def _kismet(pc,owner):
     return pc.bKismetEnabledCinematicMode,owner.bKismetEnabledCinematicMode
 
 
-def _respawning(owner,pawn):
-    pri = owner.PlayerReplicationInfo
-    return (pri.InjuredState or pri.InjuredDeadState or getattr(owner,"bIsInHolding",False)
-            or getattr(pawn,"bAwaitingInjuredRespawn",False)
-            or getattr(pawn,"bAwaitingRespawn",False) or getattr(pawn,"bIsAwaitingRespawn",False)
-            or getattr(pawn,"bBeingRevived",False) or getattr(pawn,"InjuredDeadState",0))
-
-
 def _respawn_camera(owner):
     # This controller flag can persist after the player's body is back in play.
     # Observe it only. The pawn and PRI describe an actual respawn.
@@ -241,7 +233,7 @@ def _scene(pc,owner,pawn,job,*,after_jump=False):
         return "movie"
     if owner.CurrentThirdPersonMovie is not None or owner.bViewingThirdPersonMenu or pawn.bViewingThirdPersonMenu:
         return "menu"
-    if _respawning(owner,pawn):
+    if respawning(owner,pawn):
         return "respawn"
     camera = _respawn_camera(owner)
     # Never release a cinematic lock if this flag first appeared during
@@ -295,7 +287,7 @@ def _ally(pc,owner,pri):
         pawn = target.Pawn
         if (pawn is None or pawn==owner.Pawn or pawn.Class.Name!="WillowPlayerPawn" or pawn.bDeleteMe
                 or pawn.Controller!=target or pawn.PlayerReplicationInfo!=pri
-                or pawn.WorldInfo!=pc.WorldInfo or pawn.InjuredState or _respawning(target,pawn)
+                or pawn.WorldInfo!=pc.WorldInfo or pawn.InjuredState or respawning(target,pawn)
                 or not pawn.GetHealth()>0):
             return
         identity = tuple(map(lobby._addr,(pri,target,pawn)))
@@ -712,7 +704,7 @@ class Guests:
                 return True
             host,guest,origin = snapshot
             pawn = owner.Pawn
-            if _respawning(owner,pawn):
+            if respawning(owner,pawn):
                 raise _Blocked("respawn")
             camera = _respawn_camera(owner)
             if camera and (not _free(owner,pawn) or not _walking(pawn)):

@@ -144,6 +144,7 @@ class Bridge:
         self.logged_drops = set()
         self.server = None
         self._frames = _HostFrames()
+        self._menu_report_after = 0.
         self.revive = Revive()
         self.voice = Voice()
         self.rank50 = Rank50()
@@ -238,7 +239,10 @@ class Bridge:
 
     def _travel_hooks(self,event):
         def finish(game,args):
-            self.runtime.end_travel_check(event,self._pc)
+            count = self.runtime.end_travel_check(event,self._pc)
+            if type(count) is int and count and monotonic()>=self._menu_report_after:
+                self._menu_report_after = monotonic()+5.
+                self.log.info(f"BL2 Mod | Viaggio con E | {event} · menu esclusi dal controllo {count}")
         def begin(game,args):
             self.runtime.begin_travel_check(event,self._pc,game,args)
         if (self._bind(_TRAVEL+event,finish,post=True,required=False)

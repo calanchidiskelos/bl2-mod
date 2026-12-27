@@ -2,11 +2,12 @@
 from dataclasses import dataclass
 from time import monotonic
 
-from .coop import guest_pawn, valid_size
+from .coop import guest_pawn, respawning, valid_size
 
 
 FACTOR = 32.
 _NAME = "TravelCountdown"
+_STATIONS = ("LevelTravelStationDefinition","FastTravelStationDefinition")
 _BOOSTED = "Conto alla rovescia accelerato."
 _VEHICLES = frozenset(("WillowVehicle", "WillowVehicle_WheeledVehicle", "WillowVehicle_Tank",
                        "WillowVehicle_ChopperVehicle", "WillowVehicle_FlyingVehicle", "WillowVehicle_Turret"))
@@ -48,7 +49,7 @@ def _observed_route(pc,game,*,host_menu=False):
     if (not _address(station) or game.Class.Name!="WillowCoopGameInfo" or game.TravelPostCountdownTime):
         return None
     kind = station.Class.Name
-    if kind not in ("LevelTravelStationDefinition","FastTravelStationDefinition"):
+    if kind not in _STATIONS:
         return None
     # BL2 can leave TravelInstigator empty throughout a normal [E] exit.
     # Never infer a player from proximity or apply this exception to fast travel.
@@ -133,8 +134,10 @@ def _group(pc,game,origin,host_menu,*,level_exit=False):
         if owner is None or owner.TradeManager is not None:
             return None
         pawn = owner.Pawn
-        allow = host_menu and owner==pc
-        if pawn is None or pri.bGFxMenuOpen not in ((0,1,2) if allow else (0,)):
+        depth = pri.bGFxMenuOpen
+        allow = host_menu and _address(owner)!=_address(origin) and depth in (1,2)
+        if (pawn is None or type(depth) is not int or (depth!=0 and not allow)
+                or getattr(owner,"bReturningToMenu",False)):
             return None
         identity = _address(pri),_address(owner),_address(pawn)
         body,vehicle,seat = pawn,0,-1
@@ -155,6 +158,8 @@ def _group(pc,game,origin,host_menu,*,level_exit=False):
                     or pawn.InjuredState or not pawn.GetHealth()>0):
                 return None
         elif guest_pawn(pc,identity) is None:
+            return None
+        if respawning(owner,body):
             return None
         # bViewingThirdPersonMenu belongs to the character, never the vehicle.
         if ((origin is None or vehicle or host_request) and not allow
@@ -177,7 +182,7 @@ def _group(pc,game,origin,host_menu,*,level_exit=False):
 
 
 class HostMenu:
-    """Temporarily exclude only the host's UI depth from BL2's synchronous travel check.
+    """Exclude teammates' menu depths only during BL2's synchronous travel check.
 
     Never open/close a movie, synthesize a request or override BL2's return value.
     Install the unconditional post-hook first. Calls may be nested by the game.
@@ -190,43 +195,90 @@ class HostMenu:
         if allowed() is not True:
             return
         pc = get_pc()
-        pri = pc.PlayerReplicationInfo
-        depth = pri.bGFxMenuOpen
-        if (type(depth) is not int or depth not in (1,2)
-                or game.Class.Name!="WillowCoopGameInfo" or game.TravelPostCountdownTime
-                or game.NumPlayers!=len(pc.WorldInfo.GRI.PRIArray) or pc.bReturningToMenu
-                or pc.IsLoadingMoviePlaying()):
+        world = pc.WorldInfo
+        players = tuple(world.GRI.PRIArray)
+        if (_address(game)!=_address(world.Game) or game.Class.Name!="WillowCoopGameInfo"
+                or game.TravelPostCountdownTime or game.NumPlayers!=len(players)
+                or any(pri is None for pri in players)):
+            return
+        depths = tuple(p.bGFxMenuOpen for p in players)
+        if not any(depths) or pc.bReturningToMenu or pc.IsLoadingMoviePlaying():
+            return
+        station = getattr(args,"StationDefinition",None)
+        if station is not None and (not _address(station) or station.Class.Name not in _STATIONS):
             return
         origin = None if name=="TravelCountdown" else getattr(args,"InstigatingPlayer",None)
-        if name=="TravelCountdown" or origin is None:
-            if not 1<=game.TravelCountdownTime<=5 or not _observed_route(pc,game,host_menu=True):
+        # Some level exits omit the instigator even in InitiateTravel. Only
+        # accept that native request with an explicit level-exit definition.
+        exit_request = (name=="InitiateTravel" and station is not None
+                        and station.Class.Name=="LevelTravelStationDefinition")
+        if name=="TravelCountdown" or (origin is None and not exit_request):
+            if not 1<=game.TravelCountdownTime<=5:
                 return
+            route = _observed_route(pc,game,host_menu=True)
+            if not route or (station is not None and route.station!=_address(station)):
+                return
+            session,members = route.session,route.members
         else:
-            station = getattr(args,"StationDefinition",None)
-            level_exit = (station is not None and station.Class.Name=="LevelTravelStationDefinition")
-            if (_address(origin)==_address(pc) or not _group(pc,game,origin,True,level_exit=level_exit)):
+            level_exit = (station.Class.Name=="LevelTravelStationDefinition" if station is not None
+                          else name=="CheckMapChangeConditions")
+            group = _group(pc,game,origin,True,level_exit=level_exit)
+            if not group:
                 return
-        if allowed() is not True or pri.bGFxMenuOpen!=depth:
+            session,members = group
+        roster = tuple(map(_address,players))
+        if (allowed() is not True or _session(pc)!=session or roster!=tuple(m[0] for m in members)
+                or tuple(map(_address,world.GRI.PRIArray))!=roster
+                or tuple(p.bGFxMenuOpen for p in players)!=depths):
             return
-        stamp = (_address(pc),_address(pc.WorldInfo),_address(game),_address(pri))
-        self.stack[-1] = name,(stamp,depth)
-        pri.bGFxMenuOpen = 0
+        stamp = tuple(map(_address,(pc,world,world.GRI,game)))
+        changed = []
+        self.stack[-1] = name,(stamp,changed)
+        try:
+            for pri,depth in zip(players,depths):
+                if not depth:
+                    continue
+                changed.append((_address(pri),_address(pri.Owner),depth))
+                pri.bGFxMenuOpen = 0
+                if pri.bGFxMenuOpen!=0:
+                    raise ValueError("Stato del menu non confermato.")
+        except Exception:
+            # Keep the stack entry for the unconditional post-hook.
+            self._restore(get_pc,stamp,changed)
+            self.stack[-1] = name,None
+            raise
 
     def end(self, name, get_pc):
         if not self.stack or self.stack[-1][0]!=name:
             return
         _,change = self.stack.pop()
-        if change is None:
-            return
-        stamp,depth = change
+        if change is not None:
+            self._restore(get_pc,*change)
+            return len(change[1])
+
+    @staticmethod
+    def _restore(get_pc,stamp,changed):
         pc = get_pc()
-        pri = pc.PlayerReplicationInfo
         world = pc.WorldInfo
-        if (stamp==tuple(map(_address,(pc,world,world.Game,pri))) and not pri.bDeleteMe
-                and pri.Owner==pc and pri.bGFxMenuOpen==0):
-            pri.bGFxMenuOpen = depth
-            if pri.bGFxMenuOpen!=depth:
-                raise ValueError("Ripristino del menu dell’host non confermato.")
+        if stamp!=tuple(map(_address,(pc,world,world.GRI,world.Game))):
+            return
+        # Resolve live records again. A player can leave during the native call.
+        players = {_address(p):p for p in world.GRI.PRIArray if p is not None}
+        failed = None
+        for player,controller,depth in changed:
+            try:
+                pri = players.get(player)
+                if (pri is None or pri.bDeleteMe or _address(pri.Owner)!=controller
+                        or pri.Owner.bDeleteMe or _address(pri.Owner.PlayerReplicationInfo)!=player
+                        or pri.bGFxMenuOpen!=0):
+                    continue
+                pri.bGFxMenuOpen = depth
+                if pri.bGFxMenuOpen!=depth:
+                    raise ValueError("Ripristino del menu non confermato.")
+            except Exception as exc:
+                failed = exc
+        if failed is not None:
+            raise failed
 
 
 def _timer(game):

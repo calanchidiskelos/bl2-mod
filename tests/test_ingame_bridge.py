@@ -294,6 +294,15 @@ class BridgeTests(unittest.TestCase):
             self.runtime.end_travel_check.assert_called_with(event,self.ui._pc)
         self.runtime.allow_host_menu.assert_called_once_with()
 
+    def test_menu_travel_diagnostic_is_throttled_across_nested_events(self):
+        self.runtime.end_travel_check.return_value = 2
+        for (name,phase,_,handler),_ in self.hooks.add_hook.call_args_list:
+            if name.startswith("WillowGame.WillowGameInfo:") and phase==self.hooks.Type.POST_UNCONDITIONAL:
+                self.assertIsNone(handler(object(),Record(),None,None))
+        reports = [str(c) for c in self.log.info.call_args_list if "menu esclusi dal controllo" in str(c)]
+        self.assertEqual(len(reports),1)
+        self.assertIn("menu esclusi dal controllo 2",reports[0])
+
     def fire(self, event, obj=None, **args):
         return self.events[event](obj, Record(ControllerId=0, **args), None, None)
 

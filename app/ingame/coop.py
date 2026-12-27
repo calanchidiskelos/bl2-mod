@@ -14,6 +14,15 @@ def _matches(obj,address):
     return obj is not None and obj._get_address()==address
 
 
+def respawning(owner,pawn):
+    """Use the actual character state, not the camera flag left over after a revive."""
+    pri = owner.PlayerReplicationInfo
+    return (pri.InjuredState or pri.InjuredDeadState or getattr(owner,"bIsInHolding",False)
+            or getattr(pawn,"bAwaitingInjuredRespawn",False)
+            or getattr(pawn,"bAwaitingRespawn",False) or getattr(pawn,"bIsAwaitingRespawn",False)
+            or getattr(pawn,"bBeingRevived",False) or getattr(pawn,"InjuredDeadState",0))
+
+
 def guest_pawn(pc,identity):
     """Resolve a live teammate by (PRI, controller, pawn) on a verified host."""
     player,owner,actor = identity

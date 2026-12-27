@@ -485,6 +485,198 @@ class GuestTravelTests(_TravelScene):
         guard.end("TravelCountdown",self.get_pc)
         self.assertEqual(pri.bGFxMenuOpen,1)
 
+    def team_menus(self,depths=(1,2)):
+        self.pc.bReturningToMenu = False
+        self.pc.IsLoadingMoviePlaying = lambda: False
+        for depth in depths:
+            owner = self.add_player()
+            owner.PlayerReplicationInfo.bGFxMenuOpen = depth
+            owner.CurrentThirdPersonMovie = obj(700+depth)
+            owner.bViewingThirdPersonMenu = owner.Pawn.bViewingThirdPersonMenu = True
+        args = Record(InstigatingPlayer=self.guest,StationDefinition=self.game.TravelStationDef)
+        return HostMenu(),args
+
+    def depths(self):
+        return tuple(pri.bGFxMenuOpen for pri in self.gri.PRIArray)
+
+    def test_guest_request_masks_only_other_players_menus_during_each_native_call(self):
+        guard,args = self.team_menus()
+        for host in (0,1):
+            self.pc.PlayerReplicationInfo.bGFxMenuOpen = host
+            for event in ("CheckMapChangeConditions","InitiateTravel","TravelCountdown"):
+                active = event=="TravelCountdown"
+                self.game.remaining = 4 if active else 0
+                self.game.TravelCountdownInProcess.return_value = active
+                with self.subTest(host=host,event=event):
+                    guard.begin(event,self.get_pc,self.game,Record() if active else args,lambda:True)
+                    self.assertEqual(self.depths(),(0,0,0,0))
+                    for pri in self.gri.PRIArray[2:]:
+                        self.assertTrue(pri.Owner.bViewingThirdPersonMenu)
+                        self.assertTrue(pri.Owner.Pawn.bViewingThirdPersonMenu)
+                        self.assertIsNotNone(pri.Owner.CurrentThirdPersonMovie)
+                    guard.end(event,self.get_pc)
+                    self.assertEqual(self.depths(),(host,0,1,2))
+        self.assertEqual(guard.stack,[])
+        self.untouched()
+
+    def test_nested_travel_checks_restore_at_outer_return_and_preserve_new_depth(self):
+        guard,args = self.team_menus()
+        guard.begin("InitiateTravel",self.get_pc,self.game,args,lambda:True)
+        self.assertEqual(self.depths(),(0,0,0,0))
+        guard.begin("CheckMapChangeConditions",self.get_pc,self.game,args,lambda:True)
+        guard.end("CheckMapChangeConditions",self.get_pc)
+        self.assertEqual(self.depths(),(0,0,0,0))
+        self.gri.PRIArray[2].bGFxMenuOpen = 2
+        guard.end("InitiateTravel",self.get_pc)
+        self.assertEqual(self.depths(),(0,0,2,2))
+        self.assertEqual(guard.stack,[])
+
+    def test_team_menu_guard_leaves_host_on_foot_to_existing_worker(self):
+        guard,args = self.team_menus((1,))
+        self.fast.host_menu = True
+        self.game.TravelInstigator = args.InstigatingPlayer = self.pc
+        for kind in ("FastTravelStationDefinition","LevelTravelStationDefinition"):
+            self.game.TravelStationDef.Class.Name = kind
+            for event in ("CheckMapChangeConditions","InitiateTravel","TravelCountdown"):
+                guard.begin(event,self.get_pc,self.game,args,lambda:True)
+                self.assertEqual(self.depths(),(0,0,1))
+                guard.end(event,self.get_pc)
+            self.tick()
+            self.tick()
+            self.untouched()
+            self.game.set_countdown.assert_not_called()
+
+    def test_replaced_guest_pri_does_not_prevent_restore_for_remaining_teammates(self):
+        guard,args = self.team_menus()
+        guard.begin("InitiateTravel",self.get_pc,self.game,args,lambda:True)
+        self.assertEqual(self.depths(),(0,0,0,0))
+        former = self.gri.PRIArray[2]
+        replacement = Record(**vars(former))
+        replacement._get_address = lambda: 801
+        self.gri.PRIArray[2] = former.Owner.PlayerReplicationInfo = replacement
+        former.Owner.Pawn.PlayerReplicationInfo = replacement
+        guard.end("InitiateTravel",self.get_pc)
+        self.assertEqual(self.depths(),(0,0,0,2))
+        self.assertEqual(former.bGFxMenuOpen,0)
+
+    def test_peer_leaves_during_native_check_without_losing_remaining_menus(self):
+        guard,args = self.team_menus()
+        guard.begin("InitiateTravel",self.get_pc,self.game,args,lambda:True)
+        self.assertEqual(self.depths(),(0,0,0,0))
+        departed = self.gri.PRIArray.pop(2)
+        departed.bDeleteMe = True
+        self.game.NumPlayers -= 1
+        self.assertEqual(guard.end("InitiateTravel",self.get_pc),2)
+        self.assertEqual(self.depths(),(0,0,2))
+        self.assertEqual(departed.bGFxMenuOpen,0)
+
+    def test_refused_menu_write_restores_prior_peer_immediately(self):
+        class ReadOnlyMenu(Record):
+            def __setattr__(self,name,value):
+                if name=="bGFxMenuOpen" and value==0:
+                    return
+                super().__setattr__(name,value)
+        guard,args = self.team_menus()
+        last = ReadOnlyMenu(**vars(self.gri.PRIArray[-1]))
+        self.gri.PRIArray[-1] = last.Owner.PlayerReplicationInfo = last.Owner.Pawn.PlayerReplicationInfo = last
+        with self.assertRaises(ValueError):
+            guard.begin("InitiateTravel",self.get_pc,self.game,args,lambda:True)
+        self.assertEqual(self.depths(),(0,0,1,2))
+        self.assertIsNone(guard.end("InitiateTravel",self.get_pc))
+        self.assertEqual(guard.stack,[])
+
+    def test_vehicle_exit_before_countdown_requires_a_verified_station_or_instigator(self):
+        guard,args = self.team_menus((1,))
+        self.drive(self.guest)
+        self.level_exit()
+        self.game.remaining = 0
+        self.game.TravelCountdownInProcess.return_value = False
+        for event,station,origin,expected in (
+                ("CheckMapChangeConditions",None,self.guest,0),
+                ("CheckMapChangeConditions",None,None,1),
+                ("InitiateTravel",self.game.TravelStationDef,None,0),
+                ("InitiateTravel",self.game.TravelStationDef,self.guest,0),
+                ("InitiateTravel",None,None,1)):
+            with self.subTest(event=event,station=station is not None,known=origin is not None):
+                args.StationDefinition,args.InstigatingPlayer = station,origin
+                guard.begin(event,self.get_pc,self.game,args,lambda:True)
+                self.assertEqual(self.depths(),(0,0,expected))
+                guard.end(event,self.get_pc)
+                self.assertEqual(self.depths(),(0,0,1))
+
+    def test_unknown_station_or_anonymous_fast_travel_cannot_exclude_menus(self):
+        guard,args = self.team_menus()
+        self.game.remaining = 0
+        for kind,origin in (("ResurrectTravelStationDefinition",self.guest),
+                            ("FastTravelStationDefinition",None)):
+            args.StationDefinition.Class.Name = kind
+            args.InstigatingPlayer = origin
+            guard.begin("InitiateTravel",self.get_pc,self.game,args,lambda:True)
+            self.assertEqual(self.depths(),(0,0,1,2))
+            guard.end("InitiateTravel",self.get_pc)
+
+    def test_team_exemption_rejects_initiator_menu_and_unsafe_peer_before_any_write(self):
+        guard,args = self.team_menus()
+        last = self.gri.PRIArray[-1]
+        self.fast.host_menu = True
+        for target,field,value in (
+                (self.guest.PlayerReplicationInfo,"bGFxMenuOpen",1),
+                (self.guest.PlayerReplicationInfo,"bGFxMenuOpen",2),
+                (last,"bGFxMenuOpen",3),(last,"bGFxMenuOpen",True),
+                (last,"InjuredState",2),(last,"InjuredDeadState",1),
+                (last.Owner.Pawn,"InjuredState",2),(last.Owner.Pawn,"bAwaitingRespawn",True),
+                (last.Owner,"TradeManager",obj(802)),(last,"bIsSaving",True),
+                (last,"bSaveGameLoaded",False),(self.world,"PreparingLevelNames",["next"])):
+            with self.subTest(field=field,value=value),patch.object(target,field,value,create=True):
+                original = self.depths()
+                for event in ("CheckMapChangeConditions","InitiateTravel","TravelCountdown"):
+                    guard.begin(event,self.get_pc,self.game,args,lambda:True)
+                    self.assertEqual(self.depths(),original)
+                    guard.end(event,self.get_pc)
+                    self.assertEqual(self.depths(),original)
+                self.tick()
+                self.tick()
+                self.untouched()
+
+    def test_team_menu_observation_requires_authorized_fifth_and_preserves_all_depths(self):
+        guard,_ = self.team_menus()
+        self.addCleanup(party_size.authorize,None)
+        self.add_player()
+        self.fast.host_menu = True
+        for authorized in (False,True):
+            party_size.authorize((14,16,17) if authorized else None)
+            guard.begin("TravelCountdown",self.get_pc,self.game,Record(),lambda:True)
+            self.assertEqual(self.depths(),(0,0,0,0,0) if authorized else (0,0,1,2,0))
+            guard.end("TravelCountdown",self.get_pc)
+            self.assertEqual(self.depths(),(0,0,1,2,0))
+            self.tick()
+            self.untouched()
+            note = self.tick()
+            if not authorized:
+                self.untouched()
+            else:
+                self.assertIn("ridotto a 1",note)
+                self.game.set_countdown.assert_called_once_with(1)
+            self.assertEqual(self.depths(),(0,0,1,2,0))
+
+    def test_guest_menu_can_open_after_native_level_exit_countdown_starts(self):
+        guard,_ = self.team_menus(())
+        self.level_exit()
+        self.fast.host_menu = True
+        peer = self.add_player()
+        guard.begin("TravelCountdown",self.get_pc,self.game,Record(),lambda:True)
+        guard.end("TravelCountdown",self.get_pc)
+        peer.PlayerReplicationInfo.bGFxMenuOpen = 2
+        peer.CurrentThirdPersonMovie = obj(802)
+        peer.bViewingThirdPersonMenu = peer.Pawn.bViewingThirdPersonMenu = True
+        guard.begin("TravelCountdown",self.get_pc,self.game,Record(),lambda:True)
+        self.assertEqual(self.depths(),(0,0,0))
+        guard.end("TravelCountdown",self.get_pc)
+        self.assertEqual(self.depths(),(0,0,2))
+        self.tick()
+        self.assertIn("ridotto a 1",self.tick())
+        self.assertEqual(self.depths(),(0,0,2))
+
     def test_exit_validates_all_four_players_and_the_specific_initiator(self):
         self.game.TravelStationDef.Class.Name = "LevelTravelStationDefinition"
         self.add_player()

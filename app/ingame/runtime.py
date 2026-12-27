@@ -440,7 +440,7 @@ class Runtime:
         self._host_menu.begin(event,get_pc,game,args,self._can_travel)
 
     def end_travel_check(self,event,get_pc):
-        self._host_menu.end(event,get_pc)
+        return self._host_menu.end(event,get_pc)
 
     def service_lobby(self,get_pc):
         """Only this thread touches SDK objects. The worker sends addresses."""
