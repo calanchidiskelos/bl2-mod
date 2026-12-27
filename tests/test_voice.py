@@ -20,7 +20,7 @@ class Actor:
 
 
 def net(number):
-    return Record(Uid=Record(A=number,B=-1),ShiftId=tuple(range(16)))
+    return Record(Uid=Record(A=number,B=-1),ShiftId=tuple(number.to_bytes(16,"little")))
 
 
 class VoiceTests(unittest.TestCase):
@@ -91,6 +91,64 @@ class VoiceTests(unittest.TestCase):
         for pc in team:
             self.assertFalse(pc.GameplayVoiceMuteList)
             self.assertEqual(pc.GameplayUnmutePlayer.call_count,4)
+
+    def test_shared_qword_different_shift_ids_including_disconnect(self):
+        guest,other = self.add(202),self.add(303)
+        for pc in (guest,other):
+            pc.PlayerReplicationInfo.UniqueId.Uid = self.pc.PlayerReplicationInfo.UniqueId.Uid
+        team = (self.pc,guest,other)
+        self.assertIn("3 giocatori",self.tick())
+        self.assertIsNone(self.tick())
+        for pc in team:
+            self.assertEqual(pc.GameplayMutePlayer.call_count,2)
+            self.assertEqual(pc.VoicePacketFilter,[p.PlayerReplicationInfo.UniqueId for p in team if p!=pc])
+        self.world.GRI.PRIArray.pop()
+        self.world.Game.NumPlayers -= 1
+        self.assertEqual(self.tick(False),voice._OFF)
+        other.GameplayUnmutePlayer.assert_not_called()
+        for pc in team[:2]:
+            self.assertFalse(pc.GameplayVoiceMuteList)
+            self.assertEqual(pc.GameplayUnmutePlayer.call_count,2)
+
+    def test_shared_qword_protects_preexisting_and_manual_mutes(self):
+        guest,other = self.add(202),self.add(303)
+        g,o = guest.PlayerReplicationInfo.UniqueId,other.PlayerReplicationInfo.UniqueId
+        g.Uid = o.Uid = self.pc.PlayerReplicationInfo.UniqueId.Uid
+        self.pc.VoiceMuteList.append(g)
+        self.pc.VoicePacketFilter.append(g)
+        guest.VoicePacketFilter.append(self.pc.PlayerReplicationInfo.UniqueId)
+        self.assertIn("3 giocatori",self.tick())
+        self.pc.GameplayMutePlayer.assert_called_once_with(o)
+        self.assertEqual(self.tick(False),voice._OFF)
+        self.pc.GameplayUnmutePlayer.assert_called_once_with(o)
+        self.assertEqual(self.pc.VoiceMuteList,[g])
+        self.assertEqual(self.pc.VoicePacketFilter,[g])
+
+    def test_missing_or_duplicate_shift_id_cannot_disambiguate(self):
+        guest = self.add(202)
+        host_id,guest_id = self.pc.PlayerReplicationInfo.UniqueId,guest.PlayerReplicationInfo.UniqueId
+        with patch.object(guest_id,"ShiftId",host_id.ShiftId):
+            self.assertEqual(self.tick(),voice._WAIT)
+        guest_id.Uid = host_id.Uid
+        for value in (host_id,guest_id):
+            with patch.object(value,"ShiftId",(0,)*16):
+                self.tick()
+        for pc in (self.pc,guest):
+            pc.GameplayMutePlayer.assert_not_called()
+        self.assertIn("2 giocatori",self.tick())
+
+    def test_ambiguous_personal_entry_blocks_restore_until_resolved(self):
+        guest = self.add(202)
+        self.tick()
+        partial = net(202)
+        partial.ShiftId = (0,)*16
+        self.pc.VoiceMuteList.append(partial)
+        self.assertEqual(self.tick(False),voice._RESTORE)
+        self.pc.GameplayUnmutePlayer.assert_not_called()
+        self.assertEqual(self.pc.VoiceMuteList,[partial])
+        self.pc.VoiceMuteList.clear()
+        self.assertEqual(self.tick(False),voice._OFF)
+        self.pc.GameplayUnmutePlayer.assert_called_once_with(guest.PlayerReplicationInfo.UniqueId)
 
     def test_static_shift_array_and_both_qword_representations(self):
         value = net(101)

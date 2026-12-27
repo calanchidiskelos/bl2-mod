@@ -36,13 +36,23 @@ def _uid(net):
     return a & 0xffffffff,b & 0xffffffff,bytes(shift)
 
 
+def _overlap(left,right):
+    # SHiFT peers can share the UE3 QWord. It only disambiguates peers
+    # without a SHiFT identity, and only if the QWords are different.
+    if any(left[2]) and any(right[2]):
+        return left[2]==right[2]
+    return left[:2]==right[:2]
+
+
 def _entry(items,uid):
+    match = None
     for item in items:
         value = _uid(item)
-        if value[:2]==uid[:2]:
-            if value!=uid:
+        if _overlap(value,uid):
+            if value!=uid or match is not None:
                 raise ValueError
-            return item
+            match = item
+    return match
 
 
 def _contains(items,uid):
@@ -72,7 +82,7 @@ def _roster(pc):
     for pri in gri.PRIArray:
         owner = pri.Owner
         key = _member(owner,world)
-        if (owner.PlayerReplicationInfo!=pri or any(key[2][:2]==uid[:2] for uid in members)
+        if (owner.PlayerReplicationInfo!=pri or any(_overlap(key[2],uid) for uid in members)
                 or any(key[0]==k[0] or key[1]==k[1] for k,_ in members.values())):
             raise ValueError
         members[key[2]] = key,owner
@@ -84,7 +94,7 @@ def _roster(pc):
 class Voice:
     """Only the receiving controller owns each directional mute.
 
-    Persist numeric identities only. Re-fetch the actual UniqueNetId from
+    Keep only immutable identity values. Re-fetch the actual UniqueNetId from
     the current roster before every call. Leave manual and prior mutes alone.
     """
     def __init__(self):
@@ -149,6 +159,8 @@ class Voice:
         if gameplay:
             # UE3 removes only the gameplay entry and checks both personal
             # mute lists before allowing voice packets through again.
+            _entry(pc.VoiceMuteList,uid)
+            _entry(source.VoiceMuteList,key[2])
             pc.GameplayUnmutePlayer(source.PlayerReplicationInfo.UniqueId)
             if _contains(pc.GameplayVoiceMuteList,uid):
                 return False
@@ -164,10 +176,11 @@ class Voice:
                 continue
             pc = members[key[2]][1]
             if (_member(pc,world)!=key or not pc.bHasVoiceHandshakeCompleted
-                    or any(active[:2]==uid[:2] for active in members)):
+                    or any(_overlap(active,uid) for active in members)):
                 continue
             item = _entry(pc.GameplayVoiceMuteList,uid)
             if item is not None:
+                _entry(pc.VoiceMuteList,uid)
                 pc.GameplayUnmutePlayer(copy(item))
                 if _contains(pc.GameplayVoiceMuteList,uid):
                     continue
