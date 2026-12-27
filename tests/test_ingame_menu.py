@@ -212,6 +212,7 @@ class NativeMenuTests(unittest.TestCase):
         self.m.select(4)
         page = self.display(self.m.select(1))
         self.assertEqual(page.buttons[4],"Bonus Grado Duro 50%  ·  OFF")
+        self.assertIn("parte disattivato",page.tips[4])
         self.assertIn("sessione",page.tips[4])
         self.m.select(4)
         self.request.assert_called_once_with("rank50",True)

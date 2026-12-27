@@ -175,6 +175,22 @@ class Rank50Tests(unittest.TestCase):
         self.settle()
         self.check(self.host,50)
 
+    def test_off_at_start_keeps_personal_bonuses_even_after_token_events(self):
+        guest = self.add(202,70.)
+        disabled = self.add(203,0.,disabled=True,loaded=False)
+        self.settle(False)
+        for key in guest.profile:
+            guest.profile[key] += 1.
+        refresh(self.skill(guest))
+        self.mod.dirty()
+        self.settle(False)
+        self.check(self.host,9.)
+        self.check(guest,71.)
+        self.assertIsNone(self.skill(disabled))
+        self.manager.ActivateSkill.assert_not_called()
+        self.manager.DeactivateSkill.assert_not_called()
+        self.sdk.find_object.assert_not_called()
+
     def test_five_independent_profiles_above_and_below_target_are_restored(self):
         team = [self.host]+[self.add(i+201,v) for i,v in enumerate((0.,25.,50.,76.))]
         snapshots = [(pc,pc.profile.copy(),self.skill(pc),live_values(self.skill(pc))) for pc in team]

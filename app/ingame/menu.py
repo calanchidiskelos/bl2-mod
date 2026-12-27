@@ -288,7 +288,7 @@ class Menu:
             ("Comandi della console",self._help),
             ("Bonus Grado Duro 50%  ·  "+_flag(s.rank50),partial(self._instant,"rank50",not s.rank50,self._status))
         ],self._more,tips=("",self.host_frames if self._show_frames() else "","","",
-            "Il profilo server richiede all’avvio i bonus del Grado Duro al 50% per la sessione. "
+            "Il bonus del 50% parte disattivato. Puoi attivarlo per la sessione in corso. "
             "I progressi personali restano invariati.") if s.role in ("solo","host") else ())
 
     def _help(self):

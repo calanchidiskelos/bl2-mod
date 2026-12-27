@@ -6,13 +6,12 @@ from . import container_loot, hosting, lobby, server_frontend
 from .menu import _FARM
 
 
-# Dialogue skipping is an F8 choice for the current run. Keep it out of
-# startup, map recovery and the list of missing server features.
+# Dialogue skipping and the 50% rank bonus are manual choices for this run.
+# Keep both out of startup, map recovery and the list of missing features.
 _PLAN = {"hosting": ("Host permanente", True), "commands_only": ("Chat solo comandi", True),
          "voice_muted": ("Silenzia voce", True), "fifth": ("Quinto posto", True),
          "farm": ("Nemici e bottino", _FARM), "missions": ("Missioni in dialogo", True),
-         "party_tp": ("Teleport per tutti", True), "rank50": ("Bonus Grado Duro 50%", True),
-         "exit_key": ("Viaggio con E", True)}
+         "party_tp": ("Teleport per tutti", True), "exit_key": ("Viaggio con E", True)}
 _WRONG_SAVE = "Seleziona in BL2 il salvataggio del personaggio abbinato al server."
 _MANUAL = "Partita avviata a mano. Per l’avvio automatico torna al menu principale con Salva ed esci."
 _NETWORK = "Partita avviata a mano. Modalità online non verificata. Controlla la rete in BL2."
