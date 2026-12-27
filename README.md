@@ -2,13 +2,13 @@
 
 Menu interno sperimentale per **Borderlands 2 su Steam, Windows, build 9218157**. Sul PC che ospita la partita usa **BL2 Mod Server 0.8.46**. Per l’installazione standard sul PC di gioco resta disponibile la **0.8.11**. Le due versioni hanno strumenti di aggiornamento separati.
 
-## SDK BL2 Mod · anteprima 0.9.0
+## SDK BL2 Mod · anteprima 0.9.2
 
-L’[SDK del progetto](native/SDK.md) fornisce eventi sincroni, servizi per gli oggetti e osservazione del gruppo in sola lettura. Il server e la [console indipendente 0.2.0](native/README.md) generano l’archivio delle mod dagli stessi sorgenti. Il server 0.9.0 usa ancora UnrealSDK nel solo adattatore di avvio per ricevere gli eventi del gioco. La versione stabile del Monitor resta la 0.8.46.
+Il Monitor 0.9.2 richiede **cinque posti totali**, con quattro ospiti nella squadra principale e l’host in una squadra separata. La versione stabile servita dall’Updater resta la 0.8.46. Le indicazioni sul profilo a cinque posti e sul driver si riferiscono all’anteprima.
 
-Nell’[anteprima 0.9.0](https://github.com/calanchidiskelos/bl2-mod/releases/tag/server-v0.9.0) il caricatore può segnalare un avvio interrotto mentre BL2 attende il primo fotogramma. Se il Monitor conferma partita online con mod attive, l’avvio è riuscito. Il codice 0.9.1 in sviluppo distingue l’attesa dalla conferma di avvio e mantiene il controllo del Monitor in caso di mancata risposta.
+Il [driver nativo](native/SDK.md) gestisce le registrazioni delle mod e la consegna ai gestori. UnrealSDK fornisce ancora le chiamate sincrone del motore, la console interna e gli oggetti di gioco. Per abilitare il driver sul server, estrai la [console 0.3.0](native/README.md) in `%LOCALAPPDATA%\Programs\BL2 Mod\Indipendente\0.3.0` prima di avviare il gioco. Il server controlla l’hash della DLL a 32 bit. Se manca o non è valida, conserva il collegamento precedente. Cerca **Driver nativo 1 attivo** nel registro di gioco per verificare il caricamento.
 
-Sul PC host puoi usare **Verifica.cmd**, **Analizza.cmd**, **Gruppo.cmd** e **Funzioni.cmd** anche con il Monitor in esecuzione. I sei moduli e le due azioni che modificano una partita senza UnrealSDK richiedono invece una sessione separata con al massimo quattro partecipanti. Le funzioni automatiche per sei giocatori richiedono ancora il collegamento in gioco.
+**Verifica.cmd** controlla le registrazioni fuori dalla partita. **Collegamento.cmd** confronta il profilo attivo con quello a cinque posti e controlla i nomi delle funzioni dichiarate dal gioco in sola lettura. La presenza di una funzione non certifica la consegna dell’evento. I moduli attivi della console senza UnrealSDK richiedono una sessione separata con al massimo quattro partecipanti.
 
 ## Server su un secondo PC
 
@@ -63,7 +63,7 @@ Se premi **Continua** a mano, il monitor può riconoscere la partita solo nella 
 
 Il Monitor, l'updater e la mod in gioco escludono le funzioni del vecchio editor che scrivevano sul pacchetto di Gaige. Il server installa i propri componenti separatamente e lascia intatti l'eseguibile e i pacchetti originali di BL2. Alcune funzioni, tra cui i posti extra, il viaggio rapido e i filtri del bottino, modificano parametri della sessione in memoria. BL2 continua a salvare normalmente equipaggiamento e progressi di missione.
 
-- **Host permanente**, **sei posti sperimentali** e **Nemici e bottino** si attivano insieme all’accettazione delle secondarie nei dialoghi dell’host. Con il primo ospite si aggiungono **Raduno con un giocatore** e **Viaggio con E**. Deathtrap resta spento. Anche **Teleport per tutti** parte in automatico, già con il solo host. F7, T e sblocco restano azioni locali.
+- **Host permanente**, **cinque posti totali** e **Nemici e bottino** si attivano insieme all’accettazione delle secondarie nei dialoghi dell’host. Con il primo ospite si aggiungono **Raduno con un giocatore** e **Viaggio con E**. Deathtrap resta spento. Anche **Teleport per tutti** parte in automatico, già con il solo host. F7, T e sblocco restano azioni locali.
 - **Salta dialoghi** parte disattivato a ogni avvio e il monitor lo lascia spento anche durante il recupero delle mod. Solo **F8 → 5 → 5** lo attiva per la sessione corrente. Se attivo, chiede a BL2 di terminare le battute riconosciute, comprese quelle ECHO. I filmati restano attivi. **F8 → 5 → 2 → Resoconto delle mod** mostra le richieste inviate. Le missioni in dialogo sono una funzione separata.
 - Se le voci mancano con **Salta dialoghi OFF**, controlla sul PC di gioco il volume dei dialoghi e i sottotitoli. Su Steam verifica anche **Borderlands 2 → Proprietà → Generali → Opzioni di avvio**. Il parametro `-nosound` disattiva l’audio sul PC dove viene usato. Per verificare il suo effetto sulla cooperativa, riavvia l’host senza quel parametro e confronta una nuova battuta di missione sul PC ospite.
 - **[Nemici e bottino](mods/nemici-bottino/README.md)** mantiene il moltiplicatore delle risorse sulle liste compatibili anche quando la mod non modifica alcuna tabella di equipaggiamento. Il filtro dal blu in su resta attivo per scudi, mod granata, mod di classe e reliquie nelle tabelle compatibili. Restano protetti i rilasci di missione riconosciuti.
@@ -163,9 +163,8 @@ In **Strage di banditi**, se attivi il raduno dopo un ingresso rifiutato, BL2 Mo
 | 3 | ×2 | 2 |
 | 4 | ×2 | 2 |
 | 5 | ×2 | 2 |
-| 6 con il Monitor | ×2 | 2 |
 
-Il profilo Server 0.8.46 conta anche l’host. I moltiplicatori di nemici e bottino compatibili restano entrambi a ×2, indipendentemente dal numero di ospiti. Il gioco può già variare i valori di partenza. Se raddoppiano sia i nemici sia le risorse per ciascuno, si possono ottenere quattro volte le risorse complessive. Il totale comprende il rilascio normale. Il bonus di rarità per salute resta separato. Gli oggetti di missione sono esclusi.
+Il profilo Server 0.9.2 conta anche l’host. I moltiplicatori di nemici e bottino compatibili restano entrambi a ×2, indipendentemente dal numero di ospiti. Il gioco può già variare i valori di partenza. Se raddoppiano sia i nemici sia le risorse per ciascuno, si possono ottenere quattro volte le risorse complessive. Il totale comprende il rilascio normale. Il bonus di rarità per salute resta separato. Gli oggetti di missione sono esclusi.
 
 La mod applica il moltiplicatore agli incontri comuni riconosciuti, anche misti con Badass. Esclude boss, unici e incontri di missione riconosciuti. Il gioco può limitare i nemici simultanei, gli spazi delle casse e le rarità disponibili al livello corrente. Aumentare sia i nemici sia le estrazioni può generare molto bottino e ridurre le prestazioni.
 
@@ -173,7 +172,7 @@ La mod applica il moltiplicatore agli incontri comuni riconosciuti, anche misti 
 
 Durante un cambio mappa, **IN ATTESA** indica che BL2 Mod aspetta la nuova zona per un massimo di un minuto. Il pannello mostra **PARZIALE** quando una funzione è inattiva e indica quale. In quel caso controlla il resoconto prima di spegnere e riaccendere la mod. Se il ripristino risulta incompleto, riavvia BL2.
 
-**Risorse dei nemici.** BL2 esegue i propri tiri di bottino. La mod può regolare alcuni pesi di base e aggiungere un singolo tiro di equipaggiamento compatibile. Conta le mazzette, le munizioni, le cure e l’eridio appena rilasciati. Moltiplica le risorse per 3 in singolo e fino a 7 in gruppo. Se non escono risorse normali, chiede lo stesso numero di pacchi e un bonus. Non copia equipaggiamenti, personalizzazioni, oggetti già a terra o ricompense di missione riconosciute.
+**Risorse dei nemici.** BL2 esegue i propri tiri di bottino. La mod può regolare alcuni pesi di base e aggiungere un singolo tiro di equipaggiamento compatibile. Conta le mazzette, le munizioni, le cure e l’eridio appena rilasciati. Il profilo automatico del Monitor mantiene il fattore ×2 anche con quattro ospiti. Se non escono risorse normali, chiede lo stesso numero di pacchi e un bonus. Non copia equipaggiamenti, personalizzazioni, oggetti già a terra o ricompense di missione riconosciute.
 
 **Pacchi bonus.** A ogni slot extra la mod assegna il 20% alla tabella dedicata dei razzi, il 20% alle cure istantanee e il resto alle munizioni generiche. Solo nel primo slot di ogni nemico, 5 punti percentuali sono riservati a un bastoncino di eridio. Se la tabella scelta manca, è protetta o non produce un oggetto valido, prova le munizioni generiche e infine il denaro. Si tratta di probabilità di tentativo. BL2 decide se generare l’oggetto e se un compagno può raccoglierlo. Anche la tabella generica può dare razzi.
 
@@ -313,13 +312,13 @@ Lascia BL2 aperto, fuori dai menu e con il personaggio al sicuro. L’host parte
 
 ### 2 · Posti extra
 
-Il Monitor richiede sei posti totali, host incluso. L’attivazione manuale ne richiede cinque. Riapri **Cooperativa** con **F8 → 5 → 4** per controllare i posti. I posti liberi non aumentano i moltiplicatori. La disponibilità online del sesto dipende anche da BL2 e dal servizio di rete.
+Il Monitor riserva un posto all’host e fino a quattro agli ospiti. Il profilo automatico prova a spostare il personaggio dell’host nella squadra separata fin dall’avvio. Finché la separazione è in attesa, mantiene il limite di quattro posti. A separazione avvenuta, chiede al gioco di aprire il quinto. Usa **Cooperativa** in **F8 → 5 → 4** per verificare lo stato.
 
-All’avvio automatico il Monitor prova a mettere l’host permanente in una squadra separata, anche con meno di cinque partecipanti. Se è in corso un salvataggio, ricontrolla appena possibile. I quattro posti della squadra principale restano per gli ospiti. Il quinto ospite condivide la squadra dell’host e potrebbe vedere solo quest’ultimo tra i compagni o sulla mappa. Questo può rendere visibili i compagni nell’elenco e sulla mappa degli ospiti. BL2 gestisce la visualizzazione su ciascun PC. L’host resta collegato e può comparire in Esc. Le abilità condivise con l’host possono cambiare.
+La separazione serve a mantenere i quattro ospiti nella stessa squadra sullo schermo e sulla mappa. BL2 controlla la visualizzazione su ciascun PC. L’host può ancora comparire nel menu Esc e nelle informazioni della partita. La condivisione delle abilità con l’host può cambiare.
 
-Se BL2 rifiuta il cambio di squadra dell’host, la seconda squadra può accogliere il quarto e il quinto ospite. Per tornare a questa disposizione durante la stessa sessione, con al massimo quattro partecipanti disattiva i posti extra da **Cooperativa** e riattivalo manualmente dopo il ripristino. Il server non sposta gli ospiti già in partita.
+L’attivazione manuale dei posti extra fuori dal profilo del Monitor mantiene il comportamento precedente, con il quinto giocatore nella squadra aggiuntiva.
 
-Con i **posti extra** aperti, l’host estende ai gruppi di cinque o sei le regole di danno dei nemici previste da BL2 per quattro giocatori. La tabella di gioco distingue campagna e tipo di nemico ma restituisce zero se nessuna regola corrisponde. I gruppi da uno a quattro mantengono i valori originali. Il numero effettivo dei giocatori, la salute dei nemici e i moltiplicatori del bottino restano invariati. Cerca **Danni nemici** nel registro `Binaries/Win32/Plugins/unrealsdk.log` per verificare che la mod abbia riconosciuto la tabella. Per provare i danni usa nemici appena comparsi con cinque o sei giocatori presenti.
+Con i **posti extra** aperti, l’host estende ai gruppi di cinque le regole di danno dei nemici previste da BL2 per quattro giocatori. La tabella di gioco distingue campagna e tipo di nemico ma restituisce zero se nessuna regola corrisponde. I gruppi da uno a quattro mantengono i valori originali. Il numero effettivo dei giocatori, la salute dei nemici e i moltiplicatori del bottino restano invariati. Cerca **Danni nemici** nel registro `Binaries/Win32/Plugins/unrealsdk.log` per verificare che la mod abbia riconosciuto la tabella. Per provare i danni usa nemici appena comparsi con cinque giocatori presenti.
 
 Oltre i quattro giocatori possono verificarsi problemi con l’interfaccia, le abilità di squadra, gli inviti o la stabilità. Prova prima in una zona tranquilla, fuori dalle arene e senza duelli. Verifica una raccolta, un raduno e un cambio zona prima di proseguire una missione importante. Se si verifica un problema, torna a quattro e spegni i posti extra. Il ripristino attende che rimangano al massimo quattro persone. La mod non espelle nessuno.
 

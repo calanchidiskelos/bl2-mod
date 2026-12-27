@@ -82,6 +82,148 @@ class Host(Fixture):
         return super()._unpack(fmt, ptr)
 
 
+class EventMetadataTests(unittest.TestCase):
+    tick = "Engine.PlayerController:PlayerTick"
+    say = "Engine.PlayerController:ServerSay"
+    drop = "WillowGame.WillowPawn:DropLootOnDeath"
+
+    def setUp(self):
+        self.s = s = Host()
+        self.enterContext(patch.object(snapshot.live, "_session", side_effect=s.session))
+        self.controller = s.kind("PlayerController")
+        self.pawn = s.add("Class", "WillowGame.WillowPawn")
+        s.memory[self.pawn+0x34] = s.tag
+        self.child(self.controller, "PlayerTick")
+        self.child(self.controller, "ServerSay")
+        self.child(self.pawn, "DropLootOnDeath")
+
+    def child(self, cls, name, kind="Function"):
+        previous = self.s._uint(cls+0x4C)
+        field = self.s.field(cls, name, kind, 0)
+        self.s.memory[field+0x30] = 0  # No numbered suffix on a declaration.
+        self.s.memory[field+0x3C] = previous
+        return field
+
+    def local_controller(self):
+        s = self.s
+        cls = s.add("Class", "WillowGame.WillowPlayerController")
+        s.memory.update({cls+0x34: s.tag, s.pc+0x34: cls})
+        return cls
+
+    def test_long_host_controller_uses_direct_class_and_remains_bounded(self):
+        cls = self.local_controller()
+        names = ("WillowGame.WillowPlayerController:GetCoopPawns",)
+        self.child(cls, "getCoopPawns")
+        for i in range(2050):
+            self.child(cls, f"Property{i}", "IntProperty")
+        self.assertEqual(snapshot.inspect_events("fixture", names), names)
+        for i in range(2050, 4100):
+            self.child(cls, f"Property{i}", "IntProperty")
+        self.assertEqual(snapshot.inspect_events("fixture", names), ())
+        self.assertEqual(self.s.scans, 0)
+        self.assertFalse(self.s.writes)
+
+    def test_only_ascii_display_case_is_ignored(self):
+        s = self.s
+        cls = s.add("Class", "WillowGame.FrontEndGFxMovie")
+        s.memory[cls+0x34] = s.tag
+        names = ("WillowGame.FrontendGFxMovie:SharedHandleInputKey",)
+        field = self.child(cls, "SharedHandleInputKEY")
+        self.assertEqual(snapshot.inspect_events("fixture", names), names)
+        s.names[field] = "SharedHandleInput\N{KELVIN SIGN}ey"
+        self.assertEqual(snapshot.inspect_events("fixture", names), ())
+
+    def test_inheritance_requires_expected_parent_and_no_shadowing(self):
+        cls = self.local_controller()
+        direct = "WillowGame.WillowPlayerController:PickupPickupable"
+        inherited = "WillowGame.WillowPlayerController:TeamMessage"
+        names = (inherited, direct)
+        self.child(cls, "PickupPickupable")
+        self.child(self.controller, "TeamMessage")
+        self.child(self.pawn, "TeamMessage")
+        for foreign in (self.pawn, cls, 0):
+            self.s.memory[cls+0x48] = foreign
+            self.assertEqual(snapshot.inspect_events("fixture", names), (direct,))
+        self.s.memory[cls+0x48] = self.controller
+        self.assertEqual(snapshot.inspect_events("fixture", names), names)
+        self.child(cls, "teammessage", "IntProperty")
+        self.assertEqual(snapshot.inspect_events("fixture", names), (direct,))
+
+    def test_inheritance_link_must_stay_stable(self):
+        cls = self.local_controller()
+        self.s.memory[cls+0x48] = self.controller
+        self.child(self.controller, "TeamMessage")
+        names = ("WillowGame.WillowPlayerController:TeamMessage", self.drop)
+        inspect = snapshot._declared
+
+        def changed(s, owner, *args):
+            result = inspect(s, owner, *args)
+            if owner == self.controller:
+                s.memory[cls+0x48] = self.pawn
+            return result
+
+        with patch.object(snapshot, "_declared", side_effect=changed):
+            self.assertEqual(snapshot.inspect_events("fixture", names), (self.drop,))
+
+    def test_single_read_only_session_returns_only_requested_names_in_input_order(self):
+        self.child(self.controller, "PrivateUnusedMethod")
+        names = (self.drop, "Engine.PlayerController:NoSuchMethod", self.tick,
+                 "WillowGame.WillowUIInteraction:InputKey")
+        self.assertEqual(snapshot.inspect_events("fixture", names), (self.drop, self.tick))
+        self.assertEqual(self.s.scans, 1)
+        self.assertEqual(self.s.calls, [False])
+        self.assertFalse(self.s.writes)
+
+    def test_invalid_requests_never_open_a_session(self):
+        self.assertEqual(snapshot.inspect_events("fixture", ()), ())
+        for names in ([self.tick], None, (self.tick,)*65, (None,), ("Engine.Actor:Tick",),
+                      ("Private.PlayerController:PlayerTick",), ("WillowGame.PlayerController:PlayerTick",),
+                      (self.tick+":X",), (self.tick+"\n",), ("Engine.PlayerController:1x",),
+                      ("Engine.PlayerController:foo.bar",), ("Engine.PlayerController:méthode",),
+                      ("Engine.PlayerController:"+"a"*97,)):
+            with self.subTest(names=names), self.assertRaises(snapshot.PatchError):
+                snapshot.inspect_events("fixture", names)
+        self.assertFalse(self.s.calls)
+
+    def test_require_exact_function_owner_kind_number_and_index(self):
+        s = self.s
+        other = s.kind("Other")
+        self.child(other, "Inherited")
+        s.memory[self.controller+0x48] = other
+        self.child(self.controller, "NotFunction", "IntProperty")
+        self.child(self.controller, "ServerSay")  # Ambiguous declaration.
+        s.memory[self.child(self.controller, "Numbered")+0x30] = 1
+        s.memory[self.child(self.controller, "Orphan")+0x20] = 0
+        # A matching short class name in another package is unrelated.
+        foreign = s.add("Class", "Other.PlayerController")
+        s.memory[foreign+0x34] = s.tag
+        self.child(foreign, "Private")
+        names = tuple("Engine.PlayerController:"+key for key in
+                      ("ServerSay","PlayerTick","Inherited","NotFunction","Numbered","Orphan","Private"))
+        self.assertEqual(snapshot.inspect_events("fixture", names), (self.tick,))
+
+    def test_foreign_child_or_cycle_skips_only_the_affected_class(self):
+        s = self.s
+        field = s._uint(self.controller+0x4C)
+        for address, replacement in ((field+0x28, self.pawn), (field+0x3C, field)):
+            with self.subTest(address=address), patch.dict(s.memory, {address: replacement}):
+                self.assertEqual(snapshot.inspect_events("fixture", (self.tick, self.say, self.drop)),
+                                 (self.drop,))
+
+    def test_reject_guest_and_changes_to_roster_or_level_during_inspection(self):
+        s = self.s
+        with patch.dict(s.memory, {s.world+0x370: 3}), self.assertRaises(snapshot.PatchError):
+            snapshot.inspect_events("fixture", (self.tick,))
+        for field, value in ((s.pri+0x210, s.teams[0]), (s.world+0x420, s.layer), (s.world+0x418, 1)):
+            def changed(*args):
+                s.memory[field] = value
+                return (self.tick,)
+            with self.subTest(field=field), patch.dict(s.memory), \
+                    patch.object(snapshot, "_event_members", side_effect=changed), self.assertRaises(snapshot.PatchError):
+                snapshot.inspect_events("fixture", (self.tick,))
+        self.assertFalse(s.writes)
+
+
 class HostSnapshotTests(unittest.TestCase):
     def setUp(self):
         self.s = Host()

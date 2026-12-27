@@ -24,6 +24,9 @@ def start(driver):
     try:
         bridge = Bridge(runtime, Menu(runtime), objects, events, driver.log)
         bridge.start()
+        from .driver import Driver
+        if isinstance(driver, Driver):
+            driver.log.info(f"BL2 Mod | Registrazioni native confermate {driver.count} inclusi i comandi")
         driver.log.info(f"BL2 Mod {VERSION} | F8 pronto | nessuna mod attivata")
     except Exception:
         if bridge is None:

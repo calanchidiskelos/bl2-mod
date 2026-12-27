@@ -15,10 +15,9 @@ _SHAPE = "Posti della lobby non riconosciuti. Controlla la modalità rete di BL2
 _LOST = "Quinto giocatore OFF. La sessione è cambiata."
 _FULL = "Quinto posto occupato. Si chiuderà quando resteranno al massimo quattro giocatori."
 _HOST_WAIT = "Attendo un posto libero nella squadra e la fine delle operazioni dell’host."
-_HOST_SPLIT = "Limite locale 6. Quattro ospiti nella squadra principale, uno con l’host."
-_HOST_FALLBACK = "Limite locale 6. Host nella squadra principale, due posti nella squadra extra."
+_HOST_SPLIT = "Limite locale 5. Host separato e quattro posti per gli ospiti nella squadra principale."
 _HOST_PENDING = "Separazione host in attesa. Verifico il personaggio e la squadra principale."
-_HOST_RETRY = "Separazione host non confermata. Riprovo con il primo ospite."
+_HOST_RETRY = "Separazione host non confermata. Riprovo tra pochi secondi."
 _RESET = "BL2 ha cambiato le impostazioni. Verifica la lobby e riattiva il quinto posto."
 _UNSURE = "Ripristino dei posti non confermato. Riavvia BL2 prima di ospitare di nuovo."
 
@@ -47,8 +46,7 @@ def _identity(pc):
 def _members(pc):
     world = pc.WorldInfo
     members = tuple(world.GRI.PRIArray)
-    _require(1<=len(members)<=6 and pc.PlayerReplicationInfo in members
-             and (len(members)<6 or party_size.valid_host_size(_addr(pc),_addr(world),_addr(world.GRI),6))
+    _require(1<=len(members)<=5 and pc.PlayerReplicationInfo in members
              and len(set(map(_addr,members)))==len(members)
              and (world.NetMode==2 or len(members)==1)
              and all(p is not None and p.WorldInfo==world and not p.bDeleteMe
@@ -57,9 +55,9 @@ def _members(pc):
     return members
 
 
-def _can_move_host(pc,players):
+def _can_move_host(pc,players,*,maximum=4):
     world,pri,pawn = pc.WorldInfo,pc.PlayerReplicationInfo,pc.Pawn
-    return (world.Game.NumPlayers==len(players)<=4 and not world.Game.TravelCountdownTime
+    return (world.Game.NumPlayers==len(players)<=maximum and not world.Game.TravelCountdownTime
             and not world.Game.TravelPostCountdownTime and not len(world.PreparingLevelNames)
             and not any(world.GRI.ActiveDuels) and not any(world.GRI.PotentialDuels)
             and not any(p.bIsSaving for p in players) and pri.bSaveGameLoaded
@@ -121,6 +119,7 @@ def _changes(pc,settings,limit):
 class Lobby:
     available = False
     limit = 5
+    separate_host = False
     identity = None
     status = ""
     closing = False
@@ -128,8 +127,8 @@ class Lobby:
     next_check = 0.
     extra_team = None
     original_team = None
-    retry_from = 0
-    split_note = ""
+    retry_at = 0.
+    retry_solo = False
     known = frozenset()
 
     @property
@@ -138,15 +137,15 @@ class Lobby:
 
     def clear(self):
         party_size.authorize(None)
-        self.limit = 5
+        self.separate_host = False
         self.identity = None
         self.closing = False
         self.changes = ()
         self.status = ""
         self.known = frozenset()
         self.original_team = None
-        self.retry_from = 0
-        self.split_note = ""
+        self.retry_at = 0.
+        self.retry_solo = False
 
     def _extra(self,pc):
         game = pc.WorldInfo.Game
@@ -170,7 +169,8 @@ class Lobby:
         # of PRIArray, hide a character, flag a spectator or use the AI team.
         game = pc.WorldInfo.Game
         primary = game.Teams[0]
-        if (not _can_move_host(pc,players) or primary.Size!=len(players)
+        if (primary.TeamIndex!=0 or self.original_team not in (None,_addr(primary))
+                or not _can_move_host(pc,players,maximum=self.limit) or primary.Size!=len(players)
                 or not all(p.Team==primary for p in players)):
             # No native team operation has been attempted. This includes the
             # initial save load and a roster whose Team.Size is still stale.
@@ -193,26 +193,23 @@ class Lobby:
             split = self._separate(pc,players)
         except Exception as exc:
             reason = " ("+type(exc).__name__+")"
-            # A rejected optional move must not close an otherwise valid lobby.
-            if _identity(pc)!=self.identity:
+            try:
+                _require(_identity(pc)==self.identity,_LOST)
+            except Exception:
                 self.clear()
                 raise PatchError(_LOST) from None
             split = self._owns_split(pc)
-        # A public listen server can already be in NetMode 2 with only the
-        # host. Recheck transient preconditions even without a guest. After an
-        # actual refusal, retry only once the first guest is present.
-        self.retry_from = 0
+        # The native change can be unavailable before the first guest loads.
+        # A refusal is retried slowly, or immediately on the first join.
+        self.retry_at = 0.
+        self.retry_solo = False
         if split is None:
-            self.retry_from = 1
-            self.split_note = _HOST_PENDING
-        elif not split and len(players)==1 and self.original_team is None:
-            self.retry_from = 2
-            self.split_note = _HOST_RETRY
-        else:
-            self.split_note = _HOST_SPLIT if split else _HOST_FALLBACK
+            return _HOST_PENDING
         if not split:
-            self.split_note += reason
-        return self.split_note
+            self.retry_at = monotonic()+5.
+            self.retry_solo = len(players)==1
+            return _HOST_RETRY+reason
+        return _HOST_SPLIT
 
     def _objects(self,pc):
         _require(_identity(pc)==self.identity,_LOST)
@@ -257,10 +254,11 @@ class Lobby:
                 failed |= getattr(obj,op.field)!=op.original
             except Exception:
                 failed = True
-        try:
-            pc.SetNeedsUpdateOnlineGameSettings()
-        except Exception:
-            failed = True
+        if self.changes:
+            try:
+                pc.SetNeedsUpdateOnlineGameSettings()
+            except Exception:
+                failed = True
         self.clear()
         _require(not failed,_UNSURE)
 
@@ -297,12 +295,31 @@ class Lobby:
         _require(len(game.Teams)==2 or (len(game.Teams)==3 and self.extra_team==(
             identity,_addr(game.Teams[2]))),"La partita usa già squadre personalizzate.")
         objects = _settings(pc)
-        limit = 6 if separate_host is True else 5
-        changes = tuple(_changes(pc,objects,limit))
-        objects[_addr(game)] = game
+        changes = tuple(_changes(pc,objects,self.limit))
         _require(identity==_identity(pc) and tuple(map(_addr,players))==tuple(map(_addr,_members(pc))))
-        self.identity,self.limit = identity,limit
+        self.identity,self.separate_host = identity,separate_host is True
+        self.next_check = 0.
+        if self.separate_host:
+            self.status = self._try_separate(pc,players)
+            if not self._owns_split(pc):
+                return self.status
+        else:
+            self.status = "Limite locale 5. In attesa del quinto giocatore."
+        self._publish(pc,players,changes)
+        return self.status
+
+    def _publish(self,pc,players,changes):
+        # The automatic profile never advertises five seats before the host
+        # has actually moved. Re-resolve settings after the native team call.
+        objects = {}
         try:
+            _require(_identity(pc)==self.identity,_LOST)
+            objects = _settings(pc)
+            _require(tuple(_changes(pc,objects,self.limit))==changes)
+            objects[_addr(pc.WorldInfo.Game)] = pc.WorldInfo.Game
+            _require(_identity(pc)==self.identity and _members(pc)==players
+                     and pc.WorldInfo.Game.NumPlayers==len(players)<=4)
+            _require(not self.separate_host or self._owns_split(pc))
             for op in changes:
                 obj = objects[op.address]
                 _require(getattr(obj,op.field)==op.original)
@@ -310,17 +327,13 @@ class Lobby:
                 setattr(obj,op.field,op.target)
                 _require(getattr(obj,op.field)==op.target)
             pc.SetNeedsUpdateOnlineGameSettings()
-            _require(_identity(pc)==identity,_LOST)
+            _require(_identity(pc)==self.identity,_LOST)
+            _require(not self.separate_host or self._owns_split(pc))
         except Exception:
             self._restore(pc,objects)
             raise
-        self.next_check = 0.
         self.known = frozenset(map(_addr,players))
-        party_size.authorize(identity[:3],limit)
-        self.status = "Limite locale 5. In attesa del quinto giocatore."
-        if limit==6:
-            self.status = self._try_separate(pc,players)
-        return self.status
+        party_size.authorize(self.identity[:3],self.limit)
 
     def joined(self,pc,other):
         """ServerInitClientFlags. Never replace or suppress BL2's original event."""
@@ -337,14 +350,14 @@ class Lobby:
                 or pri.bIsInactive or pri.bFromPreviousLevel or not game.Teams):
             return
         # During login the new PRI can already be in the array or still pending.
-        if _addr(pri) in self.known:
+        if _addr(pri) in self.known or len(pc.WorldInfo.GRI.PRIArray)>self.limit:
             return
         previous = [p for p in _members(pc) if p!=pri]
-        if self.limit==6:
+        if self.separate_host:
             return self._join_server(pc,other,previous)
         if len(previous)!=4 or not all(p.Team==game.Teams[0] for p in previous):
             return
-        # Manual fifth seat or a host that could not be separated.
+        # Only the manual fifth seat puts a guest on the extra team.
         extra = self._extra(pc)
         if pri.Team==extra:
             return
@@ -354,31 +367,44 @@ class Lobby:
         return "Richiesta la squadra per il quinto giocatore."
 
     def _join_server(self,pc,other,previous):
-        """Fill vacancies in the primary team first. Never shuffle existing guests."""
+        """Team 2 belongs exclusively to the host. Guests only join team 0."""
         game,pri = pc.WorldInfo.Game,other.PlayerReplicationInfo
-        if len(previous)>=self.limit or len(game.Teams) not in (2,3) or game.Teams[0].TeamIndex!=0:
+        if len(previous)>=self.limit or not self._owns_split(pc):
             return
         primary = game.Teams[0]
-        if self.original_team is not None and not self._owns_split(pc):
+        if (any(p.Team!=primary for p in previous if p!=pc.PlayerReplicationInfo)
+                or pri.Team not in (None,primary,game.Teams[2])):
             return
-        # Count the already present players, excluding an incoming PRI that
-        # may already be in the array or briefly assigned to a full team.
-        count = sum(p.Team==primary for p in previous)
-        if count>4:
-            return
-        extra = self._extra(pc) if len(game.Teams)==3 or count==4 else None
-        if (any(p.Team is None or p.Team not in (primary,extra) for p in previous)
-                or pri.Team not in (None,primary,extra)):
-            return
-        index = 0 if count<4 else 2
-        target = game.Teams[index]
-        if pri.Team!=target:
-            if target.Size>=4 or _identity(pc)!=self.identity or other.PlayerReplicationInfo!=pri:
+        if pri.Team!=primary:
+            if primary.Size>=4 or _identity(pc)!=self.identity or other.PlayerReplicationInfo!=pri:
                 return
-            _require(game.ChangeTeam(other,index,True) and pri.Team==target,
+            _require(game.ChangeTeam(other,0,True) and _identity(pc)==self.identity
+                     and other.PlayerReplicationInfo==pri and pri.Team==primary and self._owns_split(pc),
                      "Squadra dell’ospite non confermata.")
         self.known = self.known.union((_addr(pri),))
-        return "Ospite nella squadra principale." if index==0 else "Ospite nella squadra extra."
+        return "Ospite nella squadra principale."
+
+    def _guest_status(self,pc,players):
+        # PostLogin and travel can replace an earlier team assignment. Only
+        # repair a single misplaced guest in the extra team we still own.
+        teams = pc.WorldInfo.Game.Teams
+        guests = [p for p in players if p!=pc.PlayerReplicationInfo]
+        misplaced = [p for p in guests if p.Team!=teams[0]]
+        if not misplaced:
+            return f"Host separato. Ospiti nella squadra principale {len(guests)}/4."
+        if (len(misplaced)==1 and misplaced[0].Team==teams[2] and teams[2].Size==2
+                and teams[0].Size==len(guests)-1 and monotonic()>=self.retry_at
+                and _can_move_host(pc,players,maximum=self.limit)):
+            pri = misplaced[0]
+            owner = pri.Owner
+            if (owner is not None and owner.Class.Name=="WillowPlayerController" and not owner.bDeleteMe
+                    and owner.WorldInfo==pc.WorldInfo and owner.PlayerReplicationInfo==pri
+                    and _can_move_host(owner,players,maximum=self.limit)):
+                self.retry_at = monotonic()+5.
+                if self._join_server(pc,owner,[p for p in players if p!=pri]):
+                    self.retry_at = 0.
+                    return f"Host separato. Ospiti nella squadra principale {len(guests)}/4."
+        return "Squadra degli ospiti non confermata."
 
     def check(self,get_pc):
         if not self.active or monotonic()<self.next_check:
@@ -402,7 +428,7 @@ class Lobby:
                     return _UNSURE
                 finally:
                     self.clear()
-            if len(world.PreparingLevelNames) or world.CommittedPersistentLevel is None:
+            if len(world.PreparingLevelNames) or level is None or str(level._path_name()).startswith("Loader."):
                 return
             players = _members(pc)
             if len(players)<self.limit:
@@ -422,27 +448,27 @@ class Lobby:
                 self.status = f"{len(players)} presenti. BL2 ha cambiato i posti della lobby."
                 self.closing = True
                 return self.status
-            if self.retry_from and self.retry_from<=len(players)<=4:
-                self._try_separate(pc,players)
-            if self.limit==6 and (self.original_team is not None or len(players)>4):
-                teams = world.Game.Teams
-                primary = sum(p.Team==teams[0] for p in players)
-                extra = sum(p.Team==teams[2] for p in players) if len(teams)==3 else 0
-                verified = (len(teams)==3 and self.extra_team==(self.identity,_addr(teams[2]))
-                            and primary<=4 and 1<=extra<=4 and primary+extra==len(players))
-                if verified and self._owns_split(pc):
-                    text = f"Host separato. Ospiti nella squadra principale {primary}/4, con l’host {extra-1}."
-                elif verified and self.original_team is None and pc.PlayerReplicationInfo.Team==teams[0]:
-                    text = f"Host nella squadra principale. Ospiti nella squadra extra {extra}."
+            if self.separate_host:
+                # BL2 may return everyone to team 0 after travel. Move only
+                # the host, and only in this same verified, fully loaded world.
+                if not self._owns_split(pc):
+                    if monotonic()<self.retry_at and not (self.retry_solo and len(players)>1):
+                        return
+                    if not self.changes:
+                        _require(len(players)<=4)
+                        changes = tuple(_changes(pc,_settings(pc),self.limit))
+                    text = self._try_separate(pc,players)
+                    if not self.changes and self._owns_split(pc):
+                        self._publish(pc,players,changes)
                 else:
-                    text = "Squadra degli ospiti non confermata."
+                    text = self._guest_status(pc,players)
             elif len(players)==5:
                 count = sum(p.Team==world.Game.Teams[0] for p in players)
                 extra = len(world.Game.Teams)==3 and any(p.Team==world.Game.Teams[2] for p in players)
                 text = ("Cinque giocatori rilevati nella partita." if count==4 and extra else
                         "Cinque presenti. Squadra del quinto giocatore non confermata.")
             else:
-                text = self.split_note or "Limite locale 5. In attesa del quinto giocatore."
+                text = "Limite locale 5. In attesa del quinto giocatore."
             if self.status!=text:
                 self.status = text
                 return text

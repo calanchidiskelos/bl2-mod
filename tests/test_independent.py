@@ -68,8 +68,33 @@ class ConsoleTests(unittest.TestCase):
         self.run_session.assert_not_called()
         self.probe.assert_not_called()
 
+    def test_native_check_is_a_read_only_five_seat_check_not_a_claim_of_event_delivery(self):
+        from unittest.mock import Mock
+        from types import SimpleNamespace
+        feed = Mock(mask=1)
+        feed.poll.return_value = True
+        api, driver = Mock(), Mock()
+        api.HostFeed.return_value = feed
+        diagnostic = Mock()
+        diagnostic.inventory.return_value = (("A:x","PRE","a"),("A:x","POST","b"),("B:x","PRE","c"))
+        with patch.object(cli, "sdk", return_value=api), patch.object(cli, "_driver", return_value=driver), \
+             patch.object(cli.importlib, "import_module", return_value=diagnostic), \
+             patch.object(cli.host_snapshot, "inspect_events", return_value=("A:x",)) as inspect:
+            for limit, team, guests, status in [(5,2,(0,0,0,0),0),(5,2,(),0),(6,2,(),1),(5,0,(),1),(5,2,(2,),1)]:
+                state = SimpleNamespace(ok=True, players=1+len(guests), max_players=limit,
+                                        host_team=team, guest_teams=guests, damage_ok=True)
+                feed.on_change.side_effect = lambda name, cb: cb(None,state)
+                result = self.call(status, "--native-check")
+                self.assertEqual(result["functions"],2)
+                self.assertEqual(result["registrations"],3)
+                self.assertEqual(result["unconfirmed"],["B:x"])
+                self.assertTrue(result["requires_game_provider"])
+            inspect.assert_called_with("private-folder", ("A:x","B:x"))
+            self.assertEqual(feed.close.call_count,5)
+        self.run_session.assert_not_called()
+
     def test_replay_never_probes_or_runs(self):
-        for n in range(1, 7):
+        for n in range(1, 6):
             plan = self.call(0, "--replay", str(n))["plan"]
             self.assertEqual((plan["loot_factor"], plan["enemy_factor"]), (2, 2))
             self.assertEqual(plan["team_indices"].count(2), 2 if n == 6 else 1)
@@ -188,7 +213,7 @@ class ConsoleTests(unittest.TestCase):
 
     def test_ambiguous_or_invalid_commands_never_start_modules(self):
         commands = [[], ["--ru", "gate"], ["--run"], ["--run", "loot", "loot"],
-                    ["--replay", "7"], ["--check", "--run", "gate"],
+                    ["--replay", "6"], ["--replay", "7"], ["--check", "--run", "gate"],
                     ["--run", "gate", "--replay", "4"], ["--run", "unknown"],
                     ["--run", "deathtrap"], ["--run", "missions", "--robot", "2", "2", "10"],
                     ["--run", "deathtrap", "--robot", "1", "1", "31"],

@@ -298,7 +298,7 @@ class HostWorkerTests(unittest.TestCase):
             self.assertTrue(self.send("fifth",True).ok)
             self.assertFalse(request.call_args.kwargs["separate_host"])
 
-    def test_monitor_job_reaches_game_thread_separates_host_and_allows_six(self):
+    def test_monitor_job_reaches_game_thread_separates_host_and_allows_four_guests(self):
         # Use the real queue, _ServerJob, _SeatRequest, Lobby and startup order.
         from ingame import server_mode
         scene = seats.SeparateHostTests()
@@ -325,13 +325,13 @@ class HostWorkerTests(unittest.TestCase):
         result = self.wait("fifth")
         self.assertTrue(result.ok and result.hosting and result.fifth)
         self.assertEqual(note,result.message)
-        scene.assert_limit(6)
+        scene.assert_limit(5)
         scene.game.ChangeTeam.assert_called_once_with(scene.pc,2,True)
         self.host()
-        for team in (0,0,0,0,2):
+        for team in (0,0,0,0):
             scene.join_guest(team)
-        self.assertEqual([t.Size for t in scene.teams],[4,0,2])
-        self.assertEqual(scene.game.NumPlayers,6)
+        self.assertEqual([t.Size for t in scene.teams],[4,0,1])
+        self.assertEqual(scene.game.NumPlayers,5)
         self.assertTrue(self.send("status").fifth)
 
     def test_monitor_seat_without_verified_permanent_host_never_opens_manual_lobby(self):

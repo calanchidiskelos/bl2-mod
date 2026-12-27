@@ -53,3 +53,13 @@ Il lanciatore del server verifica l’archivio prima di avviare `bl2_mod.start(d
 Il caricatore prepara i moduli sul proprio thread. Il primo fotogramma crea la sessione sul thread di gioco, dove si svolgono registrazione, consegna, accesso agli oggetti e chiusura normale. Se l’interprete termina su un thread diverso vengono fermate solo le attività in background. La chiusura disattiva anche i riferimenti a callback rimasti nel driver e libera le registrazioni in ordine inverso. L’avvio del Monitor conserva il profilo configurato dal progetto.
 
 L’adattatore di compatibilità si trova in `app/ingame/bootstrap.py` nel repository. Usa ancora UnrealSDK per i riferimenti agli attori e gli eventi sincroni di BL2. Il lettore esterno non può bloccare un messaggio prima della consegna o intervenire esattamente durante la morte di un nemico. L’esito positivo di `Verifica.cmd` conferma la prova simulata e le regole native. Non certifica una partita online.
+
+## Driver nativo · ABI 1
+
+Il progetto compila `driver.cpp` e `host_events.h` per Windows x86 e x64. La tabella di 96 registrazioni è privata per ogni sessione. La libreria riceve solo identificativi numerici e contatori anonimi. Non conserva puntatori agli attori, testo della chat o funzioni Python. Le registrazioni fatte durante una chiamata diventano visibili alla chiamata successiva. Le rimozioni hanno effetto immediato.
+
+Nel server, il primo fotogramma avvia il driver sul thread di gioco. L’adattatore collega ciascuna coppia di funzione e fase una sola volta alla sorgente UnrealSDK. Il driver distribuisce l’evento agli abbonati in ordine e riporta l’eventuale blocco al motore. Il server conserva un’alternativa compatibile se il driver manca o non supera la verifica.
+
+Nella console, `host.roster` è l’unica sorgente attiva senza adattatore. La DLL confronta letture successive e segnala gruppo iniziale (1), conteggio (2), squadre (4), limiti (8) e regole dei danni (16). Le variazioni sono cumulabili. L’ordine dei giocatori e le oscillazioni del ping non bastano per produrre un evento.
+
+Per la prova separata a 32 bit, compila `native/check_driver.cs` con il compilatore .NET Framework e `/platform:x86` nella cartella di prova della DLL x86 verificata. Il test esercita tutte le funzioni dell’ABI con dati sintetici senza caricare il gioco.

@@ -2,6 +2,8 @@
 from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
+import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -66,11 +68,23 @@ finally:
             self.assertEqual(run.returncode,0,run.stderr)
 
     def test_early_boot_and_f8_without_engine_enums(self):
+        self._boot(False)
+
+    @unittest.skipUnless(os.getenv("BL2_DRIVER_TEST_DIR"), "Set BL2_DRIVER_TEST_DIR to test the native driver")
+    def test_boot_with_verified_native_driver(self):
+        self._boot(True)
+
+    def _boot(self, native):
         # Exercise the installed entry point, including its exception handler.
         with tempfile.TemporaryDirectory() as folder:
             boot = Path(folder)/"__main__.py"
             boot.write_bytes(self.own[service._START])
             (boot.parent/"bl2_mod.zip").write_bytes(self.payload)
+            if native:
+                target = Path(folder)/"Programs/BL2 Mod/Indipendente/0.3.0/native/x64"
+                target.mkdir(parents=True)
+                shutil.copyfile(Path(os.environ["BL2_DRIVER_TEST_DIR"])/"x64/bl2_driver.dll",
+                                target/"bl2_driver.dll")
             script = """
 import runpy, sys, threading
 from enum import IntFlag
@@ -117,6 +131,11 @@ sdk.reset_mock()
 # deliver the PRE callback several seconds later on the game thread.
 sdk.hooks.add_hook.side_effect = lambda event,phase,ident,fn: ident != "bl2_mod.start"
 ui = startup()
+assert ui is not None, sdk.logging.error.call_args
+from bl2_mod.driver import Driver
+assert isinstance(ui.events.driver, Driver) == (sys.argv[3] == "native")
+if sys.argv[3] == "native":
+    assert ui.events.driver.count == len(ui.events.handlers)+1
 sdk.logging.info.assert_any_call("BL2 Mod | Attendo il primo fotogramma di gioco.")
 sdk.logging.error.assert_not_called()
 try:
@@ -143,10 +162,13 @@ try:
 finally:
     ui.shutdown()
 assert chat(host,SimpleNamespace(msg="stale"),None,None) is None
+if sys.argv[3] == "native":
+    assert ui.events.driver.closed and not ui.events.driver.count
 assert not workers()
 """
             run = subprocess.run([sys.executable,"-B","-I","-c",script,
-                                  str(boot.parent/"bl2_mod.zip"),str(boot)],
+                                  str(boot.parent/"bl2_mod.zip"),str(boot),"native" if native else "compat"],
+                                 env=dict(os.environ,LOCALAPPDATA=str(boot.parent.resolve())),
                                  capture_output=True,text=True,timeout=30)
             self.assertEqual(run.returncode,0,run.stderr)
 

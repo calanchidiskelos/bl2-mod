@@ -34,9 +34,12 @@ def verify_pe(path, machine):
     return sha256(data).hexdigest()
 
 
-def build(zig, output):
+def build(zig, output, target_name="core"):
+    if target_name not in ("core", "driver"):
+        raise ValueError("Unknown native target")
+    filename = f"bl2_{target_name}.dll"
     output.mkdir(parents=True, exist_ok=True)
-    source = Path(__file__).resolve().with_name("core.cpp")
+    source = Path(__file__).resolve().with_name(target_name + ".cpp")
     with TemporaryDirectory(dir=output) as staging:
         env = dict(os.environ, TEMP=staging, TMP=staging, TMPDIR=staging,
                    ZIG_GLOBAL_CACHE_DIR=str(output / "global"),
@@ -50,8 +53,8 @@ def build(zig, output):
                 "-ffreestanding", "-fno-exceptions", "-fno-rtti", "-nostdinc", "-nostdlib",
                 "-fno-stack-protector", "-c", source, "-o", "core.obj")
             run("lld-link", "/dll", "/noentry", "/nodefaultlib", f"/machine:{target}",
-                "/timestamp:0", "/noimplib", "/out:bl2_core.dll", "core.obj")
-            dll = Path(staging) / "bl2_core.dll"
+                "/timestamp:0", "/noimplib", f"/out:{filename}", "core.obj")
+            dll = Path(staging) / filename
             digest = verify_pe(dll, machine)
             folder = output / target
             folder.mkdir(exist_ok=True)
@@ -63,6 +66,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("zig", type=Path)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--target", choices=("core", "driver", "all"), default="all")
     parser.add_argument("--zig-sha256", default=ZIG_SHA256,
                         help="SHA-256 of a separately verified Zig executable")
     args = parser.parse_args()
@@ -73,7 +77,8 @@ def main():
             digest.update(chunk)
     if digest.hexdigest() != args.zig_sha256.lower():
         parser.error("Unexpected SHA-256 for the Zig executable")
-    build(zig, args.output.resolve())
+    for name in (("core", "driver") if args.target == "all" else (args.target,)):
+        build(zig, args.output.resolve(), name)
 
 
 if __name__ == "__main__":

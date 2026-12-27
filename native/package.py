@@ -2,7 +2,7 @@
 
 Run from the repository with Python 3.12 or later:
 python native/package.py --python ../build-042b/python --licenses ../final-042b/app/licenses.txt
-    --native ../native-build --output ../BL2-Indipendente-0.2.0.zip
+    --native ../native-build --output ../BL2-Indipendente-0.3.0.zip
 """
 import argparse
 import ast
@@ -108,6 +108,15 @@ def gameplay():
     return bundle
 
 
+def driver_hashes():
+    tree = ast.parse((APP/"ingame/driver.py").read_bytes())
+    hashes, = [ast.literal_eval(n.value) for n in tree.body if isinstance(n, ast.Assign)
+               and len(n.targets) == 1 and getattr(n.targets[0],"id",None) == "HASHES"]
+    if set(hashes) != set(DLLS):
+        raise ValueError("Missing native driver architecture")
+    return hashes
+
+
 def package(python, licenses, native):
     files = {
         **desktop_python(python),
@@ -115,6 +124,7 @@ def package(python, licenses, native):
         "app/licenses.txt": notices(licenses),
         "native/README.md": (HERE / "README.md").read_bytes(),
         "Analizza.cmd": CHECK,
+        "Collegamento.cmd": CHECK.replace(b"--check", b"--native-check"),
         "Gruppo.cmd": CHECK.replace(b"--check", b"--watch"),
         "Funzioni.cmd": CHECK.replace(b"--check", b"--features"),
         "Verifica.cmd": CHECK.replace(b"--check", b"--self-test"),
@@ -127,6 +137,8 @@ def package(python, licenses, native):
     files[name] = files[name].replace(b"__GAMEPLAY_SHA__", sha256(files["sdk/bl2_mod.zip"]).hexdigest().encode())
     for arch, digest in DLLS.items():
         files[f"native/{arch}/bl2_core.dll"] = verified(native / arch / "bl2_core.dll", digest)
+    for arch, digest in driver_hashes().items():
+        files[f"native/{arch}/bl2_driver.dll"] = verified(native / arch / "bl2_driver.dll", digest)
     out = BytesIO()
     with ZipFile(out, "w") as archive:
         for name, data in sorted(files.items()):

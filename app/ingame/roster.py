@@ -47,11 +47,14 @@ def _snapshot(report):
 class HostFeed:
     """Read once per explicit poll on the owner thread, without a game driver."""
 
-    def __init__(self, read):
+    def __init__(self, read, *, driver=None):
         if not callable(read):
             raise ValueError("Lettore del gruppo non valido.")
         self._thread = get_ident()
-        self._events = Events()
+        self._events = Events(driver)
+        self._driver = driver
+        self._last_words = None
+        self.mask = 0
         self._read = read
         self._previous = None
         self._polling = False
@@ -74,12 +77,27 @@ class HostFeed:
         # the next successful observation starts a new series.
         previous, self._previous = self._previous, None
         try:
-            current = _snapshot(self._read())
+            report = self._read()
+            current = _snapshot(report)
             if not self._events.handlers:
                 return False
             changed = current != previous
-            if changed:
-                self._events.replay(_EVENT, Phase.POST, previous, current)
+            if self._driver is None:
+                if changed:
+                    self._events.replay(_EVENT, Phase.POST, previous, current)
+            else:
+                # Canonical public values only. Never pass an engine address,
+                # network name, chat message or guest identifier to the DLL.
+                teams = (current.host_team, *current.guest_teams)
+                words = (current.players, 0, report["effective_players"], current.max_players,
+                         current.max_players_allowed, *teams, *([0]*(6-len(teams))),
+                         *report["damage_operators"], 0)
+                self.mask = self._driver.changes(None if previous is None else self._last_words, words)
+                changed = changed or bool(self.mask)
+                if changed:
+                    self._driver.emit(_EVENT, Phase.POST, previous, current)
+                if not self._events.closed:
+                    self._last_words = words
             if not self._events.closed:
                 self._previous = current if changed else previous
             return changed
@@ -88,4 +106,6 @@ class HostFeed:
 
     def close(self):
         self._events.close()
-        self._previous = self._read = None
+        self._previous = self._read = self._last_words = None
+        if self._driver is not None:
+            self._driver.close()

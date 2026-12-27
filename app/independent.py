@@ -74,7 +74,7 @@ class Core:
         return _number(self.lib.bl2_health_tier(_ENABLED, hp, base), 0, 2)
 
     def plan(self, n, host_slot):
-        """Slots are zero-based. A replay uses the last guest as the fifth guest."""
+        """Retain six-slot observations only to inspect previous server versions."""
         _number(n, 1, 6)
         _number(host_slot, 0, n-1)
         factor = _number(self.lib.bl2_loot_factor(_ENABLED, n), 2, 2)
@@ -144,10 +144,50 @@ def sdk():
     except (OSError, ImportError, SyntaxError):
         raise PatchError(_GAMEPLAY_ERROR) from None
 
+def _driver(*, offline=False):
+    sdk()
+    try:
+        return importlib.import_module("bl2_mod.driver").Driver(NATIVE, offline=offline)
+    except (OSError, ImportError, AttributeError, ValueError, RuntimeError):
+        raise PatchError("Driver nativo non verificato. Estrai il pacchetto completo.") from None
+
+
 def host_feed(game=None):
     """Public SDK entry point. The consumer decides when to sample."""
     core = Core()
-    return sdk().HostFeed(lambda: check(core, game))
+    return sdk().HostFeed(lambda: check(core, game), driver=_driver())
+
+
+def native_check(core, game):
+    """A loaded function does not imply we can intercept a call inside BL2."""
+    info = steam_bl2.probe(game)
+    if (info.get("status") != "running" or info.get("build") != "9218157"
+            or not info.get("folder") or not info.get("pid") or not info.get("exe")):
+        raise PatchError(_HOST_ERROR)
+    sdk()
+    diag = importlib.import_module("bl2_mod.diagnostic")
+    contract = diag.inventory()
+    names = tuple(dict.fromkeys(item[0] for item in contract))
+    loaded = host_snapshot.inspect_events(info["folder"], names)
+    feed = sdk().HostFeed(lambda: check(core, game), driver=_driver())
+    samples = []
+    try:
+        feed.on_change("verify", lambda before, now: samples.append(now))
+        if not feed.poll() or len(samples)!=1 or feed.mask != 1:
+            raise PatchError("Prima osservazione nativa non confermata.")
+        state = samples[0]
+    finally:
+        feed.close()
+    after = steam_bl2.probe(game)
+    if after.get("status") != "running" or any(after.get(key)!=info[key] for key in ("pid","build","folder","exe")):
+        raise PatchError(_HOST_ERROR)
+    preset_ok = (state.ok and state.max_players == 5 and state.host_team == 2
+                 and state.players <= 5 and all(team == 0 for team in state.guest_teams))
+    return dict(mode="native-check", ok=preset_ok, players=state.players, max_players=state.max_players,
+                host_team=state.host_team, damage_ok=state.damage_ok, native_source="host.roster",
+                registrations=len(contract), functions=len(names), declared=len(loaded),
+                unconfirmed=[name for name in names if name not in loaded],
+                requires_game_provider=True)
 
 
 def watch(game):
@@ -174,17 +214,25 @@ def self_test(core):
     """Run the portable handlers on synthetic objects only, never call probe()."""
     sdk()
     try:
-        report = importlib.import_module("bl2_mod.diagnostic").self_test()
+        diagnostic = importlib.import_module("bl2_mod.diagnostic")
+        report = diagnostic.self_test()
+        driver = _driver(offline=True)
+        try:
+            report["native"] = diagnostic.driver_test(driver)
+            if driver.count:
+                raise RuntimeError("Registrazioni residue")
+        finally:
+            driver.close()
     except (ImportError, SyntaxError, RuntimeError, AttributeError):
         raise PatchError("Prova offline degli eventi non superata. Controlla il pacchetto.") from None
-    for players in range(1, 7):
+    for players in range(1, 6):
         for host in range(players):
             plan = core.plan(players, host)
-            if (plan["team_indices"][host] != 2 or plan["team_indices"].count(2) != 1+(players==6)
+            if (plan["team_indices"][host] != 2 or plan["team_indices"].count(2) != 1
                     or plan["health_tiers"] != [0, 1, 2]
                     or plan["damage_slots"] != [min(players, 4)-1+i*4 for i in range(4)]):
                 raise PatchError(_DLL_ERROR)
-    return dict(mode="self-test", ok=True, **report, rosters=21)
+    return dict(mode="self-test", ok=True, **report, rosters=15)
 
 
 def _show(result, as_json):
@@ -202,9 +250,19 @@ def _show(result, as_json):
         for f in result["features"]:
             print(f"{labels[f['standalone']]} {f['id']} · {f['label']} · {f['description']}")
         return
+    if result["mode"] == "native-check":
+        print(f"Lettura nativa riuscita · giocatori {result['players']} · posti {result['max_players']} "
+              f"· squadra host {result['host_team']} · gruppo {'OK' if result['ok'] else 'da verificare'}")
+        print(f"Funzioni dichiarate da BL2 {result['declared']} su {result['functions']} · "
+              f"registrazioni previste {result['registrations']}")
+        for name in result["unconfirmed"]:
+            print("Dichiarazione non confermata ·", name)
+        print("La ricezione sincrona degli eventi e gli oggetti in gioco richiedono ancora UnrealSDK.")
+        return
     if result["mode"] == "self-test":
         print(f"Prova offline superata · BL2 Mod {result['version']} · {result['handlers']} eventi "
               f"registrati · {result['rosters']} gruppi simulati")
+        print("Prova driver · registrazioni simulate", result["native"]["handlers"])
         print("Eventi simulati · " + ", ".join(result["simulated"]))
         return
     plan = result["plan"]
@@ -230,8 +288,9 @@ def main(argv=None):
     mode.add_argument("--watch", action="store_true", help="Segui le variazioni del gruppo senza scrivere.")
     mode.add_argument("--features", action="store_true", help="Elenca funzioni e requisiti.")
     mode.add_argument("--self-test", action="store_true", help="Verifica eventi e regole senza BL2.")
+    mode.add_argument("--native-check", action="store_true", help="Controlla il gruppo e i nomi degli eventi di BL2 in sola lettura.")
     mode.add_argument("--check", action="store_true", help="Leggi lo stato dell'host.")
-    mode.add_argument("--replay", type=int, choices=range(1, 7), help="Simula un gruppo offline.")
+    mode.add_argument("--replay", type=int, choices=range(1, 6), help="Simula il profilo a cinque posti.")
     mode.add_argument("--run", nargs="+", action="extend", choices=independent_session.MODULES,
                       help="Attiva solo i moduli indicati. Termina con Ctrl+C.")
     mode.add_argument("--action", choices=independent_session.ACTIONS, action="append",
@@ -261,7 +320,9 @@ def main(argv=None):
     if args.features:
         _show(dict(mode="features", ok=True, features=mod_features.features()), args.json)
         return 0
-    action = ("watch" if args.watch else "self-test" if args.self_test else "check" if args.check else "replay" if args.replay else "action" if args.action else "run")
+    action = next(name.replace("_", "-") for name in
+                  ("native_check", "watch", "self_test", "check", "replay", "action", "run")
+                  if getattr(args, name))
     try:
         if args.watch:
             watch(args.game)
@@ -269,6 +330,8 @@ def main(argv=None):
         core = Core()
         if args.self_test:
             result = self_test(core)
+        elif args.native_check:
+            result = native_check(core, args.game)
         elif args.check:
             result = check(core, args.game)
         elif args.replay:
@@ -284,8 +347,8 @@ def main(argv=None):
             result = dict(mode=action, ok=True, modules=args.run)
     except PatchError as exc:
         result = dict(mode=action, ok=False, error=str(exc))
-    except (OSError, ValueError, KeyError, TypeError, IndexError, RuntimeError):
-        result = dict(mode=action, ok=False, error=_HOST_ERROR if args.check or args.watch else _INVALID)
+    except (OSError, ValueError, KeyError, TypeError, IndexError, RuntimeError, ImportError):
+        result = dict(mode=action, ok=False, error=_HOST_ERROR if args.check or args.watch or args.native_check else _INVALID)
     _show(result, args.json)
     return 2 if "error" in result else int(not result["ok"])
 

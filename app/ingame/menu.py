@@ -256,7 +256,7 @@ class Menu:
         s = self.state
         detail = "\n".join(filter(None,(s.hosting_note,s.fifth_note)))
         return self._page("Cooperativa",detail or
-            "Solo l’host può attivare le mod. Posti sperimentali · 5 a mano, 6 col Monitor.",[
+            "Solo l’host può attivare le mod. 5 posti totali · 4 ospiti con il Monitor.",[
             ("Host permanente  ·  "+_flag(s.hosting),partial(self._instant,"hosting",not s.hosting,self._coop)),
             ("Posti extra  ·  "+_flag(s.fifth),partial(self._instant,"fifth",not s.fifth,self._coop)),
             ("Silenzia voce  ·  "+_flag(s.voice_muted),partial(self._instant,"voice_muted",not s.voice_muted,self._coop)),
@@ -364,7 +364,7 @@ class Menu:
                 "Anche armi bianche e verdi, altro equipaggiamento dal blu in su.\n"
                 "Backup dei personaggi locali prima dell’attivazione.")
         if self.state.role=="host":
-            text += " "+_GROUP+" ×2 fisso anche in sei."
+            text += " "+_GROUP+" ×2 fisso anche in cinque."
         return self._confirm("farm",_FARM if enable else None,
             "Attivare Nemici e bottino?" if enable else "Disattivare Nemici e bottino?",
             text if enable else "Ripristina le regole del gioco per i prossimi rilasci.",self._main)

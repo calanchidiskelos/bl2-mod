@@ -498,19 +498,28 @@ class GuestTravelTests(unittest.TestCase):
         self.assertFalse(self.queue)
         self.guest.TeleportPlayer.assert_not_called()
 
-    def test_third_page_reaches_last_of_five_allies(self):
+    def test_last_ally_on_second_page_and_stale_six_seat_grant_is_rejected(self):
         self.walking_party()
-        for x in (4000,5300,6600):
+        for x in (4000,5300):
             extra = make_player(self.world,x)
             extra.Pawn.Physics = 1
             extra.Pawn.Location.Z = 80.
             extra.Pawn.GetCollisionHeight = lambda:80.
             extra.Pawn.GetCollisionRadius = lambda:40.
         self.enterContext(patch.object(party_size,"_host",None))
-        party_size.authorize(tp.lobby._identity(self.host)[:3],6)
+        identity = tp.lobby._identity(self.host)[:3]
+        party_size.authorize(identity,5)
+        self.send("!tp team 2")
+        self.finish()
+        self.assertIn("94 -",self.last_text())
         self.send("!tp team 3")
         self.finish()
-        self.assertIn("95 -",self.last_text())
+        self.assertIn("No such page",self.last_text())
+        make_player(self.world,6600)
+        party_size.authorize(identity,6)
+        self.send("!tp team 3")
+        self.assertFalse(self.queue)
+        self.guest.TeleportPlayer.assert_not_called()
 
     def test_ally_second_page_has_its_own_numbers_and_authorization(self):
         self.walking_party()

@@ -90,7 +90,7 @@ class LobbyTests(unittest.TestCase):
                           self.settings.NumOpenPublicConnections),(0,0,0))
         self.assertEqual(self.lobby.active,limit>=5)
         self.assertEqual(party_size.valid_host_size(*self.key,5),limit>=5)
-        self.assertEqual(party_size.valid_host_size(*self.key,6),limit==6)
+        self.assertFalse(party_size.valid_host_size(*self.key,6))
 
     def enable(self):
         self.lobby.toggle(self.pc,True)
@@ -403,7 +403,7 @@ class SeparateHostTests(unittest.TestCase):
         self.game.NumPlayers = self.teams[0].Size = count
         self.world.NetMode = 0 if count==1 else 2
         self.lobby.toggle(self.pc,True,separate_host=True)
-        self.assert_limit(6)
+        self.assert_limit(5)
         self.game.CreateTeam.assert_called_once_with(2,"BL2Mod5")
         self.game.ChangeTeam.assert_called_once_with(self.pc,2,True)
         self.check_teams()
@@ -464,7 +464,7 @@ class SeparateHostTests(unittest.TestCase):
         self.tick()
         self.game.NumPlayers = 4
         self.tick()
-        self.assert_limit(6)
+        self.assert_limit(5)
         self.game.ChangeTeam.assert_not_called()
         self.teams[0].Size -= 1
         self.tick()
@@ -472,16 +472,28 @@ class SeparateHostTests(unittest.TestCase):
         self.game.ChangeTeam.assert_called_once_with(self.pc,0,True)
         self.assertIs(self.pc.PlayerReplicationInfo.Team,self.teams[0])
 
-    def test_refused_host_move_keeps_legacy_extra_seat_for_the_fifth_player(self):
+    def test_refused_host_move_defers_fifth_seat_instead_of_assigning_a_guest_to_team_two(self):
         self.game.ChangeTeam.side_effect = lambda pc,i,notify: pc!=self.pc and self.change_team(pc,i,notify)
         self.lobby.toggle(self.pc,True,separate_host=True)
-        self.assert_limit(6)
+        self.assertEqual(self.game.MaxPlayers,4)
+        self.assertEqual(self.settings.NumPrivateConnections,4)
+        self.assertFalse(party_size.valid_host_size(*self.key,5))
         self.game.ChangeTeam.assert_called_once_with(self.pc,2,True)
         self.assertTrue(all(pri.Team is self.teams[0] for pri in self.gri.PRIArray))
         guest = self.member(pending=True)
         self.lobby.joined(self.pc,guest)
-        self.game.ChangeTeam.assert_called_with(guest,2,True)
-        self.assertIs(guest.PlayerReplicationInfo.Team,self.teams[2])
+        self.assertIsNone(guest.PlayerReplicationInfo.Team)
+        self.pc.SetNeedsUpdateOnlineGameSettings.assert_not_called()
+        self.game.ChangeTeam.side_effect = self.change_team
+        for _ in range(4):
+            self.tick()
+        self.game.ChangeTeam.assert_called_once()
+        self.tick()
+        self.game.ChangeTeam.assert_called_with(self.pc,2,True)
+        self.assert_limit(5)
+        self.lobby.joined(self.pc,guest)
+        self.game.ChangeTeam.assert_called_with(guest,0,True)
+        self.assertIs(guest.PlayerReplicationInfo.Team,self.teams[0])
         self.assertEqual([t.Size for t in self.teams],[4,0,1])
 
     def test_retry_once_when_solo_team_creation_needs_an_online_game(self):
@@ -536,17 +548,80 @@ class SeparateHostTests(unittest.TestCase):
         self.game.ChangeTeam.assert_called_once_with(self.pc,2,True)
         self.check_teams()
 
-    def test_automatic_capacity_adds_two_seats_without_changing_invitation_policy(self):
+    def test_solo_refusal_retries_without_a_guest_before_publishing(self):
+        self.others = []
+        self.gri.PRIArray = [self.pc.PlayerReplicationInfo]
+        self.game.NumPlayers = self.teams[0].Size = 1
+        self.game.ChangeTeam.side_effect = lambda *args: False
+        self.lobby.toggle(self.pc,True,separate_host=True)
+        self.game.ChangeTeam.side_effect = self.change_team
+        for _ in range(4):
+            self.tick()
+        self.pc.SetNeedsUpdateOnlineGameSettings.assert_not_called()
+        self.game.ChangeTeam.assert_called_once()
+        self.assertEqual(self.tick(),lobby._HOST_SPLIT)
+        self.assertEqual(self.game.ChangeTeam.call_count,2)
+        self.pc.SetNeedsUpdateOnlineGameSettings.assert_called_once_with()
+        self.check_teams()
+        self.assert_limit(5)
+
+    def test_disable_pending_separation_never_changes_online_settings(self):
+        self.pc.PlayerReplicationInfo.bSaveGameLoaded = False
+        self.lobby.toggle(self.pc,True,separate_host=True)
+        self.lobby.toggle(self.pc,False)
+        self.pc.PlayerReplicationInfo.bSaveGameLoaded = True
+        self.tick()
+        self.assert_limit(4)
+        self.game.ChangeTeam.assert_not_called()
+        self.pc.SetNeedsUpdateOnlineGameSettings.assert_not_called()
+
+    def test_automatic_failed_publication_restores_host_and_never_grants_fifth(self):
+        observed = []
+        def verify_write():
+            observed.append((self.pc.PlayerReplicationInfo.Team.TeamIndex,self.game.MaxPlayers,
+                             self.settings.NumPrivateConnections,party_size.valid_host_size(*self.key,5)))
+            if len(observed)==1:
+                raise RuntimeError("publication failed")
+        self.pc.SetNeedsUpdateOnlineGameSettings.side_effect = verify_write
+        with self.assertRaises(RuntimeError):
+            self.lobby.toggle(self.pc,True,separate_host=True)
+        self.assertEqual(observed,[(2,5,5,False),(0,4,4,False)])
+        self.assert_limit(4)
+        self.assertFalse(self.lobby.separate_host)
+
+    def test_authority_loss_during_start_does_not_publish_or_assign_more_players(self):
+        def lose_role(*args):
+            changed = self.change_team(*args)
+            self.world.NetMode = 3
+            return changed
+        self.game.ChangeTeam.side_effect = lose_role
+        with self.assertRaises(PatchError):
+            self.lobby.toggle(self.pc,True,separate_host=True)
+        self.assert_limit(4)
+        self.game.ChangeTeam.assert_called_once_with(self.pc,2,True)
+        self.pc.SetNeedsUpdateOnlineGameSettings.assert_not_called()
+
+    def test_manual_option_after_automatic_session_keeps_host_in_team_zero(self):
+        self.enable()
+        self.lobby.toggle(self.pc,False)
+        self.game.ChangeTeam.reset_mock()
+        self.lobby.toggle(self.pc,True)
+        fifth = self.join_guest(2)
+        self.assertIs(self.pc.PlayerReplicationInfo.Team,self.teams[0])
+        self.game.ChangeTeam.assert_called_once_with(fifth,2,True)
+        self.assert_limit(5)
+
+    def test_automatic_capacity_adds_one_seat_without_changing_invitation_policy(self):
         for public,private,allowed in ((4,0,0),(2,2,4),(0,4,5),(4,0,8)):
             with self.subTest(public=public,private=private,allowed=allowed):
                 self.game.MaxPlayersAllowed = allowed
                 self.settings.NumPublicConnections = self.settings.NumOpenPublicConnections = public
                 self.settings.NumPrivateConnections = self.settings.NumOpenPrivateConnections = private
                 self.lobby.toggle(self.pc,True,separate_host=True)
-                self.assertEqual(self.game.MaxPlayers,6)
-                self.assertEqual(self.game.MaxPlayersAllowed,max(allowed,6))
-                self.assertEqual(self.settings.NumPublicConnections,public if private else 6)
-                self.assertEqual(self.settings.NumPrivateConnections,private+2 if private else 0)
+                self.assertEqual(self.game.MaxPlayers,5)
+                self.assertEqual(self.game.MaxPlayersAllowed,max(allowed,5))
+                self.assertEqual(self.settings.NumPublicConnections,public if private else 5)
+                self.assertEqual(self.settings.NumPrivateConnections,private+1 if private else 0)
                 self.assertEqual((self.settings.NumOpenPublicConnections,
                                   self.settings.NumOpenPrivateConnections),(public,private))
                 self.lobby.toggle(self.pc,False)
@@ -574,50 +649,136 @@ class SeparateHostTests(unittest.TestCase):
         self.game.NumPlayers -= 1
         self.tick()
 
-    def test_sixth_guest_joins_host_and_primary_vacancy_is_filled_without_moving_others(self):
+    def test_sixth_is_never_assigned_and_vacancy_goes_to_next_guest_in_team_zero(self):
         self.enable()
         fifth = self.join_guest(0)
-        sixth = self.join_guest(2,pending=False)
-        self.assertEqual([t.Size for t in self.teams],[4,0,2])
-        self.assert_limit(6)
+        self.assertEqual([t.Size for t in self.teams],[4,0,1])
+        self.assert_limit(5)
         self.game.ChangeTeam.reset_mock()
-        self.lobby.joined(self.pc,self.member(pending=True))
+        sixth = self.member(pending=True)
+        self.lobby.joined(self.pc,sixth)
+        self.assertIsNone(sixth.PlayerReplicationInfo.Team)
         self.game.ChangeTeam.assert_not_called()
         self.leave_guest(fifth)
         replacement = self.join_guest(0)
         self.game.ChangeTeam.assert_called_once_with(replacement,0,True)
-        self.assertIs(sixth.PlayerReplicationInfo.Team,self.teams[2])
         self.assertIs(self.pc.PlayerReplicationInfo.Team,self.teams[2])
-        self.leave_guest(sixth)
-        self.join_guest(2)
-        self.assertEqual([t.Size for t in self.teams],[4,0,2])
-        self.assertEqual(self.game.NumPlayers,6)
+        self.assertEqual([t.Size for t in self.teams],[4,0,1])
+        self.assertEqual(self.game.NumPlayers,5)
 
-    def test_host_move_refused_allows_both_extra_players_and_preserves_each_rejoin(self):
-        self.game.ChangeTeam.side_effect = lambda pc,i,notify: pc!=self.pc and self.change_team(pc,i,notify)
-        self.lobby.toggle(self.pc,True,separate_host=True)
-        fifth = self.join_guest(2)
-        sixth = self.join_guest(2)
+    def test_new_guest_preassigned_to_host_is_redirected_to_team_zero(self):
+        self.enable()
+        guest = self.member(pending=True)
+        guest.PlayerReplicationInfo.Team = self.teams[2]
+        self.teams[2].Size += 1
+        self.gri.PRIArray.append(guest.PlayerReplicationInfo)
+        self.game.NumPlayers += 1
         self.game.ChangeTeam.reset_mock()
-        self.leave_guest(self.others[0])
-        guest = self.join_guest(0)
+        self.lobby.joined(self.pc,guest)
+        self.lobby.joined(self.pc,guest)
         self.game.ChangeTeam.assert_called_once_with(guest,0,True)
-        self.leave_guest(fifth)
-        self.join_guest(2)
-        self.assertIs(sixth.PlayerReplicationInfo.Team,self.teams[2])
-        self.assertIs(self.pc.PlayerReplicationInfo.Team,self.teams[0])
-        self.assertEqual([t.Size for t in self.teams],[4,0,2])
-        self.assert_limit(6)
+        self.others.append(guest)
+        self.check_teams()
+        self.assert_limit(5)
 
-    def test_six_player_shutdown_waits_for_two_departures(self):
+    def test_full_lobby_rechecks_host_after_map_travel_without_moving_guests(self):
+        self.enable()
+        self.others.append(self.join_guest(0))
+        self.game.ChangeTeam.reset_mock()
+        self.pc.PlayerReplicationInfo.Team = self.teams[0]
+        self.teams[0].Size,self.teams[2].Size = 5,0
+        self.world.PreparingLevelNames = ["Ash_P"]
+        self.tick()
+        self.world.PreparingLevelNames = []
+        self.level._path_name.return_value = "Loader.TheWorld:PersistentLevel"
+        self.tick()
+        self.level._path_name.return_value = "Ash_P.TheWorld:PersistentLevel"
+        self.game.TravelPostCountdownTime = 1
+        self.tick()
+        self.game.ChangeTeam.assert_not_called()
+        self.game.TravelPostCountdownTime = 0
+        self.tick()
+        self.tick()
+        self.game.ChangeTeam.assert_called_once_with(self.pc,2,True)
+        self.pc.SetNeedsUpdateOnlineGameSettings.assert_called_once_with()
+        self.check_teams()
+        self.assert_limit(5)
+
+    def test_all_damage_branches_stay_armed_until_a_full_lobby_can_be_restored(self):
+        from weakref import ref
+        from ingame.fifth_damage import FifthDamage
+        from test_fifth_damage import definition
+
+        table = definition(0)
+        sdk = SimpleNamespace(find_object=Mock(return_value=table),weak=ref)
+        damage = FifthDamage()
+        self.enterContext(patch("ingame.fifth_damage.monotonic",self.clock))
+
+        def verify(enabled):
+            self.game.EffectiveNumPlayers = self.game.NumPlayers
+            self.clock.return_value += 3.
+            damage.update(lambda:self.pc,sdk,self.lobby)
+            rows = table.ConditionalInitialization.ConditionalExpressionList
+            self.assertEqual([row.Expressions[0].ComparisonOperator for row in rows],
+                             [0,0,0,5]*4 if enabled else [0]*16)
+
+        self.enable(1)
+        verify(True)
+        self.world.NetMode = 2
+        for _ in range(4):
+            guest = self.join_guest(0)
+        verify(True)
+        self.lobby.toggle(self.pc,False)
+        self.assertTrue(self.lobby.closing)
+        verify(True)
+        self.leave_guest(guest)
+        verify(False)
+        self.assert_limit(4)
+
+    def test_late_assignment_to_host_team_repaired_only_after_duel_and_guest_recovery(self):
+        self.enable()
+        guest = self.join_guest(0)
+        self.others.append(guest)
+        self.change_team(guest,2,True)
+        self.game.ChangeTeam.reset_mock()
+        with patch.object(self.gri,"ActiveDuels",[object()]):
+            self.tick()
+        with patch.object(guest.Pawn,"InjuredState",1):
+            self.tick()
+        self.game.ChangeTeam.assert_not_called()
+        self.tick()
+        self.tick()
+        self.game.ChangeTeam.assert_called_once_with(guest,0,True)
+        self.check_teams()
+
+    def test_foreign_ai_team_is_never_reassigned(self):
+        self.enable()
+        guest = self.join_guest(0)
+        guest.PlayerReplicationInfo.Team = self.teams[1]
+        self.teams[0].Size -= 1
+        self.teams[1].Size += 1
+        self.game.ChangeTeam.reset_mock()
+        self.assertIn("non confermata",self.tick())
+        self.game.ChangeTeam.assert_not_called()
+
+    def test_sixth_already_in_roster_revokes_grant_without_team_writes(self):
+        self.enable()
+        self.join_guest(0)
+        sixth = self.member()
+        self.game.ChangeTeam.reset_mock()
+        self.lobby.joined(self.pc,sixth)
+        self.assertEqual(self.tick(),lobby._UNSURE)
+        self.assertFalse(self.lobby.active)
+        self.assertFalse(party_size.valid_host_size(*self.key,5))
+        self.game.ChangeTeam.assert_not_called()
+
+    def test_five_player_shutdown_waits_for_one_departure(self):
         self.enable()
         fifth = self.join_guest(0)
-        sixth = self.join_guest(2)
         self.game.ChangeTeam.reset_mock()
         self.lobby.toggle(self.pc,False)
         self.assertTrue(self.lobby.closing)
-        self.leave_guest(sixth)
-        self.assert_limit(6)
+        self.assert_limit(5)
         self.game.ChangeTeam.assert_not_called()
         self.leave_guest(fifth)
         self.game.ChangeTeam.assert_called_once_with(self.pc,0,True)
@@ -649,7 +810,7 @@ class SeparateHostTests(unittest.TestCase):
             self.tick()
         self.game.ChangeTeam.assert_not_called()
         self.check_teams()
-        self.assert_limit(6)
+        self.assert_limit(5)
         self.tick()
         self.game.ChangeTeam.assert_called_once_with(self.pc,0,True)
         self.assert_limit(4)
@@ -677,8 +838,8 @@ class SeparateHostTests(unittest.TestCase):
         self.assertFalse(self.lobby.active)
         self.assertFalse(party_size.valid_host_size(*self.key,5))
         self.game.ChangeTeam.assert_called_once_with(self.pc,0,True)
-        self.assertEqual((self.game.MaxPlayers,self.game.MaxPlayersAllowed),(6,6))
-        self.assertEqual(self.settings.NumPrivateConnections,6)
+        self.assertEqual((self.game.MaxPlayers,self.game.MaxPlayersAllowed),(5,5))
+        self.assertEqual(self.settings.NumPrivateConnections,5)
         self.pc.SetNeedsUpdateOnlineGameSettings.assert_not_called()
 
     def test_refused_host_return_keeps_ownership_and_retries_at_five_second_intervals(self):
@@ -694,7 +855,7 @@ class SeparateHostTests(unittest.TestCase):
         self.game.ChangeTeam.assert_called_once()
         self.tick()
         self.assertEqual(self.game.ChangeTeam.call_count,2)
-        self.assert_limit(6)
+        self.assert_limit(5)
         self.check_teams()
         self.game.ChangeTeam.side_effect = self.change_team
         for _ in range(4):

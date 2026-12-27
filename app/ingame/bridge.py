@@ -4,6 +4,7 @@ from types import SimpleNamespace
 
 from . import map_target, system_pointer
 from .events import BLOCK, Events, Phase
+from .driver import Driver
 from .objects import GameObjects
 from .fifth_damage import FifthDamage
 from .menu import Page, travel_notice
@@ -270,6 +271,8 @@ class Bridge:
                 if owner:
                     try:
                         self.events.close()
+                        if isinstance(self.events.driver, Driver):
+                            self.events.driver.close()
                     finally:
                         if isinstance(self.sdk, GameObjects):
                             self.sdk.close()

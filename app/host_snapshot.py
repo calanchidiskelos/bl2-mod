@@ -1,5 +1,6 @@
 """Read one BL2 Steam host snapshot without an in-game runtime or write access."""
 from functools import cache
+import re
 
 import bl2_objects as objects
 from deathtrap import PatchError
@@ -16,6 +17,29 @@ _ATTRS = ("D_Attributes.GameProperties.NumberOfPlayers",
 _HOST = "Attendi una partita stabile sul PC host."
 _TABLE = "Tabella dei danni nemici non riconosciuta."
 _class_hint = None
+
+# API 1 owners registered by the built-in bridge and the Monitor's menu adapter.
+# Function names come from the verified package inventory, never from a command.
+_EVENT_OWNERS = frozenset("""
+    Engine.PlayerController Engine.GameInfo Engine.BroadcastHandler
+    WillowGame.WillowGameViewportClient WillowGame.WillowUIInteraction
+    WillowGame.FrontendGFxMovie WillowGame.StatusMenuExGFxMovie
+    WillowGame.FastTravelStationGFxMovie WillowGame.TextChatGFxMovie
+    WillowGame.WillowPlayerController WillowGame.WillowPlayerPawn
+    WillowGame.WillowAIPawn WillowGame.WillowPawn WillowGame.WillowGameInfo
+    WillowGame.WillowCoopGameInfo WillowGame.WillowScrollingList
+    WillowGame.WillowGFxMoviePressStart
+""".split())
+_EVENT_ERROR = "Elenco degli eventi di BL2 non valido."
+# Only follow a reflected SuperField when *both* ends are expected API 1
+# owners. Never search a same-named method elsewhere in the game.
+_EVENT_BASES = {
+    "WillowGame.WillowPlayerController": "Engine.PlayerController",
+    "WillowGame.WillowPlayerPawn": "WillowGame.WillowPawn",
+    "WillowGame.WillowAIPawn": "WillowGame.WillowPawn",
+    "WillowGame.WillowCoopGameInfo": "WillowGame.WillowGameInfo",
+    "WillowGame.WillowGameInfo": "Engine.GameInfo",
+}
 
 
 def _check(ok, message=_HOST):
@@ -154,3 +178,119 @@ def read_host(game_dir):
         return dict(players=len(players), effective_players=effective, host_slot=slot,
                     team_indices=teams, ping_ms=ping, damage_rules=rules, damage_operators=operators,
                     **limits)
+
+
+def _fname(text):
+    """API 1 names are ASCII. UE3 can use different display casing."""
+    return text.lower() if text.isascii() else ""
+
+
+def _event_classes(s, pc, owners):
+    """Use the same bounded class prefix as the damage lookup, without an instance scan."""
+    controller = s._uint(pc+0x34)
+    tag = s._uint(controller+0x34)
+    _obj(s, tag, "Class")
+    short = {name.split(".")[1].lower(): name for name in owners}
+    classes = {}
+    # The current host already identifies its class, even outside the prefix.
+    local = "WillowGame.WillowPlayerController"
+    if local in owners and _fname(objects.path(s, _obj(s, controller, "Class"))) == local.lower():
+        classes[local] = controller
+        del short[local.split(".")[1].lower()]
+    if not short:
+        return classes
+    limit = min(s.count, 16000)
+    for index, obj in enumerate(s._unpack(f"{limit}I", s.objects)[:limit]):
+        try:
+            if not obj or s._uint(obj+0x34) != tag:
+                continue
+            owner = short.get(_fname(s._name(obj)))
+            if (owner and s._uint(obj+0x20) == index
+                    and _fname(objects.path(s, _obj(s, obj, "Class"))) == owner.lower()):
+                classes[owner] = obj if owner not in classes else None
+        except PatchError:
+            continue
+    return classes
+
+
+def _declared(s, cls, owner, wanted):
+    # Follow the same Children/Next links as objects.properties. Large controller
+    # classes can include thousands of fields in addition to the target methods.
+    _check(_fname(objects.path(s, _obj(s, cls, "Class"))) == owner.lower())
+    member = first = s._uint(cls+0x4C)
+    seen, matches = set(), {}
+    limit = 4096 if owner == "WillowGame.WillowPlayerController" else 2048
+    for _ in range(limit):
+        if not member:
+            break
+        _check(member not in seen and not member%4 and s._uint(member+0x28) == cls)
+        seen.add(member)
+        # Compare the exact unnumbered FName, ignoring its display casing.
+        # A conflicting property or duplicate declaration blocks inheritance.
+        name = _fname(s._name(member))
+        if name in wanted and not s._uint(member+0x30):
+            matches[name] = member if name not in matches and s._class(member) == "Function" else None
+        member = s._uint(member+0x3C)
+    _check(not member and first == s._uint(cls+0x4C)
+           and _fname(objects.path(s, _obj(s, cls, "Class"))) == owner.lower())
+    confirmed = set()
+    for name, obj in matches.items():
+        try:
+            if (obj and s._uint(obj+0x28) == cls and not s._uint(obj+0x30)
+                    and _fname(s._name(_obj(s, obj, "Function"))) == name):
+                confirmed.add(name)
+        except PatchError:
+            continue
+    return confirmed, matches.keys()
+
+
+def _event_members(s, cls, owner, wanted):
+    remaining = {name.lower() for name in wanted}
+    confirmed, links = set(), []
+    current = owner
+    for _ in range(3):
+        try:
+            found, declared = _declared(s, cls, current, remaining)
+            confirmed.update(found)
+            remaining.difference_update(declared)
+            if not remaining or current not in _EVENT_BASES:
+                break
+            parent = s._uint(cls+0x48)
+            if not parent:
+                break
+            links.append((cls, parent))
+            cls, current = parent, _EVENT_BASES[current]
+        except PatchError:
+            break
+    _check(all(s._uint(child+0x48) == parent for child, parent in links))
+    return [owner+":"+name for name in wanted if name.lower() in confirmed]
+
+
+def inspect_events(game_dir, names):
+    """Confirm only declared metadata, never whether an event can be delivered."""
+    _check(type(names) is tuple and len(names) <= 64, _EVENT_ERROR)
+    wanted = {}
+    for name in names:
+        _check(type(name) is str and len(name) <= 160, _EVENT_ERROR)
+        owner, _, method = name.partition(":")
+        _check(owner in _EVENT_OWNERS and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,95}", method),
+               _EVENT_ERROR)
+        wanted.setdefault(owner, set()).add(method)
+    if not wanted:
+        return ()
+    with live._session(game_dir, change=False) as s:
+        read = _reader(s)
+        before = _roster(s, read)
+        pc, world = before[0][:2]
+        level = _obj(s, s._uint(world+0x420), "Level")
+        _check(not s._uint(world+0x418))
+        confirmed = set()
+        for owner, cls in _event_classes(s, pc, wanted).items():
+            if cls:
+                try:
+                    confirmed.update(_event_members(s, cls, owner, wanted[owner]))
+                except PatchError:
+                    continue
+        _check(_roster(s, read) == before and not s._uint(world+0x418)
+               and _obj(s, s._uint(world+0x420), "Level") == level)
+        return tuple(name for name in names if name in confirmed)

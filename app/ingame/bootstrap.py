@@ -1,6 +1,7 @@
 """The only Python entry point loaded at startup. No mod discovery or launcher."""
 from hashlib import sha256
 from pathlib import Path
+import os
 import sys
 import traceback
 
@@ -66,7 +67,10 @@ class _Launch:
         try:
             # Remove the one-shot PRE callback. Gameplay uses POST.
             hooks.remove_hook(*_FIRST_FRAME)
-            self.instance = self.api.start(_Compatibility(self.api))
+            from bl2_mod.driver import hybrid
+            provider = _Compatibility(self.api)
+            backend = hybrid(provider, Path(os.environ.get("LOCALAPPDATA","")))
+            self.instance = self.api.start(backend)
             atexit.register(self.instance.shutdown, exiting=True)
         except Exception:
             logging.error("Avvio di BL2 Mod interrotto al primo fotogramma.\n"+traceback.format_exc())
@@ -80,7 +84,7 @@ def _start():
     try:
         import bl2_mod
         # Preload the modules here to avoid unzipping them during rendering.
-        from bl2_mod import bridge, runtime, server_mode
+        from bl2_mod import bridge, driver, runtime, server_mode
         return _Launch(bl2_mod)
     finally:
         sys.path.remove(str(package))

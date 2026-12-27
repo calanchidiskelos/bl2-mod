@@ -109,4 +109,6 @@ class Events:
                 try:
                     detach(*key)
                 except Exception as exc:
-                    self.driver.log.warning("BL2 Mod | Rimozione evento | " + type(exc).__name__)
+                    log = getattr(self.driver,"log",None)
+                    if log is not None:
+                        log.warning("BL2 Mod | Rimozione evento | " + type(exc).__name__)

@@ -1,21 +1,29 @@
-# BL2 Indipendente 0.2.0
+# BL2 Indipendente 0.3.0
 
 Versione sperimentale per Windows x64 e Borderlands 2 su Steam, build 9218157. Il programma gira fuori da BL2. Usa le nostre regole C++ e il nostro codice Python per Windows, senza Willow2, UnrealSDK o pyunrealsdk. Non installa file nel gioco.
 
 ## SDK e prove locali
 
-**Verifica.cmd** controlla l’archivio delle mod, prova quattro eventi simulati e verifica le regole native per 21 combinazioni di gruppo e posizione dell’host. Puoi eseguirlo a gioco chiuso. **Funzioni.cmd** mostra i sei moduli, le due azioni, i due controlli e le dodici funzioni che richiedono il collegamento in gioco. La [guida per sviluppatori](https://github.com/calanchidiskelos/bl2-mod/blob/independent-v0.2.0/native/SDK.md) descrive l’API 1. Nello ZIP si trova in `sdk/README.md`.
+**Verifica.cmd** controlla l’archivio delle mod, prova quattro eventi simulati e verifica le regole native per 15 combinazioni di gruppo e posizione dell’host. Puoi eseguirlo a gioco chiuso. **Funzioni.cmd** mostra i sei moduli, le due azioni, i due controlli e le dodici funzioni che richiedono il collegamento in gioco. La [guida per sviluppatori](https://github.com/calanchidiskelos/bl2-mod/blob/independent-v0.3.0/native/SDK.md) descrive l’API 1. Nello ZIP si trova in `sdk/README.md`.
+
+## Collegamento ibrido del Monitor 0.9.2
+
+Per usare il driver nativo sul server estrai il contenuto dello ZIP in `%LOCALAPPDATA%\Programs\BL2 Mod\Indipendente\0.3.0`. Il Monitor usa `native\x86\bl2_driver.dll` solo se l’impronta SHA-256 e la versione dell’interfaccia sono valide. L’adattatore UnrealSDK resta necessario per le chiamate del motore e l’accesso agli oggetti. Il percorso della console è facoltativo se la usi da sola.
+
+**Collegamento.cmd** confronta il gruppo con il profilo di quattro ospiti e un host separato. Verifica in sola lettura le dichiarazioni delle funzioni previste e segnala quelle che non ha potuto confermare. Le classi non caricate, i metodi ereditati e le differenze fra versioni possono impedire la verifica. Per il risultato in JSON usa `--native-check --json`. Il codice di uscita riguarda lo stato del gruppo e l’esito della lettura. Non misura la consegna degli eventi di gioco.
+
+**Verifica.cmd** esegue anche una prova del driver con 48 registrazioni, incluso il menu di avvio, e il comando `bl2`. I dati della prova sono simulati. Il registro del gioco conferma quali registrazioni siano accettate nella sessione reale.
 
 ## Controllo dell’host
 
 Estrai tutto lo ZIP, apri una partita sull’host e avvia **Analizza.cmd**. Questa modalità di sola lettura può convivere con il Monitor. Legge una volta capienza locale, giocatori, squadre, ping e le 16 righe della tabella dei danni. **Gruppo.cmd** ripete la lettura ogni cinque secondi e mostra solo le variazioni del gruppo e delle regole. Puoi fermarlo con Ctrl+C. Non invia dati in rete. Durante un caricamento attendi che il personaggio sia di nuovo a piedi e riprova.
 
-Il piano prevede nemici e bottino ×2 con qualsiasi numero di giocatori, host in squadra 2 e fino a quattro ospiti in squadra 0. A sei, un ospite è con l’host. La verifica confronta squadre e regole dei danni. I moltiplicatori e le soglie di rarità mostrati sono previsioni. La console non misura gli oggetti caduti e non vede lo schermo degli ospiti.
+Il piano prevede nemici e bottino ×2 con qualsiasi numero di giocatori, host in squadra 2 e fino a quattro ospiti in squadra 0. Il quinto posto totale è riservato all’host, che viene spostato nella squadra separata. La verifica confronta squadre e regole dei danni. I moltiplicatori e le soglie di rarità mostrati sono previsioni. La console non misura gli oggetti caduti e non vede lo schermo degli ospiti.
 
-Da PowerShell nella cartella estratta puoi simulare da una a sei persone senza avviare BL2. Puoi anche leggere il risultato del controllo in JSON.
+Da PowerShell nella cartella estratta puoi simulare da una a cinque persone senza avviare BL2. Puoi anche leggere il risultato del controllo in JSON.
 
 ```powershell
-.\python\python.exe -I -B -S -X utf8 -m independent --replay 6
+.\python\python.exe -I -B -S -X utf8 -m independent --replay 5
 .\python\python.exe -I -B -S -X utf8 -m independent --check --json
 ```
 
@@ -44,11 +52,11 @@ La modalità attiva è sperimentale. Il Monitor richiede ancora il collegamento 
 
 ## Compilazione
 
-Da una copia dei sorgenti, con Python 3.12 o successivo e Zig 0.15.2 per Windows, compila le due DLL e usa gli stessi file desktop verificati della release Server 0.8.42. Le DLL si caricano nel programma esterno. L’archivio delle mod è lo stesso che viene generato per la versione server corrispondente. Nel pacchetto portatile manca il collegamento UnrealSDK.
+Da una copia dei sorgenti, con Python 3.12 o successivo e Zig 0.15.2 per Windows, compila le due DLL e usa gli stessi file desktop verificati della release Server 0.8.42. La console carica solo le DLL x64. Il Monitor 0.9.2 può usare il driver x86 in gioco. L’archivio delle mod è lo stesso che viene generato per la versione server corrispondente. Nel pacchetto portatile manca il collegamento UnrealSDK.
 
 ```powershell
 python native/build.py ../zig15/zig.exe ../native-build
-python native/package.py --python ../build-042b/python --licenses ../final-042b/app/licenses.txt --native ../native-build --output ../BL2-Indipendente-0.2.0.zip
+python native/package.py --python ../build-042b/python --licenses ../final-042b/app/licenses.txt --native ../native-build --output ../BL2-Indipendente-0.3.0.zip
 ```
 
-Il pacchetto e la console verificano l’hash SHA-256 delle DLL. Dopo una modifica a `core.cpp` verifica le nuove compilazioni e aggiorna entrambe le liste di hash. Imposta `BL2_CORE_TEST_DIR` sulla cartella di compilazione per eseguire anche i test con la DLL reale.
+Il pacchetto e la console verificano l’hash SHA-256 delle DLL. Dopo una modifica alle librerie verifica gli hash delle nuove compilazioni. Il driver usa le impronte presenti in `app/ingame/driver.py`. Imposta `BL2_CORE_TEST_DIR` e `BL2_DRIVER_TEST_DIR` sulla cartella di compilazione per eseguire anche i test con la DLL reale.
