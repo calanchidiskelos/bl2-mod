@@ -14,7 +14,9 @@ _LOG = "prestazioni.log"
 _OLD = "prestazioni-precedenti.log"
 _HEADER = b"BL2 Mod Server - prestazioni v1\n"
 _LIMIT = 1024 * 1024
-_LINE_LIMIT = 2048
+_LINE_LIMIT = 3072
+_SECTIONS = ("teleport","lobby e viaggio","missioni e raduno","dialoghi",
+             "raccolta","menu e rianimazione","grado duro","monitor","telemetria","bottino")
 
 
 def _number(value,limit):
@@ -38,14 +40,33 @@ def _validated(data,now):
         clean.update(ai_spawns=total,ai_spawn_peak=peak,ai_spawn_slow=slow)
     if all(_number(data.get(k),60000) for k in ("frame_mod_ms","frame_drop_ms")):
         clean.update(frame_mod_ms=data["frame_mod_ms"],frame_drop_ms=data["frame_drop_ms"])
-        if (data.get("section") in ("teleport","lobby e viaggio","missioni e raduno","dialoghi",
-                                    "raccolta","menu e rianimazione","grado duro","monitor")
+        if (data.get("section") in _SECTIONS
                 and _number(data.get("section_ms"),data["frame_mod_ms"])):
             clean.update(section=data["section"],section_ms=data["section_ms"])
     for key,limit in (("players",6),("ai",256),("ping_ms",1020),("worker_ms",120000)):
         value = data.get(key)
         if _number(value,limit) and (key=="worker_ms" or type(value) is int):
             clean[key] = value
+    if (_number(data.get("p95_ms"),1500) and _number(data.get("p99_ms"),1500)
+            and data["p95_ms"]<=data["p99_ms"]<=data["peak_ms"]+.55):
+        clean.update(p95_ms=data["p95_ms"],p99_ms=data["p99_ms"])
+    for key,limit in (("pressure",2),("pending_loot",10000),("pending_groups",100000),
+                      ("over33",364),("over50",240),("deaths",100000)):
+        if type(data.get(key)) is int and 0<=data[key]<=limit:
+            clean[key] = data[key]
+    for key,limit in (("pause_ms",86400000),("scan_ms",120000)):
+        if _number(data.get(key),limit):
+            clean[key] = data[key]
+    items = data.get("sections")
+    if type(items) is dict:
+        clean["sections"] = {k:round(items[k],2) for k in _SECTIONS if _number(items.get(k),60000)}
+    pings = data.get("pings")
+    if (type(pings) is list and len(pings)==4 and "players" in clean
+            and all(type(pair) is list and len(pair)==2 and type(pair[0]) is int
+                    and 0<=pair[0]<=1020 and (pair[1] is None
+                        or type(pair[1]) is int and 0<=pair[1]<=1020) for pair in pings)
+            and sum(pair[0]>0 for pair in pings)<clean["players"]):
+        clean["pings"] = [pair[:] for pair in pings]
     return clean
 
 
@@ -53,6 +74,14 @@ def _reason(row):
     flags = []
     if row["slow"] or row["fps"]<30:
         flags.append("fotogrammi lenti")
+    if row.get("pause_ms",0)>=1500:
+        flags.append("pausa tra fotogrammi")
+    if row.get("pressure")==2:
+        flags.append("sovraccarico")
+    elif row.get("pressure")==1:
+        flags.append("sotto carico")
+    if row.get("periodic"):
+        flags.append("picco ricorrente ogni 60 s")
     if (row.get("cpu") or 0)>=90:
         flags.append("CPU totale elevata")
     if row.get("free_mb") is not None and row["free_mb"]<1024:
@@ -82,6 +111,12 @@ def _line(row):
         detail += (f" · Eventi di comparsa IA nell’intervallo {row['ai_spawns']}"
                    f" · massimo per fotogramma {row['ai_spawn_peak']}"
                    f" · nel fotogramma più lento {row['ai_spawn_slow']}")
+    if "p99_ms" in row:
+        detail += (f" · p95 {val('p95_ms')} ms · p99 {val('p99_ms')} ms"
+                   f" · pausa {val('pause_ms')} ms · oltre 33 ms {val('over33')}"
+                   f" · oltre 50 ms {val('over50')} · morti {val('deaths')}"
+                   f" · bonus in coda {val('pending_loot')} · gruppi in attesa {val('pending_groups')}"
+                   f" · ricerca {val('scan_ms')} ms · carico {val('pressure')}")
     return (f"{row['time']} · {row['zone']} · {players} · IA {val('ai')} · "
             f"{val('fps')} FPS · max {val('peak_ms')} ms alle {row['peak_time']} · "
             f"oltre 100 ms {val('slow')} · controlli {val('mod_ms')} ms · bottino {val('drop_ms')} ms · "
@@ -123,6 +158,7 @@ class Monitor:
         self.meter = LoadMeter()
         self.samples = deque(maxlen=30)
         self.history = deque(maxlen=100)
+        self._peaks = deque(maxlen=24)
         self.report = {}
         self.error = False
         try:
@@ -146,6 +182,7 @@ class Monitor:
     def poll(self,pid,metrics):
         if pid!=self.pid:
             self.samples.clear()
+            self._peaks.clear()
             self.pid,self.end,self.report = pid,None,{}
         if not pid:
             return {},{},self.history,"Avvia l’host per misurare una partita. Lo storico resta disponibile."
@@ -161,6 +198,15 @@ class Monitor:
             window = [v for t,v in self.samples if self.end-row["seconds"]<=t<=self.end]
             for key,op in (("cpu",max),("game_cpu",max),("free_mb",min)):
                 row[key] = op((v[key] for v in window if v.get(key) is not None),default=None)
+            # A recurrence is a clue, never an attribution to a particular
+            # engine operation. Never match peaks across a travel or restart.
+            if self._peaks and (self._peaks[-1][0]!=row["zone"] or row.get("pause_ms")):
+                self._peaks.clear()
+            if row["peak_ms"]>33:
+                at = row["peak_at"]
+                if all(any(abs(at-t-delay)<=1.5 for _,t in self._peaks) for delay in (60,120)):
+                    row["periodic"] = True
+                self._peaks.append((row["zone"],at))
             row["reason"] = _reason(row)
             self.report = row
             text = _line(row)

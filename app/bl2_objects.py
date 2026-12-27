@@ -139,12 +139,27 @@ def _scan_local(s, objects, rows):
             i = end
 
 
-def instances(s, kind):
-    """Snapshot the permitted classes once per handle and recheck each reference before use."""
+def instances(s, kind, *, window=None):
+    """Snapshot the permitted classes once per handle and recheck each reference before use.
+
+    The in-game worker may instead request one uncached den discovery block.
+    Nothing from a partial read can become the next caller's complete snapshot.
+    """
     types = classes(s)
     if kind not in types:
         raise PatchError("Tipo di oggetto non disponibile in questa partita.")
-    if not hasattr(s, "_bl2_rows"):
+    first = 0
+    if window is not None:
+        first, stop = window
+        if (kind != "PopulationOpportunityDen" or not hasattr(s, "_class_hints")
+                or getattr(s, "_put", True) is not None or type(first) is not int or type(stop) is not int
+                or not 0 <= first < stop <= s.count or stop-first > 2048):
+            raise PatchError("Intervallo non valido per i gruppi dei nemici.")
+        rows = {types[kind]: []}
+        _scan_local(s, s._unpack(f"{stop-first}I", s.objects+4*first), rows)
+    elif hasattr(s, "_bl2_rows"):
+        rows = s._bl2_rows
+    else:
         rows = {ptr: [] for ptr in types.values()}
         objects = s._unpack(f"{s.count}I", s.objects)
         if hasattr(s, "_class_hints"):  # Only serialized, in-game read-only sessions.
@@ -152,7 +167,8 @@ def instances(s, kind):
         else:
             _individual(s,objects,0,rows)
         s._bl2_rows = rows
-    for i, obj in s._bl2_rows[types[kind]]:
+    for relative, obj in rows[types[kind]]:
+        i = first + relative
         try:
             if (s._object(i) == obj and s._uint(obj+0x20) == i and s._uint(obj+0x34) == types[kind]
                     and not s._name(obj).startswith("Default__")):

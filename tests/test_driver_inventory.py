@@ -86,10 +86,10 @@ class DriverInventoryTests(unittest.TestCase):
         rows = diagnostic.inventory()
         self.assertIsInstance(rows, tuple)
         self.assertEqual(rows, diagnostic.inventory())
-        self.assertEqual(len(rows), 48)
-        self.assertEqual(len(set(rows)), 48)
-        self.assertEqual(len({name for name, _, _ in rows}), 42)
-        self.assertEqual(Counter(p for _, p, _ in rows), {"PRE": 26, "POST": 16, "POST_UNCONDITIONAL": 6})
+        self.assertEqual(len(rows), 52)
+        self.assertEqual(len(set(rows)), 52)
+        self.assertEqual(len({name for name, _, _ in rows}), 46)
+        self.assertEqual(Counter(p for _, p, _ in rows), {"PRE": 29, "POST": 17, "POST_UNCONDITIONAL": 6})
         self.assertTrue(all(type(name) is str and ":" in name and ident.startswith("bl2_mod.")
                             for name, _, ident in rows))
         self.assertEqual({(n, p) for n, p, _ in rows if n.startswith((_LIST, _TITLE))}, {
@@ -126,20 +126,20 @@ class DriverInventoryTests(unittest.TestCase):
                 "SetBadassRewardsEarned ServerSetBadassRewardsEarned ServerAwardBadassReward "
                 "ServerUnpackBadassRewardsEarned TeamMessage ServerInitClientFlags "
                 "PickupPickupable CloneAndGiveToCoopPawns GetCoopPawns"),
-            "WillowGame.WillowPlayerPawn": "SetupPlayerInjuredState SetInjuredState ClearPlayerInjuredState",
+            "WillowGame.WillowPlayerPawn": "SetupPlayerInjuredState SetInjuredState ClearPlayerInjuredState KilledEnemy",
             "WillowGame.TextChatGFxMovie": "AddChatMessage",
-            "WillowGame.WillowAIPawn": "PostBeginPlay",
-            "WillowGame.WillowGameInfo": "CheckMapChangeConditions InitiateTravel TravelCountdown",
+            "WillowGame.WillowAIPawn": "PostBeginPlay Died",
+            "WillowGame.WillowGameInfo": "CheckMapChangeConditions InitiateTravel TravelCountdown Killed",
             "WillowGame.WillowCoopGameInfo": "PostLogin",
-            "WillowGame.WillowPawn": "DropLootOnDeath",
+            "WillowGame.WillowPawn": "DropLootOnDeath SetSecondWindReason",
         }
         self.assertEqual({name for name, _, _ in diagnostic.inventory() if not name.startswith((_TITLE, _LIST))},
                          {owner+":"+method for owner, methods in expected.items() for method in methods.split()})
 
     def test_driver_registers_manifest_exercises_all_phases_and_releases_everything(self):
         result = diagnostic.driver_test(self.driver)
-        self.assertEqual(json.loads(json.dumps(result)), dict(handlers=48, events=42, commands=1,
-                                                               pre=26, post=16, post_unconditional=6))
+        self.assertEqual(json.loads(json.dumps(result)), dict(handlers=52, events=46, commands=1,
+                                                               pre=29, post=17, post_unconditional=6))
         self.assertEqual(tuple((n, p.name, i) for n, p, i in self.driver.watched), diagnostic.inventory())
         self.assertEqual(self.driver.invoked, [("bl2", "bl2 stato", 3)])
         self.assertEqual(self.driver.released, ["bl2"])
@@ -152,7 +152,7 @@ class DriverInventoryTests(unittest.TestCase):
 
     def test_legacy_replay_keeps_its_original_scope(self):
         result = diagnostic.self_test()
-        self.assertEqual(result["handlers"], 42)
+        self.assertEqual(result["handlers"], 46)
         self.assertEqual(result["simulated"], ["ServerSay", "ServerTeamSay", "F8", "PostBeginPlay"])
         self.assertEqual(result["preset"], list(diagnostic._PLAN))
 

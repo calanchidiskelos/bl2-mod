@@ -107,6 +107,36 @@ class PerformanceTests(unittest.TestCase):
         (self.folder/perf._LOG).write_bytes(perf._HEADER+("\n".join(lines)+"\n").encode("utf-8"))
         self.assertEqual(list(perf.Monitor().history),lines[-100:])
 
+    def test_pressure_and_anonymous_peers_survive_real_heartbeat_limits(self):
+        sample = dict(self.sample,zone="x"*80,p95_ms=26.,p99_ms=79.5,over33=32,over50=11,
+                      pressure=2,pause_ms=2000.,deaths=1000,pending_loot=36,pending_groups=12,
+                      scan_ms=44.53,players=5,pings=[[100,None],[108,8],[1020,1000],[0,None]],
+                      sections=dict.fromkeys(perf._SECTIONS,13.34),frame_mod_ms=34.11,frame_drop_ms=11.12,
+                      section="menu e rianimazione",section_ms=13.34,ai_spawns=100,ai_spawn_peak=7,ai_spawn_slow=2)
+        client = perf.server_link.Client(self.folder)
+        client.metrics,client.network,client.token = sample,"Pubblica online","a"*32
+        client.publish("è"*360,"a"*64)
+        state = perf.server_link._get(self.folder,"state.json")
+        _,report,history,_ = self.monitor.poll(12,state["metrics"])
+        self.assertEqual(report["pings"],sample["pings"])
+        self.assertIn("p99 79.5 ms · pausa 2000.0 ms",history[-1])
+        self.assertIn("carico 2",history[-1])
+        self.assertIn("sovraccarico",report["reason"])
+        self.assertEqual(report["sections"],sample["sections"])
+        self.assertLess(len(history[-1].encode("utf-8")),perf._LINE_LIMIT)
+
+    def test_anonymous_peers_and_section_labels_reject_untrusted_values(self):
+        for peers in ([[0,None]]*5,[[True,None]]*4,[[10,1]]*4,"name",[[0,"secret"]]*4):
+            row = perf._validated(dict(self.sample,pings=peers,sections={"name":4,"telemetria":1.5}),100.)
+            self.assertNotIn("pings",row)
+            self.assertEqual(row["sections"],{"telemetria":1.5})
+
+    def test_only_three_same_zone_peaks_identify_minute_recurrence(self):
+        for t,zone,expected in ((100,"A",False),(160,"A",False),(220,"A",True),(280,"B",False)):
+            self.clock.return_value = t
+            report = self.monitor.poll(9,dict(self.sample,end=t,peak_at=t-2,zone=zone))[1]
+            self.assertEqual(bool(report.get("periodic")),expected)
+
     def test_invalid_stale_or_incomplete_samples(self):
         for change in (dict(zone="bad\nname"),dict(peak_at=10),dict(fps=float("nan")),
                        dict(end=101),dict(end=78),dict(seconds=0),dict(slow=True)):

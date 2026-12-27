@@ -118,6 +118,37 @@ class ClassHintTests(unittest.TestCase):
         s.names[targets[4]] = "Default__Pool"
         self.assertEqual(list(scan),[targets[5]])
 
+    def test_den_blocks_are_local_read_only_and_never_pollute_the_complete_snapshot(self):
+        s = self.s
+        kind = "PopulationOpportunityDen"
+        cls = s.make(kind,"Class")
+        first = s.count
+        dens = [s.make("Den"+str(i),kind) for i in range(8)]
+        for den in dens:
+            s.put(den+0x34,"I",cls)
+        s._put = None
+        page = gp.objects.instances(s,kind,window=(first+2,first+7))
+        self.assertEqual(next(page),dens[2])
+        s.put(s.objects+4*(first+3),"I",0)
+        s.put(dens[4]+0x20,"I",0)
+        s.names[dens[5]] = "Default__Den"
+        self.assertEqual(list(page),[dens[6]])
+        self.assertFalse(hasattr(s,"_bl2_rows"))
+        self.assertEqual(list(gp.objects.instances(s,kind)),[*dens[:3],*dens[6:]])
+        self.assertEqual(list(gp.objects.instances(s,kind,window=(first,first+2))),dens[:2])
+        for window in ((-1,10),(first,first),(first,s.count+1),(True,5)):
+            with self.assertRaises(gp.PatchError):
+                list(gp.objects.instances(s,kind,window=window))
+        with self.assertRaises(gp.PatchError):
+            list(gp.objects.instances(s,"ItemPoolDefinition",window=(0,2)))
+        s._put = object()
+        with self.assertRaises(gp.PatchError):
+            list(gp.objects.instances(s,kind,window=(0,2)))
+        del s._class_hints
+        s._put = None
+        with self.assertRaises(gp.PatchError):
+            list(gp.objects.instances(s,kind,window=(0,2)))
+
     def test_unsorted_dense_tables_and_multiple_kinds_match_individual_reads(self):
         s = self.s
         entries = tuple(s._object(i) for i in reversed(range(s.count)))

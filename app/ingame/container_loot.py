@@ -586,6 +586,8 @@ class ContainerLoot:
             self._reported.add(message)
             return message
 
+    pressure = 0
+
     def update(self,get_pc,identity):
         if identity!=self._identity:
             self._reset(identity)
@@ -623,7 +625,12 @@ class ContainerLoot:
             # Snapshot a bounded slice. A reserve retry also rechecks its live
             # slot immediately before calling BL2, in case the array changed.
             start = self._offset%size
-            batch = tuple(live[(start+i)%size] for i in range(min(size,_SCAN)))
+            # Defer scanning more slots under pressure. The cursor, the reserve
+            # and every native pickup check survive between slices.
+            level = self.pressure
+            budget = (_BUDGET,.00095,.00065)[level]
+            attempts_limit = (_MAX_ATTEMPTS,2,1)[level]
+            batch = tuple(live[(start+i)%size] for i in range(min(size,(_SCAN,32,16)[level])))
             sample = _sample(pc)
             capacity = {}
             attempts = 0
@@ -631,7 +638,7 @@ class ContainerLoot:
             for i,pickup in enumerate(batch):
                 # Even when the roster alone consumes the budget, skip up to
                 # eight distant entries. Never insist on a second costly trace.
-                if i and (checked or i>=8) and monotonic()-now >= _BUDGET:
+                if i and (checked or i>=8) and monotonic()-now >= budget:
                     self._next = now+.08
                     break
                 slot = (start+i)%size
@@ -741,7 +748,7 @@ class ContainerLoot:
                 attempts += 1
                 if i+1==len(batch) or not _current(get_pc(),identity):
                     break
-                if attempts>=_MAX_ATTEMPTS or monotonic()-now>=_BUDGET:
+                if attempts>=attempts_limit or monotonic()-now>=budget:
                     self._next = now+.08
                     break
                 sample = _sample(pc)

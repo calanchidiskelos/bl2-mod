@@ -1575,3 +1575,225 @@ class EnemyDropTests(unittest.TestCase):
             self.world.GRI.PRIArray = players
             self.drops.before(pawn, self.pc, self.sdk, rules)
             self.assertEqual(snapshot(pawn), original)
+
+    def pump(self,level=0):
+        self.player.Location = Record(X=910.,Y=500.,Z=50.)
+        return self.drops.pump(lambda:self.pc,self.sdk,self.rules,level)
+
+    def kill(self,pawn=None):
+        pawn = pawn or self.enemy()
+        original = snapshot(pawn)
+        self.drops.before(pawn,self.pc,self.sdk,self.rules)
+        result = self.drops.after(pawn,self.pc,self.sdk,self.rules)
+        self.assertEqual(snapshot(pawn),original)
+        return result
+
+    def test_draws_shared_across_burst_then_drain_from_original_positions(self):
+        self.drops = d.EnemyDrops(base=2,fixed=True)
+        self.rules = self.identity,2,*self.party(2)[2:]
+        self.assertEqual(self.pump(),(0,""))
+        self.assertEqual(self.kill(),(0,3,3,0))
+        second = self.enemy()
+        second.Location = Record(X=800.,Y=1.,Z=-20.)
+        self.assertIn("in coda 3",self.kill(second))
+        ref = weakref.ref(second)
+        del second
+        self.assertIsNone(ref())
+        self.assertEqual(len(self.pickups),3)
+        self.assertEqual(self.pump(2),(2,""))
+        self.assertEqual(self.pump(1),(0,""))
+        self.assertEqual(len(self.pickups),6)
+        for pickup in self.pickups[3:]:
+            self.assertEqual(pickup.Location,Record(X=800.,Y=1.,Z=0.))
+        self.assertEqual(self.player.Location,Record(X=910.,Y=500.,Z=50.))
+        self.assertEqual(self.pump(),(0,""))
+        self.assertEqual(self.roll.call_count,6)
+
+    def test_five_players_burst_uses_one_global_budget_and_preserves_the_total(self):
+        self.enterContext(patch.object(party_size,"_host",None))
+        party_size.authorize((self.pc.addr,self.world.addr,self.world.GRI.addr),5)
+        self.rules = self.identity,2,*self.party(5)[2:]
+        for level,limit in enumerate((3,2,1)):
+            with self.subTest(level=level):
+                self.pickups.clear()
+                self.drops = d.EnemyDrops(base=2,fixed=True)
+                self.pump(level)
+                for _ in range(10):
+                    self.kill()
+                self.assertEqual(len(self.pickups),limit)
+                for _ in range(30):
+                    before = len(self.pickups)
+                    pending,note = self.pump(level)
+                    self.assertFalse(note)
+                    self.assertLessEqual(len(self.pickups)-before,limit)
+                    self.assertEqual(pending+len(self.pickups),30)
+                    if not pending:
+                        break
+                self.assertEqual(len(self.pickups),30)
+                self.assertEqual(self.pump(level),(0,""))
+
+    def test_direct_copies_and_gear_immediate_but_bonus_eridium_only_once(self):
+        self.pump(2)
+        self.player.GetMaxHealth = lambda:100.
+        pawn,_,_ = self.hostile("Loader","UltimateBadass",_ULTIMATE)
+        pawn.GetMaxHealth = lambda:350.
+        self.draw.return_value = .42
+        self.roll.side_effect = lambda pool,*args: (True,[
+            self.boss_weapon() if pool.path==d._VERY_RARE else self.item(self.balances[_SMG[1]])])
+        self.drops.before(pawn,self.pc,self.sdk,self.rules)
+        original = self.pickup(self.item(self.balances[_SMG[1]]))
+        note = self.drops.after(pawn,self.pc,self.sdk,self.rules)
+        self.assertIn("tiro viola",note)
+        self.assertIn("in coda 12",note)
+        self.assertIs(self.pickups[0],original)
+        self.assertEqual(len(self.pickups),5)
+        self.assertEqual(self.pickups[-1].Inventory.Class.Name,"WillowWeapon")
+        self.spawn.assert_called_once()
+        for n in range(9,-1,-3):
+            self.assertEqual(self.pump(0),(n,""))
+        self.assertEqual(len(self.pickups),17)
+        self.assertEqual(Counter(c.args[0].path for c in self.roll.call_args_list),
+                         Counter({d._STICK:1,d._VERY_RARE:1,_ALWAYS:12}))
+
+    def test_merged_inventory_sees_original_and_reordered_quest_gear_in_two_passes(self):
+        class Counted(list):
+            passes = 0
+            def __iter__(self):
+                self.passes += 1
+                return super().__iter__()
+        self.pickups = Counted()
+        self.player.GetMaxHealth = lambda:100.
+        pawn,_,_ = self.hostile("Loader","WAR",_ARMED,champion=False)
+        pawn.GetMaxHealth = lambda:200.
+        existing = self.boss_weapon()
+        self.pickup(existing)
+        self.drops.before(pawn,self.pc,self.sdk,self.rules)
+        native = self.pickup(self.item(self.balances[_SMG[1]]))
+        quest = self.boss_weapon()
+        self.pickup(quest).bIsMissionItem = True
+        self.pickups.reverse()
+        self.roll.side_effect = lambda pool,*args: (
+            (True,[quest]) if pool.path==d._RARE else self.bonus(pool))
+        note = self.drops.after(pawn,self.pc,self.sdk,self.rules)
+        self.assertIn("equipaggiamenti extra confermati 0/1",note)
+        self.assertEqual(self.pickups.passes,2)
+        self.assertIs(self.pickups[1],native)
+        self.spawn.assert_called_once()
+        quest.DropFrom.assert_not_called()
+        existing.DropFrom.assert_not_called()
+
+    def test_changed_inventory_during_multiplication_rechecks_live_gear(self):
+        self.player.GetMaxHealth = lambda:100.
+        pawn,_,_ = self.hostile("Loader","WAR",_ARMED,champion=False)
+        pawn.GetMaxHealth = lambda:200.
+        quest = self.boss_weapon()
+        def issue(balance,n,*args):
+            self.pickup(quest).bIsMissionItem = True
+            return True,[self.item(balance) for _ in range(n)]
+        self.spawn.side_effect = issue
+        self.roll.side_effect = lambda pool,*args: (
+            (True,[quest]) if pool.path==d._RARE else self.bonus(pool))
+        self.drops.before(pawn,self.pc,self.sdk,self.rules)
+        self.pickup(self.item(self.balances[_SMG[1]]))
+        note = self.drops.after(pawn,self.pc,self.sdk,self.rules)
+        self.assertIn("equipaggiamenti extra confermati 0/1",note)
+        quest.DropFrom.assert_not_called()
+
+    def test_deferred_supply_rechecks_active_roster_rules_level_and_travel(self):
+        for change in ("party","rules","level","travel","countdown","menu","disabled","expired","cap"):
+            with self.subTest(change=change):
+                self.drops = d.EnemyDrops(base=3)
+                self.pickups.clear()
+                self.world.PreparingLevelNames = []
+                self.world.Game = Record(TravelCountdownTime=0)
+                self.pc.bReturningToMenu = False
+                self.world.CommittedPersistentLevel = self.level
+                self.rules = self.party(2)
+                self.pump(2)
+                self.assertIn("in coda 4",self.kill())
+                self.roll.reset_mock()
+                if change=="party":
+                    self.party(2)
+                if change=="rules":
+                    self.rules = (*self.rules[:3],frozenset({42}))
+                if change=="level":
+                    self.world.CommittedPersistentLevel = Object("Level",addr=self.level.addr)
+                if change=="travel":
+                    self.world.PreparingLevelNames = ["Next"]
+                if change=="countdown":
+                    self.world.Game.TravelCountdownTime = 1
+                if change=="menu":
+                    self.pc.bReturningToMenu = True
+                if change=="disabled":
+                    self.rules = None
+                if change=="cap":
+                    self.pickups.extend([None]*4096)
+                now = d.monotonic()+(10 if change=="expired" else 0)
+                with patch.object(d,"monotonic",return_value=now):
+                    pending,note = self.pump()
+                self.assertEqual(pending,0)
+                self.assertTrue(note)
+                self.assertEqual(self.pump(),(0,""))
+                self.roll.assert_not_called()
+
+    def test_disabled_farm_clears_all_queued_batches_without_a_game_call(self):
+        self.pump(2)
+        self.kill()
+        self.kill()
+        get_pc = Mock()
+        remaining,note = self.drops.pump(get_pc,self.sdk,None,0)
+        self.assertEqual(remaining,0)
+        self.assertIn("annullati 7",note)
+        get_pc.assert_not_called()
+        self.assertEqual(self.pump(),(0,""))
+        self.assertEqual(len(self.pickups),1)
+
+    def test_no_weak_level_or_unusable_location_falls_back_to_sync_supply(self):
+        for reason in ("weak","location"):
+            with self.subTest(reason=reason):
+                self.pump(2)
+                self.pickups.clear()
+                if reason=="location":
+                    self.player.Location = None
+                self.sdk.weak = lambda obj: (
+                    (lambda:None) if obj is self.level and reason=="weak" else weakref.ref(obj))
+                self.assertEqual(self.kill(),(0,4,4,0))
+                self.assertEqual(len(self.pickups),4)
+                self.assertEqual(self.pump(),(0,""))
+
+    def test_full_queue_preserves_all_requested_extras_without_unbounded_growth(self):
+        self.pump(2)
+        with patch.object(d,"_MAX_SLOTS",3):
+            self.assertIn("in coda 3",self.kill())
+            self.assertEqual(self.kill(),(0,4,4,0))
+            self.assertEqual(len(self.pickups),5)
+            self.assertEqual(self.pump(),(0,""))
+            self.assertEqual(len(self.pickups),8)
+
+    def test_ambiguous_native_error_retires_only_affected_batch_and_no_retry(self):
+        self.pump(2)
+        self.kill()
+        self.kill()
+        self.roll.side_effect = RuntimeError("delivery unknown")
+        remaining,note = self.pump()
+        self.assertEqual(remaining,4)
+        self.assertIn("non verificati",note)
+        self.roll.side_effect = self.bonus
+        self.assertEqual(self.pump(),(1,""))
+        self.assertEqual(self.pump(),(0,""))
+        self.assertEqual(self.roll.call_count,6)
+        self.assertEqual(len(self.pickups),5)
+
+    def test_deferred_duplicate_or_denied_item_does_not_spawn_again(self):
+        self.pump(2)
+        original = self.item(self.balances[_SMG[1]])
+        denied = self.item(self.balances[_SMG[1]])
+        denied.MissionDenyPickup = lambda:True
+        denied.DropFrom = Mock()
+        self.roll.side_effect = [(True,[i]) for i in (original,original,denied)]
+        self.kill()
+        remaining,note = self.pump()
+        self.assertEqual(remaining,0)
+        self.assertIn("mancanti 3",note)
+        self.assertEqual(len(self.pickups),1)
+        denied.DropFrom.assert_not_called()

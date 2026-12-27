@@ -59,7 +59,7 @@ def _root(create=False):
 
 def _get(folder, name):
     try:
-        blob = save_backup._read(folder / name, 2048)[1]
+        blob = save_backup._read(folder / name, 4096 if name=="state.json" else 2048)[1]
     except FileNotFoundError:
         return {}
     try:
@@ -75,7 +75,7 @@ def _put(folder, name, **values):
     dest = folder / name
     _get(folder, name)  # Do not replace unrelated files, hard links or junctions.
     data = json.dumps(dict(format=_RECORD, **values), ensure_ascii=False).encode("utf-8")
-    if len(data) > 2048:
+    if len(data) > (4096 if name=="state.json" else 2048):
         raise ValueError(_INVALID)
     temp = folder / (os.urandom(16).hex() + ".tmp")
     stream = temp.open("xb")
@@ -224,10 +224,23 @@ class Client:
         self._signal = Condition() if background else None
         self._pending = self._writer = None
         self._failed = self._closed = False
+        self._verified = None
+
+    def alive(self):
+        # Active game only. The event dies with the monitor; the writer
+        # independently checks token + PID before publishing every heartbeat.
+        if self._closed or self._failed:
+            return False
+        verified = self._verified
+        if (self._signal is not None and self.token and verified is not None
+                and 0 <= monotonic()-verified < 1.5):
+            return bool(_event(self.token))
+        return self.connected()
 
     def connected(self):
         if self._closed or self._failed:
             return False
+        self._verified = None
         rec = _get(self.folder, "session.json")
         token, pid = rec.get("token"), os.getpid()
         if (type(token) is not str or not re.fullmatch("[0-9a-f]{32}", token)
@@ -235,6 +248,7 @@ class Client:
                 or rec["game"] != pid or not _event(token)):
             return False
         self.token = token
+        self._verified = monotonic()
         return True
 
     def expected(self):
@@ -250,11 +264,9 @@ class Client:
         if self.network in _ONLINE:
             extra["network"] = self.network
         if type(self.metrics) is dict:
-            try:
-                if len(json.dumps(self.metrics,allow_nan=False))<=640:
-                    extra["metrics"] = self.metrics.copy()
-            except (TypeError,ValueError):
-                pass
+            # Nested data is owned by a completed immutable sample. Avoid
+            # serializing the same report on every game-thread heartbeat.
+            extra["metrics"] = self.metrics.copy()
         if self._signal is None:
             return self._write(now,text,candidate,extra)
         # The game thread only hands over plain data. Keep at most one pending
@@ -291,11 +303,18 @@ class Client:
             self._failed = True
 
     def _write(self,now,text,candidate,extra):
-        if not self._write_conflicts and (text, candidate) == self.last and now - self.written < 3:
-            return
         try:
             if self._signal is not None and (not self.connected() or monotonic()-now>=7.):
                 return
+            if not self._write_conflicts and (text, candidate) == self.last and now - self.written < 3:
+                return
+            if "metrics" in extra:
+                try:
+                    valid = len(json.dumps(extra["metrics"],allow_nan=False))<=1800
+                except (TypeError,ValueError,RecursionError):
+                    valid = False
+                if not valid:
+                    del extra["metrics"]
             _put(self.folder, "state.json", token=self.token, time=now,
                  message=text, candidate=candidate, **extra)
         except PermissionError:

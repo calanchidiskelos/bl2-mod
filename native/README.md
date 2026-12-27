@@ -6,11 +6,13 @@ Versione sperimentale per Windows x64 e Borderlands 2 su Steam, build 9218157. I
 
 **Verifica.cmd** controlla l’archivio delle mod, prova quattro eventi simulati e verifica le regole native per 15 combinazioni di gruppo e posizione dell’host. Puoi eseguirlo a gioco chiuso. **Funzioni.cmd** mostra i sei moduli, le due azioni, i due controlli e le dodici funzioni che richiedono il collegamento in gioco. La [guida per sviluppatori](https://github.com/calanchidiskelos/bl2-mod/blob/independent-v0.3.0/native/SDK.md) descrive l’API 1. Nello ZIP si trova in `sdk/README.md`.
 
-## Collegamento ibrido del Monitor 0.9.2
+## Collegamento ibrido dei Monitor 0.9.2 e 0.9.3
 
 Per usare il driver nativo sul server estrai il contenuto dello ZIP in `%LOCALAPPDATA%\Programs\BL2 Mod\Indipendente\0.3.0`. Il Monitor usa `native\x86\bl2_driver.dll` solo se l’impronta SHA-256 e la versione dell’interfaccia sono valide. L’adattatore UnrealSDK resta necessario per le chiamate del motore e l’accesso agli oggetti. Il percorso della console è facoltativo se la usi da sola.
 
 **Collegamento.cmd** confronta il gruppo con il profilo di quattro ospiti e un host separato. Verifica in sola lettura le dichiarazioni delle funzioni previste e segnala quelle che non ha potuto confermare. Le classi non caricate, i metodi ereditati e le differenze fra versioni possono impedire la verifica. Per il risultato in JSON usa `--native-check --json`. Il codice di uscita riguarda lo stato del gruppo e l’esito della lettura. Non misura la consegna degli eventi di gioco.
+
+La console 0.3.0 conserva il proprio archivio di prova della 0.9.2. Il server 0.9.3 usa la stessa DLL verificata e aggiunge quattro registrazioni per il controllo di Second Wind. L’inventario offline del server ha 52 registrazioni e il comando interno.
 
 **Verifica.cmd** esegue anche una prova del driver con 48 registrazioni, incluso il menu di avvio, e il comando `bl2`. I dati della prova sono simulati. Il registro del gioco conferma quali registrazioni siano accettate nella sessione reale.
 

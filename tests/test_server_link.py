@@ -41,6 +41,22 @@ class ServerLinkTests(unittest.TestCase):
         self.assertEqual(self.control.status(), _LABEL)
         self.assertEqual(self.control.selection(), digest)
 
+    def test_poll_without_disk_checks_event_even_when_writer_refreshes_stamp(self):
+        self.client = link.Client(self.folder,background=True)
+        self.start()
+        stamp = self.client._verified
+        def refresh():
+            self.client._verified = None
+            return stamp+.1
+        with patch.object(link,"monotonic",side_effect=refresh), patch.object(link,"_get") as read:
+            self.assertTrue(self.client.alive())
+            read.assert_not_called()
+        with patch.object(link,"monotonic",return_value=stamp+2),patch.object(link,"_get",return_value={}):
+            self.assertFalse(self.client.alive())
+        self.client._verified = stamp
+        with patch.object(link,"_event",return_value=False):
+            self.assertFalse(self.client.alive())
+
     def test_busy_status_writer_keeps_latest_snapshot_and_never_blocks_game(self):
         self.client = link.Client(self.folder,background=True)
         self.start()

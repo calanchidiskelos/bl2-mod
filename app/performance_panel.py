@@ -1,31 +1,172 @@
 """Read-only host performance view. All sampling and storage belong to the monitor."""
-from math import isfinite
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from math import ceil, floor, isfinite
+import re
 import tkinter as tk
 from tkinter.scrolledtext import ScrolledText
+
+from server_performance import _SECTIONS
 
 
 BG, CARD, SOFT = "#10151d", "#192331", "#29394c"
 TEXT, DIM, GOLD, GREEN = "#f4f7fc", "#b8c8db", "#ffcb58", "#69dfbd"
-_METRICS = (
-    ("fps", "FPS medi", 1, " FPS"),
-    ("peak_ms", "Fotogramma più lento", 1, " ms"),
-    ("slow", "Fotogrammi oltre 100 ms", 0, ""),
-    ("ping_ms", "Ping max ospiti · stima", 0, " ms"),
-    ("mod_ms", "Picco controlli per frame", 1, " ms"),
-    ("drop_ms", "Picco bottino per frame", 1, " ms"),
-    ("players", "Giocatori con l’host", 0, ""),
-    ("ai", "Personaggi IA in mappa", 0, ""),
-    ("worker_ms", "Picco in background", 1, " ms"),
-    ("cpu", "CPU totale", 1, " %"),
-    ("game_cpu", "CPU di BL2", 1, " %"),
-    ("free_mb", "RAM disponibile", 0, " MiB"),
-)
+BLUE, RED = "#82bfff", "#ff9589"
+_LEVELS = (("Normale", GREEN), ("Sotto carico", GOLD), ("Sovraccarico", RED))
+_TAIL = (("p95_ms", "P95", " ms"), ("p99_ms", "P99", " ms"), ("over33", "Oltre 33 ms", ""),
+         ("over50", "Oltre 50 ms", ""), ("slow", "Oltre 100 ms", ""), ("pause_ms", "Pausa max", " ms"))
+_WORK = (("deaths", "Morti rilevate", ""), ("pending_loot", "Picco bonus in attesa", ""),
+         ("ai_spawns", "Comparse IA", ""), ("ai_spawn_peak", "Picco IA per fotogramma", ""),
+         ("scan_ms", "Ricerca gruppi", " ms"), ("worker_ms", "Ciclo in background", " ms"))
 
 
-def _number(value, digits, unit):
+def _number(value, digits=0, unit=""):
     if type(value) not in (int, float) or not isfinite(value) or value < 0:
         return "—"
     return f"{value:.{digits}f}".replace(".", ",") + unit
+
+
+def _guest_rows(pings):
+    """An empty or unmeasured slot never looks like a zero-latency guest."""
+    slots = pings if isinstance(pings, (tuple, list)) else ()
+    for i in range(4):
+        pair = slots[i] if i < len(slots) else None
+        if not isinstance(pair, (tuple, list)) or len(pair) != 2 or not pair[0]:
+            yield "—", "—"
+        else:
+            yield _number(pair[0], 0, " ms"), _number(pair[1], 0, " ms")
+
+
+@dataclass(frozen=True)
+class _Point:
+    end: datetime
+    zone: str
+    fps: float
+    peak: float
+    p99: float | None
+    paused: bool
+    incidents: tuple[str, ...]
+
+
+def _coincidences(line):
+    # Only use data from the actual slowest frame. Window maxima, network
+    # snapshots and the background thread may refer to different moments.
+    labels = []
+    if "picco ricorrente ogni 60 s" in line:
+        labels.append("ricorrenza ogni 60 s")
+    frame = re.search(r" · Nel fotogramma più lento · controlli ([\d.]+) ms · bottino ([\d.]+) ms", line)
+    if frame:
+        controls, drop = map(float, frame.groups())
+        if drop >= 1:
+            labels.append("bottino " + _number(drop, 1, " ms"))
+        section = re.search(r" · controllo più lungo · ([a-z ]+) ([\d.]+) ms", line)
+        if section and section[1] in _SECTIONS and float(section[2]) >= 1:
+            labels.append(section[1] + " " + _number(float(section[2]), 1, " ms"))
+        elif controls >= 1:
+            labels.append("controlli " + _number(controls, 1, " ms"))
+    spawns = re.search(r" · nel fotogramma più lento ([1-9]\d*)", line)
+    if spawns:
+        labels.append("comparse IA " + spawns[1])
+    return "   ·   ".join(labels) or "Nessun segnale concomitante misurato"
+
+
+def _point(line):
+    """The v1 prefix also survives rotation and restarting with an older log."""
+    try:
+        date, zone, _, _, fps, maximum, _ = line.split(" · ", 6)
+        end = datetime.strptime(date, "%d/%m/%Y %H:%M:%S")
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", zone):
+            return
+        match = re.fullmatch(r"max ([\d.]+) ms alle (\d\d:\d\d:\d\d)", maximum)
+        if not match or not fps.endswith(" FPS"):
+            return
+        rate, peak = float(fps[:-4]), float(match[1])
+        if not (0 <= rate <= 10000 and 0 <= peak <= 1500):
+            return
+        def optional(name, limit):
+            field = re.search(r" · " + name + r" ([\d.]+) ms", line)
+            if field and 0 <= (n := float(field[1])) <= limit:
+                return n
+
+        rows = []
+        if peak > 33 or re.search(r" · oltre 33 ms [1-9]\d*", line):
+            when = datetime.strptime(date[:11]+match[2], "%d/%m/%Y %H:%M:%S")
+            if when > end:  # the ten-second window can cross midnight
+                when -= timedelta(days=1)
+            rows.append(f"{when:%d/%m %H:%M:%S}   ·   {zone}   ·   {_number(peak, 1, ' ms')}   ·   "
+                        + _coincidences(line))
+        pause = optional("pausa", 86400000) or 0
+        if pause >= 1500:
+            rows.append(f"Misura del {end:%d/%m %H:%M:%S}   ·   {zone}   ·   "
+                        f"Pausa rilevata   ·   {_number(pause/1000, 1, ' s')}")
+        return _Point(end, zone, rate, peak, optional("p99", 1500), pause >= 1500, tuple(rows))
+    except (ValueError, OverflowError):
+        return  # skip individual incomplete lines without hiding the other samples
+
+
+def _runs(points, key):
+    """Use a separate line after travel, missing readings or a gap in sampling."""
+    previous = None
+    for i, point in enumerate(points):
+        value = getattr(point, key)
+        if value is None:
+            previous = None
+            continue
+        connected = (previous is not None and not point.paused and previous.zone == point.zone
+                     and 0 < (point.end - previous.end).total_seconds() <= 15)
+        yield i, value, connected
+        previous = point
+
+
+class _Plot(tk.Canvas):
+    def __init__(self, parent, px, frames):
+        super().__init__(parent, bg=CARD, highlightthickness=0, width=1, height=1)
+        self.px, self.frames, self.points = px, frames, ()
+        self.bind("<Configure>", self.draw)
+
+    def draw(self, event=None):
+        w, h, px, points = self.winfo_width(), self.winfo_height(), self.px, self.points
+        self.delete("all")
+        if w < px(100) or h < px(60):
+            return
+
+        def caption(x, y, text, anchor="center"):
+            self.create_text(x, y, text=text, font=("Segoe UI", -px(13)), fill=DIM, anchor=anchor)
+
+        if not points:
+            caption(w/2, h/2, "In attesa della prima misura")
+            return
+        left, right, top, bottom = px(46), w-px(11), px(12), h-px(29)
+        if self.frames:
+            low, high = 0, max(50, 10*ceil(max(max(p.peak, p.p99 or 0) for p in points)/10))
+            series = (("peak", GOLD), ("p99", BLUE))
+        else:
+            low = min(50, 10*floor(min(p.fps for p in points)/10))
+            high = max(60, 10*ceil(max(p.fps for p in points)/10))
+            series = (("fps", GREEN),)
+
+        def ordinate(value):
+            return bottom - (bottom-top)*(value-low)/(high-low)
+
+        for level in (low, (low+high)//2, high):
+            y = ordinate(level)
+            self.create_line(left, y, right, y, fill=SOFT)
+            caption(left-px(8), y, str(level), "e")
+        caption(left, h-px(11), points[0].end.strftime("%H:%M:%S"), "w")
+        if len(points) > 1:
+            caption(right, h-px(11), points[-1].end.strftime("%H:%M:%S"), "e")
+            caption((left+right)/2, h-px(11), f"{len(points)} misure")
+        for field, color in series:
+            prev = None
+            for i, value, join in _runs(points, field):
+                x = left + (right-left)*i/max(1, len(points)-1)
+                y = ordinate(value)
+                if join:
+                    self.create_line(*prev, x, y, width=px(2), fill=color)
+                if not join or i == len(points)-1:
+                    r = px(3)
+                    self.create_oval(x-r, y-r, x+r, y+r, fill=color, outline="")
+                prev = x, y
 
 
 class Panel:
@@ -47,8 +188,8 @@ class Panel:
         win.protocol("WM_DELETE_WINDOW", self.close)
         win.bind("<Escape>", lambda event: self.close())
         self.scale = max(.7, min(1.7, max(1, win.winfo_fpixels("1i") / 96),
-                                 (win.winfo_screenwidth()-60) / 980,
-                                 (win.winfo_screenheight()-100) / 630))
+                                 (win.winfo_screenwidth()-60) / 1080,
+                                 (win.winfo_screenheight()-100) / 720))
         self._layout()
         self._render()
 
@@ -66,52 +207,157 @@ class Panel:
                             fg=color, bg=parent["bg"],
                             font=("Segoe UI", -px(size), "bold" if bold else "normal"))
 
-        def line(parent, text="", size=15, color=DIM, bold=False, gap=0):
-            widget = label(parent, text, size, color, bold)
-            widget.configure(wraplength=px(870))
-            widget.pack(fill="x", pady=(px(gap), 0))
-            return widget
+        def button(parent, text, command):
+            return tk.Button(parent, text=text, command=command, font=("Segoe UI", -px(15), "bold"),
+                             bg=SOFT, fg=TEXT, activebackground="#ffe1a1", activeforeground=BG,
+                             cursor="hand2", relief="flat", bd=0, padx=px(16), pady=px(7))
+
+        def cells(parent, titles, fill=False):
+            for index, title in enumerate(titles):
+                parent.columnconfigure(index, weight=1, uniform="cells")
+                cell = tk.Frame(parent, bg=CARD, padx=px(13), pady=px(10))
+                cell.grid(row=0, column=index, sticky="nsew", padx=(px(8) if index else 0, 0))
+                if title:
+                    label(cell, title, 14).pack(fill="x")
+                yield cell
+            if fill:
+                parent.rowconfigure(0, weight=1)
 
         win = self.window
-        win.geometry(f"{px(980)}x{px(630)}")
-        win.minsize(px(930), px(565))
+        win.geometry(f"{px(1080)}x{px(720)}")
+        win.minsize(px(1010), px(715))
         tk.Frame(win, bg=GOLD, height=px(3)).pack(fill="x")
-        main = tk.Frame(win, bg=BG, padx=px(22), pady=px(16))
+        main = tk.Frame(win, bg=BG, padx=px(22), pady=px(15))
         main.pack(fill="both", expand=True)
         head = tk.Frame(main, bg=BG)
         head.pack(fill="x")
         label(head, "BL2 MOD", 21, GOLD, True).pack(side="left")
         label(head, "    /    Prestazioni dell’host", 20, TEXT, True).pack(side="left")
-        tk.Button(head, text="Chiudi", command=self.close, font=("Segoe UI", -px(15), "bold"),
-                  bg=SOFT, fg=TEXT, activebackground="#ffe1a1", activeforeground=BG, cursor="hand2",
-                  relief="flat", borderwidth=0, padx=px(16), pady=px(7)).pack(side="right")
-        self.status = line(main, gap=7)
-        self.context = line(main, color=GREEN, bold=True, gap=6)
+        button(head, "Chiudi", self.close).pack(side="right")
+        self.badge = label(head, size=16, bold=True)
+        self.badge.pack(side="right", padx=px(20))
+        self.context = label(main, color=TEXT)
+        self.context.pack(fill="x", pady=(px(5), px(10)))
+        strip = tk.Frame(main, bg=BG)
+        strip.pack(fill="x")
+        self.values, self.details = {}, {}
+        cards = (("fps", "FPS medi"), ("peak_ms", "Fotogramma più lento"),
+                 ("players", "Giocatori con l’host"), ("ai", "Personaggi IA in mappa"))
+        for (key, _), cell in zip(cards, cells(strip, [v for _, v in cards])):
+            self.values[key] = label(cell, size=26, color=TEXT, bold=True)
+            self.values[key].pack(fill="x")
+            self.details[key] = label(cell, size=14)
+            self.details[key].pack(fill="x")
+        nav = tk.Frame(main, bg=BG)
+        nav.pack(fill="x", pady=(px(13), px(8)))
+        body = tk.Frame(main, bg=BG)
+        body.pack(fill="both", expand=True)
+        self.status = label(main, size=14)
+        self.status.pack(fill="x", pady=(px(9), 0))
+        self.system = label(main, size=14, color=TEXT)
+        self.system.pack(fill="x", pady=(px(3), 0))
 
-        grid = tk.Frame(main, bg=BG)
-        grid.pack(fill="x", pady=(px(5), px(7)))
-        for col in range(4):
-            grid.columnconfigure(col, weight=1, uniform="metrics")
-        self.values = {}
-        for i, (key, title, _, _) in enumerate(_METRICS):
-            row, col = divmod(i, 4)
-            cell = tk.Frame(grid, bg=CARD, padx=px(11), pady=px(8))
-            cell.grid(row=row, column=col, sticky="nsew",
-                      padx=(px(6) if col else 0, 0), pady=(px(6), 0))
-            label(cell, title, 14).pack(fill="x")
-            value = self.values[key] = label(cell, "—", 22, TEXT, True)
-            value.pack(fill="x", pady=(px(2), 0))
+        self.pages, self.tabs = [], []
+        for i, title in enumerate(("Andamento", "Rete e mod", "Scatti", "Registro")):
+            page = tk.Frame(body, bg=BG)
+            page.place(relwidth=1, relheight=1)
+            self.pages.append(page)
+            tab = button(nav, title, lambda n=i: self._show_page(n))
+            tab.pack(side="left", padx=(0, px(6)))
+            self.tabs.append(tab)
+        overview, details, incidents, history = self.pages
+        self._show_page(0)
+        self.reason = label(overview, color=GOLD, bold=True)
+        self.reason.configure(wraplength=px(930), height=2)
+        self.reason.pack(side="bottom", fill="x", pady=(px(6), 0))
+        hint = label(overview, "P95 e P99 indicano i tempi entro cui termina il 95% e il 99% dei fotogrammi. "
+                     "Le pause da 1,5 s sono separate.", 14)
+        hint.pack(side="bottom", fill="x", pady=(px(8), 0))
+        grid = tk.Frame(overview, bg=BG)
+        grid.pack(side="bottom", fill="x", pady=(px(9), 0))
+        for (key, _, _), cell in zip(_TAIL, cells(grid, [name for _, name, _ in _TAIL])):
+            self.values[key] = label(cell, size=19, color=TEXT, bold=True)
+            self.values[key].pack(fill="x")
+        graphs = tk.Frame(overview, bg=BG)
+        graphs.pack(fill="both", expand=True)
+        self.plots = []
+        for i, cell in enumerate(cells(graphs, ("", ""), True)):
+            top = tk.Frame(cell, bg=CARD)
+            top.pack(fill="x")
+            label(top, "Durata in ms" if i else "Fotogrammi al secondo", 16, TEXT, True).pack(side="left")
+            if i:
+                label(top, "P99", 14, BLUE, True).pack(side="right", padx=px(8))
+                label(top, "Massimo", 14, GOLD, True).pack(side="right")
+            else:
+                label(top, "Media ogni 10 s", 14, GREEN, True).pack(side="right")
+            plot = _Plot(cell, px, bool(i))
+            plot.pack(fill="both", expand=True, pady=(px(4), 0))
+            self.plots.append(plot)
 
-        self.reason = line(main, color=GOLD, bold=True, gap=2)
-        line(main, "La CPU di BL2 vale 100% per ogni core pienamente utilizzato. "
-             "Il lavoro in background si misura a parte.", 14, gap=4)
-        line(main, "Storico delle misure", 17, TEXT, True, gap=11)
-        self.history = ScrolledText(main, height=1, width=1, wrap="word", state="disabled",
-                                    bg=CARD, fg=TEXT, bd=0, padx=px(11), pady=px(8),
-                                    spacing3=px(5), font=("Segoe UI", -px(14)),
-                                    selectbackground="#30517a", selectforeground=TEXT)
-        self.history.pack(fill="both", expand=True, pady=(px(6), 0))
-        self.rows = ()
+        controls, right = tuple(cells(details, ("", ""), True))
+        label(controls, "Tempi di picco delle mod", 17, TEXT, True).pack(fill="x")
+        label(controls, "Ogni barra copre 16,7 ms. I picchi possono avvenire in momenti diversi.", 13).pack(fill="x")
+        bars = tk.Frame(controls, bg=CARD)
+        bars.pack(fill="both", expand=True, pady=px(5))
+        bars.columnconfigure(1, weight=1)
+        self.sections = {}
+        for row, name in enumerate(_SECTIONS):
+            bars.rowconfigure(row, weight=1, uniform="items")
+            title = "Monitor in gioco" if name == "monitor" else name.capitalize()
+            label(bars, title, 14).grid(row=row, column=0, sticky="w")
+            track = tk.Frame(bars, bg=SOFT, height=px(6))
+            track.grid(row=row, column=1, sticky="ew", padx=px(15))
+            bar = tk.Frame(track, bg=GREEN)
+            value = label(bars, size=14, color=TEXT, bold=True)
+            value.grid(row=row, column=2, sticky="e")
+            self.sections[name] = value, bar
+        self.control_peak = label(controls, size=15, color=TEXT, bold=True)
+        self.control_peak.pack(fill="x")
+
+        label(right, "Connessioni degli ospiti", 17, TEXT, True).pack(fill="x")
+        table = tk.Frame(right, bg=CARD)
+        table.pack(fill="both", expand=True, pady=px(4))
+        table.columnconfigure(0, weight=1)
+        for i, name in enumerate(("Posto anonimo", "Ping", "Variazione assoluta")):
+            label(table, name, 14).grid(row=0, column=i, padx=(px(23) if i else 0, 0),
+                                       sticky="e" if i else "w")
+        self.guests = []
+        for row in range(1, 5):
+            table.rowconfigure(row, weight=1)
+            label(table, "Ospite "+str(row), 14, TEXT).grid(row=row, column=0, sticky="w")
+            pair = (label(table, size=14, color=TEXT, bold=True), label(table, size=14, color=TEXT))
+            for col, widget in enumerate(pair, 1):
+                widget.grid(row=row, column=col, sticky="e")
+            self.guests.append(pair)
+        tk.Frame(right, bg=SOFT, height=px(1)).pack(fill="x", pady=px(8))
+        label(right, "Attività nell’intervallo", 17, TEXT, True).pack(fill="x")
+        work = tk.Frame(right, bg=CARD)
+        work.pack(fill="both", expand=True, pady=(px(3), 0))
+        work.columnconfigure(0, weight=1)
+        for i, (key, name, _) in enumerate(_WORK):
+            work.rowconfigure(i, weight=1)
+            label(work, name, 14).grid(row=i, column=0, sticky="w")
+            self.values[key] = label(work, size=14, color=TEXT, bold=True)
+            self.values[key].grid(row=i, column=1, sticky="e")
+
+        def log_box(parent, text):
+            label(parent, text, 14).pack(fill="x", pady=(0, px(7)))
+            box = ScrolledText(parent, height=1, width=1, wrap="word", state="disabled",
+                               bg=CARD, fg=TEXT, bd=0, padx=px(11), pady=px(8),
+                               spacing3=px(6), font=("Segoe UI", -px(14)),
+                               selectbackground="#30517a", selectforeground=TEXT)
+            box.pack(fill="both", expand=True)
+            return box
+        self.history = log_box(history, "Ultime 100 misure registrate dal Monitor, anche dalle partite precedenti.")
+        self.scatti = log_box(incidents, "Un picco oltre 33 ms per intervallo e pause da 1,5 s nelle ultime "
+                              "100 misure. Le attività concomitanti sono indizi da verificare.")
+        self.rows = self.incidents = ()
+        self.parsed = {}
+
+    def _show_page(self, selected):
+        self.pages[selected].lift()
+        for i, button in enumerate(self.tabs):
+            button.configure(bg=GOLD if i == selected else SOFT, fg=BG if i == selected else TEXT)
 
     def update(self, load, report, history, status):
         self.latest = dict(load), dict(report), tuple(history)[-100:], status
@@ -126,30 +372,79 @@ class Panel:
     def _render(self):
         load, report, rows, status = self.latest
         self._set(self.status, status or "In attesa di dati dal monitor.")
+        self._set(self.system, "CPU totale  " + _number(load.get("cpu"), 1, "%")
+                  + "     ·     CPU BL2  " + _number(load.get("game_cpu"), 1, "%")
+                  + "  (100% per core)     ·     RAM disponibile  " + _number(load.get("free_mb"), 0, " MiB"))
         zone, stamp = report.get("zone") or "—", report.get("time") or "—"
+        if len(zone) > 48:
+            zone = zone[:47]+"…"
         self._set(self.context, f"Mappa  {zone}    ·    Ultima misura di gioco  {stamp}")
-        self._set(self.reason, report.get("reason") or "Il trattino indica un dato non disponibile.")
-        for key, _, digits, unit in _METRICS:
-            data = load if key in ("cpu", "game_cpu", "free_mb") else report
-            self._set(self.values[key], _number(data.get(key), digits, unit))
+        level = report.get("pressure")
+        badge, color = (_LEVELS[level] if type(level) is int and level in (0, 1, 2)
+                        else ("Carico non rilevato", DIM))
+        self._set(self.badge, badge)
+        if self.badge["fg"] != color:
+            self.badge.configure(fg=color)
+        reason = report.get("reason") or "Il trattino indica un dato non disponibile."
+        if self.reason["text"] != reason:
+            self.reason.configure(text=reason, fg=GOLD if reason.startswith("Segnali") else DIM)
+        for key in self.details:
+            self._set(self.values[key], _number(report.get(key), int(key in ("fps", "peak_ms")),
+                                                " ms" if key == "peak_ms" else ""))
+        self._set(self.details["fps"], "Obiettivo 60 FPS")
+        self._set(self.details["peak_ms"], "Ore " + (report.get("peak_time") or "—"))
+        self._set(self.details["players"], "Ping max  " + _number(report.get("ping_ms"), 0, " ms"))
+        self._set(self.details["ai"], "Gruppi in attesa  " + _number(report.get("pending_groups")))
+        for key, _, unit in _TAIL + _WORK:
+            value = report.get(key)
+            if key == "pause_ms" and value and value >= 1500:
+                value, unit = value / 1000, " s"
+            self._set(self.values[key], _number(value, int(bool(unit)), unit))
+        for fields, values in zip(self.guests, _guest_rows(report.get("pings"))):
+            for label, value in zip(fields, values):
+                self._set(label, value)
+        self._set(self.control_peak, "Picco controlli per fotogramma    " + _number(report.get("mod_ms"), 2, " ms"))
+        for name, (value, bar) in self.sections.items():
+            duration = report.get("sections", {}).get(name, report.get("drop_ms") if name == "bottino" else None)
+            text = _number(duration, 2, " ms")
+            if value["text"] != text:
+                self._set(value, text)
+                ms = duration if text != "—" else 0
+                bar.configure(bg=RED if ms >= 16.67 else GOLD if ms >= 8 else GREEN)
+                bar.place(relheight=1, relwidth=min(1., ms/16.67))
         self._history(rows or ("Nessuna misura registrata.",))
 
     def _history(self, rows):
         if rows == self.rows:
             return
+        # Keep parsing, drawing and text appends out of the one-second load updates.
+        self.parsed = {line: self.parsed[line] if line in self.parsed else _point(line) for line in rows}
+        points = tuple(self.parsed[line] for line in rows if self.parsed[line] is not None)
+        for plot in self.plots:
+            plot.points = points[-60:]
+            plot.draw()
+        incidents = tuple(row for p in points for row in p.incidents)
+        self._set(self.tabs[2], f"Scatti  ·  {len(incidents)}")
+        incidents = incidents or ("Nessuno scatto registrato nelle misure disponibili.",)
+        self._append(self.history, self.rows, rows)
+        self._append(self.scatti, self.incidents, incidents)
+        self.rows, self.incidents = rows, incidents
+
+    @staticmethod
+    def _append(box, old, rows):
+        if rows == old:
+            return
         # Keep selected text and the reader's position as the oldest samples expire.
-        box = self.history
-        follow = not self.rows or box.yview()[1] >= .999
-        overlap = min(len(self.rows), len(rows))
-        while overlap and self.rows[-overlap:] != rows[:overlap]:
+        follow = not old or box.yview()[1] >= .999
+        overlap = min(len(old), len(rows))
+        while overlap and old[-overlap:] != rows[:overlap]:
             overlap -= 1
-        expired = len(self.rows) - overlap
+        expired = len(old) - overlap
         box.configure(state="normal")
         if expired:
             box.delete("1.0", f"{expired+1}.0")
         if overlap < len(rows):
             box.insert("end", ("\n" if overlap else "") + "\n".join(rows[overlap:]))
         box.configure(state="disabled")
-        self.rows = rows
         if follow:
             box.see("end")

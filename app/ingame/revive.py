@@ -166,6 +166,8 @@ class _Injury:
     """Only weak references survive callbacks. Never save or write player stats."""
     def __init__(self,pawn,weak):
         self.ref = weak(pawn)
+        self.credit = None
+        self.resolved = self.retried = False
         self.grenades = _Grenades(pawn,weak)
         self.mod = self.original_base = None
         self.attempted = self.retiring = self.applying = self.paused = False
@@ -296,6 +298,106 @@ class Revive:
         except Exception:
             return self._once(_SKIP)
 
+    @staticmethod
+    def _eligible_wind(pawn,pc,world):
+        # Never turn shared experience, teammate kills, duels or a
+        # partially replicated transition into a personal recovery.
+        return (world.NetMode==2 and pc==pawn.Controller and pawn.WorldInfo==world
+                and pawn.InjuredState==2 and pawn.PlayerReplicationInfo.InjuredState==2
+                and pawn.InjuredPreDeathState==0 and not pawn.bCausePlayerDeath
+                and not pawn.bBeingRevived and not pc.bReturningToMenu
+                and not pc.bCinematicMode and not pawn.PlayerReplicationInfo.bIsSaving
+                and pawn.PlayerReplicationInfo.bSaveGameLoaded
+                and not any(world.GRI.ActiveDuels) and not any(world.GRI.PotentialDuels)
+                and not world.Game.TravelCountdownTime and not world.Game.TravelPostCountdownTime)
+
+    def dying_enemy(self,target,pc):
+        """Record the original, hostile kill on this injury, before BL2 processes it."""
+        if not self._injuries or pc is None:
+            return
+        try:
+            pawn = pc.Pawn
+            entry = self._injuries.get(pawn._get_address())
+            if (entry is None or entry.ref()!=pawn or entry.resolved or entry.retiring
+                    or entry.retried or not self._ready(pawn)
+                    or not self._eligible_wind(pawn,pc,target.WorldInfo)
+                    or target.Class.Name!="WillowAIPawn" or target.bDeleteMe
+                    or target.IsEnemy(pawn) is not True):
+                return
+            # A burst must not replace the confirmed credit awaiting its next tick.
+            now = monotonic()
+            if entry.credit is not None and entry.credit[2] and now-entry.credit[0]<.5:
+                return
+            entry.credit = (now,self._pointer(target),False)
+        except Exception:
+            return
+
+    def wind_started(self,pawn,target=None):
+        if not self._injuries:
+            return
+        try:
+            entry = self._injuries.get(pawn._get_address())
+            if entry is None or entry.ref()!=pawn:
+                return
+            if target is None:
+                # A native Second Wind has begun. Never replay its effects.
+                entry.resolved = True
+            elif entry.credit is None or entry.credit[1]()!=target:
+                return
+            entry.credit = None
+        except Exception:
+            return
+
+    def confirmed_kill(self,game,args):
+        """Only the host's kill event for the exact AI and same killer counts."""
+        if not self._injuries:
+            return
+        try:
+            pc = args.Killer
+            if pc is None or pc.Class.Name!="WillowPlayerController":
+                return
+            pawn = pc.Pawn
+            entry = self._injuries.get(pawn._get_address())
+            if (not entry or entry.ref()!=pawn or entry.resolved or entry.retried
+                    or entry.retiring or not entry.credit or entry.credit[2]):
+                return
+            when,ref,_ = entry.credit
+            target = ref()
+            if (target is not None and target==args.KilledPawn and target.WorldInfo.Game==game
+                    and self._eligible_wind(pawn,pc,target.WorldInfo)
+                    and 0<=monotonic()-when<.5):
+                entry.credit = (monotonic(),ref,True)
+                return "Second Wind · uccisione personale confermata, attendo la risposta di BL2."
+        except Exception:
+            return
+
+    def _second_wind(self,pawn,entry):
+        if not entry.credit:
+            return
+        when,ref,confirmed = entry.credit
+        age = monotonic()-when
+        if 0<=age<(.12 if confirmed else .5):
+            return
+        entry.credit = None
+        if not confirmed or not 0<=age<.5 or entry.retried or entry.resolved:
+            return
+        try:
+            target = ref()
+            if (target is None or target.bDeleteMe or target.Class.Name!="WillowAIPawn"
+                    or not self._eligible_wind(pawn,entry.grenades.owner(),target.WorldInfo)
+                    or str(pawn.GetStateName()).lower()!="injured"
+                    or not target.GetHealth()<=0):
+                return
+            # The native handler owns health, timers, skills and transitions.
+            # Invalidate first: KilledEnemy can synchronously re-enter recovery.
+            entry.retried = True
+            pawn.KilledEnemy(target)
+            if entry.retiring or pawn.InjuredState==0:
+                return "Second Wind · recupero confermato dopo uccisione personale."
+            return "Second Wind · notifica ripetuta una volta, recupero non ancora confermato."
+        except Exception:
+            return "Second Wind · stato non verificabile, nessuna ulteriore richiesta."
+
     def _finish(self,key,entry,pawn):
         entry.retiring = True
         removed = entry.grenades.remove()
@@ -330,6 +432,14 @@ class Revive:
                 if not ready:
                     problem = self._finish(key,entry,pawn)
                 else:
+                    if entry.credit:
+                        wind = self._second_wind(pawn,entry)
+                        if wind:
+                            notice = wind
+                            if entry.retiring or not self._ready(pawn):
+                                if self._injuries.get(key) is entry:
+                                    self._finish(key,entry,pawn)
+                                continue
                     permission = entry.grenades.update(pawn,self._sdk)
                     if entry.retiring:
                         problem = self._finish(key,entry,pawn)

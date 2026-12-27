@@ -14,6 +14,7 @@ from .panel_input import PRESS, RELEASE, PanelInput
 from .rank50 import Rank50
 from .revive import Revive
 from .voice import Voice
+from .pacing import Pacing, Window
 
 
 _VIEW = "WillowGame.WillowGameViewportClient:"
@@ -21,6 +22,8 @@ _DEATH = "WillowGame.WillowPawn:DropLootOnDeath"
 _PICKUP = "WillowGame.WillowPlayerController:PickupPickupable"
 _CLONE = "WillowGame.WillowPlayerController:CloneAndGiveToCoopPawns"
 _TRAVEL = "WillowGame.WillowGameInfo:"
+_TRAVEL_EVENTS = ("CheckMapChangeConditions","InitiateTravel","TravelCountdown")
+_TRAVEL_METHODS = frozenset(_TRAVEL+name for name in _TRAVEL_EVENTS)
 _DROP_RANKS = ("Comune","Élite o Badass","Super Badass","Ultimate Badass")
 
 
@@ -34,6 +37,10 @@ class _HostFrames:
     note = ""
     report = None
     observe_ai = False
+
+    def __init__(self):
+        self.pacing = Pacing()
+        self.window = Window()
 
     def drop(self, started):
         # Time only our hooks. The native death handler runs in between.
@@ -49,6 +56,7 @@ class _HostFrames:
     def section(self,started,kind):
         if started is not None and self.start is not None:
             now = monotonic_ns()
+            self.window.section(kind, now-started)
             if now-started>self.longest_ns:
                 self.longest_ns,self.longest = now-started,kind
             return now
@@ -59,21 +67,33 @@ class _HostFrames:
         if (state is None or state.hosting is not True or state.role not in ("host","solo")
                 or server.problem or server.candidate or not server.zone
                 or state.farm_warning.startswith("Caricamento")):
+            if self.zone is not None:
+                self.pacing = Pacing()
             self.zone = self.start = self.last = None
             return ""
         now = monotonic_ns()
         if (server.zone!=self.zone or state.role!=self.role or self.last is None
                 or now<self.last or now-self.last>=1_500_000_000):
+            gap = now-self.last if self.last is not None else 0
+            same = self.zone==server.zone and self.role==state.role and self.start is not None
+            previous_pause = self.pacing.pause
+            self.pacing = Pacing()
+            if same and not panel_open and gap>=1_500_000_000:
+                self.pacing.pause = max(previous_pause,gap)
             self.zone,self.role = server.zone,state.role
             self.start = None
             self.note = "Fluidità host · La prima misura richiede 10 secondi di gioco con F8 chiuso."
         if panel_open:
+            if self.start is not None:
+                self.pacing = Pacing()
             # Keep the last complete window available while reading the report.
             self.start = None
         elif self.start is not None:
             gap = now-self.last
             if gap>0:
                 self.frames += 1
+                self.window.record(gap)
+                self.pacing.observe(gap)
                 self.ai_total += self.ai_pending
                 self.ai_peak = max(self.ai_peak,self.ai_pending)
                 if gap>self.peak:
@@ -101,6 +121,9 @@ class _HostFrames:
                                    fps=round(self.frames/elapsed,1), peak_ms=round(self.peak/1e6,1),
                                    slow=self.slow, mod_ms=round(self.service_peak/1e6,2),
                                    drop_ms=round(self.drop_peak/1e6,2), **self.at_peak)
+                self.pacing.schedule(self.report["peak_ms"],self.report["peak_at"])
+                self.window.section("bottino",self.drop_peak)
+                self.report.update(self.window.report(self.frames,self.pacing))
                 if self.observe_ai:
                     self.report.update(ai_spawns=self.ai_total,ai_spawn_peak=self.ai_peak,
                                        ai_spawn_slow=self.ai_slow)
@@ -112,6 +135,7 @@ class _HostFrames:
                 self.start = None
         if self.start is None and not panel_open:
             self.start = now
+            self.window = Window()
             self.frames = self.slow = self.peak = 0
             self.ai_pending = self.ai_total = self.ai_peak = self.ai_slow = 0
             self.pending_ns = self.service_ns = self.service_peak = 0
@@ -147,6 +171,7 @@ class Bridge:
         self.server = None
         self._frames = _HostFrames()
         self._menu_report_after = 0.
+        self._deferred_loot = False
         self.revive = Revive()
         self.voice = Voice()
         self.rank50 = Rank50()
@@ -154,7 +179,7 @@ class Bridge:
 
     def _bind(self,name,call,*,post=False,required=True):
         phase = Phase.POST if post else Phase.PRE
-        if (name in (_DEATH,_PICKUP,_CLONE) or name.startswith(_TRAVEL)) and post:
+        if (name in (_DEATH,_PICKUP,_CLONE) or name in _TRAVEL_METHODS) and post:
             phase = Phase.POST_UNCONDITIONAL
         ident = "bl2_mod."+call.__name__
         def guarded(obj,args):
@@ -202,6 +227,14 @@ class Bridge:
                    self._targeted,post=True,required=False)
         self._bind("WillowGame.WillowPlayerPawn:ClearPlayerInjuredState",
                    self._recovered,post=True,required=False)
+        # A missing observer disables the *entire* fallback, never just one
+        # of the guards against shared credit or duplicate Second Winds.
+        self.wind_available = False
+        self.wind_available = all((
+            self._bind("WillowGame.WillowAIPawn:Died",self._enemy_dying,required=False),
+            self._bind("WillowGame.WillowGameInfo:Killed",self._kill_credit,post=True,required=False),
+            self._bind("WillowGame.WillowPlayerPawn:KilledEnemy",self._wind_kill,required=False),
+            self._bind("WillowGame.WillowPawn:SetSecondWindReason",self._wind_started,required=False)))
         self.runtime.guest_tp.log = self.log
         chat = (("Engine.PlayerController:ServerSay",self._guest_chat),
                 ("Engine.PlayerController:ServerTeamSay",self._guest_chat),
@@ -216,7 +249,7 @@ class Bridge:
         self.runtime.chat_filter_available = all(bound[:2])
         self._frames.observe_ai = self._bind("WillowGame.WillowAIPawn:PostBeginPlay",
                                              self._ai_spawn,post=True,required=False)
-        for event in ("CheckMapChangeConditions","InitiateTravel","TravelCountdown"):
+        for event in _TRAVEL_EVENTS:
             self._travel_hooks(event)
         early = self._bind("WillowGame.WillowPlayerController:ServerInitClientFlags",
                            self._joined,required=False)
@@ -416,6 +449,22 @@ class Bridge:
         if self._frames.start is not None:
             self._frames.ai_pending += 1
 
+    def _enemy_dying(self,pawn,args):
+        if self.wind_available:
+            self.revive.dying_enemy(pawn,getattr(args,"Killer",None))
+
+    def _kill_credit(self,game,args):
+        if self.wind_available:
+            note = self.revive.confirmed_kill(game,args)
+            if isinstance(note,str) and note:
+                self.log.info("BL2 Mod | "+note)
+
+    def _wind_kill(self,pawn,args):
+        self.revive.wind_started(pawn,getattr(args,"aTargetPawn",None))
+
+    def _wind_started(self,pawn,args):
+        self.revive.wind_started(pawn)
+
     def _injured(self,pawn,args):
         note = self.revive.on_injured(pawn)
         if isinstance(note,str) and note:
@@ -471,6 +520,8 @@ class Bridge:
     def _before_drop(self,pawn,args):
         self.drop_depth += 1
         if self.drop_depth==1:
+            if self._frames.start is not None:
+                self._frames.window.deaths += 1
             started = monotonic_ns() if self._frames.start is not None else None
             try:
                 note = self.runtime.prepare_drops(pawn,self._pc,self.sdk)
@@ -550,23 +601,46 @@ class Bridge:
     def _performance(self,report):
         # Piggyback on the next ordinary heartbeat. No new file writes here.
         from .server_mode import performance_context
-        report.update(performance_context(self._pc()))
-        report["worker_ms"] = self.runtime.worker_peak(report["end"]-report["seconds"])
+        start = monotonic_ns()
+        report.update(performance_context(self._pc(), self._frames.pacing))
+        since = report["end"]-report["seconds"]
+        report["worker_ms"] = self.runtime.worker_peak(since)
+        report.update(self.runtime.scan_metrics(since))
         self.server.client.metrics = report
+        # Time spent here falls inside the *next* render interval.
+        self._frames.section(start,"telemetria")
+        self._frames.serviced(start)
 
     def _frame(self,obj,args):
         # The worker is polled at most once per 45 ms. The Canvas is transient
         # and must be painted on *every* frame including the frames in between.
+        if not self.drop_depth and self.sdk is not None and hasattr(type(self.runtime),"pump_drops"):
+            start = monotonic_ns() if self._frames.start is not None else None
+            try:
+                pending, note = self.runtime.pump_drops(self._pc,self.sdk,self._frames.pacing.level)
+                self._frames.window.pending = max(self._frames.window.pending,pending)
+                if note:
+                    self.log.warning("BL2 Mod | Bottino nemici | "+note)
+            except Exception as exc:
+                if "pump" not in self.errors:
+                    self.errors.add("pump")
+                    self.log.warning("BL2 Mod | Coda bonus sospesa | "+type(exc).__name__)
+            finally:
+                self._frames.drop(start)
         self._tick(obj,args)
         if self.server is not None or self._frames.zone is not None:
             try:
                 self.menu.host_frames = self._frames.sample(self.server,self.controls.opened)
+                self.runtime.pressure = self._frames.pacing.level
+                self.runtime.skip_sweep_at = self._frames.pacing.avoid
                 if self._frames.report and self.sdk is not None:
                     self._performance(self._frames.report)
             except Exception:
                 # Missing monitor state must never close F8 or interrupt rendering.
                 observe_ai = self._frames.observe_ai
                 self._frames = _HostFrames()
+                self.runtime.pressure = 0
+                self.runtime.skip_sweep_at = 0.
                 self._frames.observe_ai = observe_ai
                 self.menu.host_frames = ""
         if not self.controls.opened:
@@ -852,9 +926,16 @@ class Bridge:
         if not (self.controls.opened or self.menu.visible or self.target or self.pending):
             self.runtime.service_dialog_skip(self._pc)
             mark = self._frames.section(mark,"dialoghi")
-            note = self.runtime.service_loot(self._pc)
-            if note:
-                self.log.info("BL2 Mod | "+str(note))
+            # Yield one service turn at most. Never defer chat, revives,
+            # team changes, travel or the native pickup callbacks.
+            limit = (3_500_000,2_500_000,1_500_000)[self._frames.pacing.level]
+            if not self._deferred_loot and started is not None and mark-started>=limit:
+                self._deferred_loot = True
+            else:
+                self._deferred_loot = False
+                note = self.runtime.service_loot(self._pc)
+                if note:
+                    self.log.info("BL2 Mod | "+str(note))
             mark = self._frames.section(mark,"raccolta")
         if self.pending:
             operation,self.pending = self.pending,None

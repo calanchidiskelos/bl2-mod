@@ -109,7 +109,7 @@ def _loaded_ai(world):
     return count if monotonic_ns() < deadline else None
 
 
-def _player_metrics(pc, world):
+def _player_metrics(pc, world, pacing=None):
     """Do not infer players or latency from stale replication slots during travel."""
     game = getattr(world, "Game", None)
     if (getattr(pc, "bReturningToMenu", False) or len(getattr(world, "PreparingLevelNames", ()))
@@ -127,6 +127,7 @@ def _player_metrics(pc, world):
     host_id = identity(host) if host is not None else None
     active = set()
     highest = 0
+    readings = []
     for pri in members:
         if (pri is None or getattr(pri, "WorldInfo", world) != world
                 or any(getattr(pri, flag, False) for flag in (
@@ -138,35 +139,42 @@ def _player_metrics(pc, world):
         active.add(address)
         if address == host_id:
             continue
+        value = 0
         try:
             ping = pri.Ping
             if type(ping) is int and 1 <= ping <= 255:
                 highest = max(highest, ping)
+                value = 4*ping
         except Exception:
             pass
+        readings.append((address,value))
     count = len(active)
     if (not count or getattr(game, "NumPlayers", count) != count
             or (host_id is not None and host_id not in active)
             or (getattr(world, "NetMode", 2) != 2 and count != 1)):
         return {}
     metrics = {"players": count}
+    if pacing is not None and host_id is not None and len(readings)<=4:
+        metrics["pings"] = pacing.peers(readings)
     if host_id is not None and highest:
         # UE3 replicates Ping as a byte in four-millisecond units.
         metrics["ping_ms"] = highest * 4
     return metrics
 
 
-def performance_context(pc):
+def performance_context(pc, pacing=None):
     """Sample independent, anonymous counters on the game thread only."""
     metrics = {}
+    world = None
     try:
         world = pc.WorldInfo
-    except Exception:
-        return metrics
-    try:
-        metrics.update(_player_metrics(pc, world))
+        metrics.update(_player_metrics(pc, world, pacing))
     except Exception:
         pass
+    if pacing is not None and "pings" not in metrics:
+        pacing.peers(())
+    if world is None:
+        return metrics
     try:
         count = _loaded_ai(world)
         if count is not None:
@@ -183,6 +191,7 @@ class Session:
         self.title = server_frontend.TitleScreen()
         self.until, self.poll = monotonic()+45, 0.
         self._read_conflicts = 0
+        self._quick = False
         self.started = self.attempted = False
         self.paired = self.expected = self.stable = self.problem = ""
         self.manual = False
@@ -206,10 +215,18 @@ class Session:
         self.next_network = 0.
         self.backup_failed = False
 
-    def _connected(self):
+    def _connected(self, *, force=False):
         """None suspends this poll until the same monitor can be verified again."""
         try:
-            connected = self.client.connected()
+            # The writer verifies the on-disk session on steady-state polls.
+            # Still check the live Windows event, and revalidate on startup,
+            # travel, pairing and before any change to the profile.
+            stable = (self.started and self.last and self.last.hosting and self.zone
+                      and (not self.todo or self.todo==["exit_key"])
+                      and not (self.pending or self.candidate or self.detected or self.problem
+                               or self.partial or self.recheck and monotonic()<self.recheck_until))
+            self._quick = bool(stable and not force and hasattr(type(self.client),"alive"))
+            connected = self.client.alive() if self._quick else self.client.connected()
         except PermissionError:
             self._read_conflicts += 1
             if self._read_conflicts > server_link.MAX_BUSY_POLLS:
@@ -479,6 +496,12 @@ class Session:
             return _NO_REPLY
         if (self.zone != zone or (self.todo and (self.todo[0] != "exit_key" or count > 1))
                 or self.detected or (self.recheck and now < self.recheck_until)):
+            if self._quick:
+                connected = self._connected(force=True)
+                if connected is None:
+                    return _WAIT
+                if not connected:
+                    return _LOST
             if self.client.expected() != self.paired:
                 return _LOST
             if self.manual and not server_frontend.online_in_game(pc):

@@ -117,7 +117,8 @@ class Service:
             return
         # The classifier returns fixed, non-personal summaries only. Never send
         # raw monitor logs, which can include paths, player info and error data.
-        handler = {"session": self._alerts.session, "status": self._alerts.status, "log": self._alerts.log}[event]
+        handler = {"session": self._alerts.session, "status": self._alerts.status,
+                   "log": self._alerts.log, "performance": self._alerts.performance}[event]
         for message in handler(value):
             if len(self._pending) >= 12:
                 self._pending.popleft()

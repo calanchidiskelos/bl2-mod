@@ -109,6 +109,103 @@ class ReviveTests(unittest.TestCase):
                         ShouldCrouch=Mock(),UnCrouch=Mock(),UndoForceCrouch=Mock())
         return pc.Pawn
 
+    def fight(self):
+        self.update()
+        p = self.player()
+        pc,world,pri = p.Controller,p.WorldInfo,p.PlayerReplicationInfo
+        world.GRI = SimpleNamespace(ActiveDuels=[],PotentialDuels=[])
+        game = world.Game = SimpleNamespace(TravelCountdownTime=0.,TravelPostCountdownTime=0.)
+        pc.bReturningToMenu = pc.bCinematicMode = False
+        p.InjuredState = pri.InjuredState = 2
+        p.bCausePlayerDeath = pri.bIsSaving = False
+        p.InjuredPreDeathState = 0
+        pri.bSaveGameLoaded = True
+        p.GetStateName = lambda:"Injured"
+        p.KilledEnemy = Mock()
+        self.mod.on_targeted(p)
+        enemy = Actor("WillowAIPawn",world,IsEnemy=lambda a:a==p,GetHealth=lambda:0.)
+        return p,game,SimpleNamespace(Killer=pc,KilledPawn=enemy,DamageType="DamageOverTime")
+
+    def test_missing_elemental_credit_notifies_only_after_two_matching_authority_events(self):
+        p,g,a = self.fight()
+        self.mod.dying_enemy(a.KilledPawn,a.Killer)
+        self.update(elapsed=.03)
+        self.mod.confirmed_kill(g,a)
+        self.update(elapsed=.07)
+        p.KilledEnemy.assert_not_called()
+        self.assertIn("Second Wind",self.update(elapsed=.07))
+        self.mod.dying_enemy(a.KilledPawn,a.Killer)
+        self.mod.confirmed_kill(g,a)
+        self.update(elapsed=.17)
+        p.KilledEnemy.assert_called_once_with(a.KilledPawn)
+
+    def test_cancelled_death_cannot_mask_a_real_kill_in_a_burst(self):
+        p,g,a = self.fight()
+        cancelled = Actor("WillowAIPawn",p.WorldInfo,IsEnemy=lambda other:True)
+        self.mod.dying_enemy(cancelled,a.Killer)
+        self.mod.dying_enemy(a.KilledPawn,a.Killer)
+        self.mod.confirmed_kill(g,a)
+        self.mod.dying_enemy(cancelled,a.Killer)
+        self.update(elapsed=.15)
+        p.KilledEnemy.assert_called_once_with(a.KilledPawn)
+
+    def test_native_recovery_called_inside_credit_does_not_reapply_modifiers(self):
+        p,g,a = self.fight()
+        def native(enemy):
+            p.InjuredState = 0
+            self.mod.on_recovered(p)
+        p.KilledEnemy.side_effect = native
+        self.mod.dying_enemy(a.KilledPawn,a.Killer)
+        self.mod.confirmed_kill(g,a)
+        self.assertIn("confermato",self.update(elapsed=.15))
+        self.assertFalse(self.mod._injuries)
+        self.assertFalse(p.GroundSpeedModifierStack)
+
+    def test_shared_xp_friendly_or_different_killer_never_recovers(self):
+        p,g,a = self.fight()
+        self.mod.confirmed_kill(g,a)
+        self.update(elapsed=.16)
+        self.mod.dying_enemy(a.KilledPawn,a.Killer)
+        other = self.player()
+        self.mod.confirmed_kill(g,SimpleNamespace(KilledPawn=a.KilledPawn,Killer=other.Controller))
+        self.mod.confirmed_kill(g,SimpleNamespace(KilledPawn=other,Killer=a.Killer))
+        self.update(elapsed=.18)
+        self.update(elapsed=.6)
+        a.KilledPawn.IsEnemy = lambda p:False
+        self.mod.dying_enemy(a.KilledPawn,a.Killer)
+        self.mod.confirmed_kill(g,a)
+        self.update(elapsed=.16)
+        p.KilledEnemy.assert_not_called()
+
+    def test_never_repeat_native_kill_or_second_wind(self):
+        p,g,a = self.fight()
+        self.mod.dying_enemy(a.KilledPawn,a.Killer)
+        self.mod.wind_started(p,a.KilledPawn)
+        self.mod.confirmed_kill(g,a)
+        self.update(elapsed=.14)
+        self.mod.dying_enemy(a.KilledPawn,a.Killer)
+        self.mod.confirmed_kill(g,a)
+        self.mod.wind_started(p)
+        self.update(elapsed=.14)
+        p.KilledEnemy.assert_not_called()
+
+    def test_credit_never_crosses_assist_travel_duel_respawn_or_timeout(self):
+        for name in ("assist","travel","duel","respawn","timeout","destroyed","alive","disabled","stance"):
+            with self.subTest(reason=name):
+                p,g,a = self.fight()
+                self.mod.dying_enemy(a.KilledPawn,a.Killer)
+                self.mod.confirmed_kill(g,a)
+                if name=="assist": p.bBeingRevived = True
+                if name=="travel": g.TravelCountdownTime = 4.
+                if name=="duel": p.WorldInfo.GRI.ActiveDuels = [1]
+                if name=="respawn": p.InjuredDeadState = 1
+                if name=="destroyed": a.KilledPawn.bDeleteMe = True
+                if name=="alive": a.KilledPawn.GetHealth = lambda:10.
+                if name=="stance": p.GetStateName = lambda:"Walking"
+                self.update(enabled=name!="disabled",elapsed=.6 if name=="timeout" else .18)
+                p.KilledEnemy.assert_not_called()
+                self.mod.on_recovered(p)
+
     def test_one_native_request_per_injury_and_player_even_if_headroom_is_blocked(self):
         self.update()
         pawn,other = self.player(),self.player(False)

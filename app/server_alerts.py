@@ -4,6 +4,10 @@ from time import monotonic
 
 
 _HEADER = "BL2 Mod Server\n"
+_LOAD_WARNING = ("Sovraccarico persistente dell’host per almeno 30 secondi. "
+                 "Controlla i fotogrammi lenti in Prestazioni.")
+_LOAD_CLEAR = "Fluidità dell’host tornata stabile da almeno 30 secondi."
+_LOAD_COOLDOWN = 300.
 _RESTORED = "Mod ripristinate dopo il cambio mappa. "
 _IN_GAME = re.compile(r"(Solo l’host|[2-6] giocatori) in partita\. (.+?)(?: Compagno più lontano a [0-9]+ unità\.)?")
 _SOLO = "Mod attive. Raduno e viaggio con E in attesa di ospiti."
@@ -160,6 +164,11 @@ class Alerts:
         self._announced = self._map_notice = False
         self._phase, self._since = "", 0.
         self._warned = set()
+        self._game_start = self._clock() if pid else 0.
+        self._sample_end = self._sample_zone = None
+        self._streak = 0
+        self._overloaded = False
+        self._next_alarm = 0.
 
     def stop(self) -> tuple[str, ...]:
         self._reset_game(None)
@@ -183,6 +192,8 @@ class Alerts:
             message = ""
         phase, missing = _state(message)
         now = self._clock()
+        if phase not in ("ready","mods","backup"):
+            self._streak = 0
         if self._phase != phase:
             self._phase, self._since = phase, now
         elapsed = now - self._since
@@ -225,6 +236,53 @@ class Alerts:
                     text += " " + _SUSPENDED[message]
                 notice = text + (" Verifica " + ", ".join(missing) + "." if missing else "")
         return (_HEADER + notice,) if notice else ()
+
+    def performance(self, report) -> tuple[str, ...]:
+        """Count fresh ten-second windows, never UI polls or worker delays."""
+        if (not self._pid or self._phase not in ("ready","mods","backup")
+                or type(report) is not dict):
+            self._streak = 0
+            return ()
+        now = self._clock()
+        end = report.get("end")
+        if type(end) in (int,float) and end==self._sample_end:
+            return ()  # The previous heartbeat can be visible until the next write.
+        if (type(end) not in (int,float) or not self._game_start<=end<=now
+                or now-end>12):
+            self._streak = 0
+            return ()
+        if self._sample_end is not None and end<=self._sample_end:
+            return ()
+        zone,pressure,fps = report.get("zone"),report.get("pressure"),report.get("fps")
+        slow,hitches = report.get("over33"),report.get("over50")
+        pause = report.get("pause_ms")
+        # A gap, a new level or a suspended observation breaks both series.
+        # Only a real run of healthy frames can clear a previously sent warning.
+        previous,self._sample_end = self._sample_end,end
+        if (type(zone) is not str or not re.fullmatch(r"[A-Za-z0-9_-]{1,80}",zone)
+                or type(pressure) is not int or not 0<=pressure<=2
+                or type(fps) not in (float,int) or not 0<fps<=10000
+                or type(slow) is not int or type(hitches) is not int or not 0<=hitches<=slow<=364
+                or type(pause) not in (int,float) or pause!=0):
+            self._streak = 0
+            return ()
+        if zone!=self._sample_zone or previous is None or not 9.999<=end-previous<=12:
+            self._streak = 0
+        self._sample_zone = zone
+        if pressure==2 and (fps<50 or hitches>=3):
+            self._streak = min(3,max(self._streak,0)+1)
+            if self._streak==3 and not self._overloaded and now>=self._next_alarm:
+                self._overloaded = True
+                self._next_alarm = now+_LOAD_COOLDOWN
+                return (_HEADER+_LOAD_WARNING,)
+        elif pressure==0 and fps>=58 and slow<3:
+            self._streak = max(-3,min(self._streak,0)-1)
+            if self._streak==-3 and self._overloaded:
+                self._overloaded = False
+                return (_HEADER+_LOAD_CLEAR,)
+        else:
+            self._streak = 0
+        return ()
 
     def log(self, message) -> tuple[str, ...]:
         if type(message) is not str or len(message) > 360:

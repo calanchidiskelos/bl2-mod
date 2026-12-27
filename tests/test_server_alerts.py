@@ -41,6 +41,105 @@ class AlertTests(unittest.TestCase):
             self.assertNotIn("7894", item)
         return result
 
+    def observe_load(self, delta=10, **fields):
+        self.time += delta
+        row = dict(end=self.time,zone="PrivateMap_987654",pressure=2,fps=49.,
+                   over33=2,over50=1,pause_ms=0.,message="private identifier")
+        row.update(fields)
+        result = self.alerts.performance(row)
+        self.assertIsInstance(result,tuple)
+        self.assertNotIn("987654",str(result))
+        self.assertNotIn("private",str(result).lower())
+        return result
+
+    def test_late_duplicate_heartbeat_does_not_break_contiguous_windows(self):
+        self.poll(_GROUP)
+        self.assertFalse(self.observe_load(10,end=10))
+        self.assertFalse(self.observe_load(11,end=20))
+        self.assertFalse(self.observe_load(10.2,end=20))
+        self.assertIn("Sovraccarico persistente",self.observe_load(.8,end=30)[0])
+
+    def test_load_uses_distinct_windows_and_recovers_only_after_three_good_windows(self):
+        self.poll(_GROUP)
+        self.assertFalse(self.observe_load())
+        for _ in range(30):
+            self.assertFalse(self.observe_load(0))
+        self.assertFalse(self.observe_load())
+        self.assertIn("Sovraccarico persistente",self.observe_load()[0])
+        for _ in range(60):
+            self.assertFalse(self.observe_load())
+        healthy = dict(pressure=0,fps=58.)
+        self.assertFalse(self.observe_load(**healthy))
+        self.assertFalse(self.observe_load(**healthy))
+        self.assertFalse(self.observe_load(pressure=1,fps=55.))
+        self.assertFalse(self.observe_load(**healthy))
+        self.assertFalse(self.observe_load(**healthy))
+        self.assertIn("tornata stabile",self.observe_load(**healthy)[0])
+        self.assertFalse(self.observe_load(**healthy))
+
+    def test_repeated_hitches_trigger_even_at_high_fps_but_isolated_spikes_do_not(self):
+        self.poll(_SOLO)
+        for _ in range(5):
+            self.assertFalse(self.observe_load(fps=60.,worker_ms=3200.,ping_ms=520))
+            self.assertFalse(self.observe_load(fps=50.,over33=2,over50=2))
+            self.assertFalse(self.observe_load(fps=59.,pressure=1,over33=6,over50=4))
+        hitches = dict(fps=59.,over33=4,over50=3)
+        self.assertFalse(self.observe_load(**hitches))
+        self.assertFalse(self.observe_load(**hitches))
+        self.assertIn("Sovraccarico",self.observe_load(**hitches)[0])
+
+    def test_load_rejects_gaps_map_changes_and_old_or_malformed_samples(self):
+        self.poll(_GROUP)
+        for row in (None,{},[],{"pressure":True},{"fps":float("nan")},{"over33":1000},
+                    {"over50":-1},{"zone":"unsafe/name"},{"over50":3},{"pause_ms":1800},
+                    {"zone":"Different_P"},{"delta":20},{"end":-1},{"end":float("inf")}):
+            with self.subTest(row=row):
+                self.assertFalse(self.observe_load())
+                self.assertFalse(self.observe_load())
+                if row:
+                    self.assertFalse(self.observe_load(**row))
+                else:
+                    self.assertFalse(self.alerts.performance(row))
+                self.assertFalse(self.observe_load())
+                self.assertFalse(self.alerts.performance({}))
+
+    def test_load_pauses_session_replacement_and_replay_cannot_trigger(self):
+        for _ in range(4):
+            self.assertFalse(self.observe_load())
+        self.poll(_SOLO)
+        self.assertFalse(self.observe_load())
+        self.assertFalse(self.observe_load())
+        self.poll(_LOADING)
+        self.poll(_SOLO)
+        self.assertFalse(self.observe_load())
+        self.assertFalse(self.observe_load())
+        self.alerts.session(11)
+        self.poll(_GROUP)
+        self.assertFalse(self.observe_load(0,end=self.time-3))
+        self.assertFalse(self.observe_load())
+        self.assertFalse(self.observe_load())
+        self.assertFalse(self.observe_load(2,end=self.time-1))
+        self.assertFalse(self.observe_load(0,end=self.time-20))
+        self.assertFalse(self.observe_load())
+        self.alerts.stop()
+        self.assertFalse(self.observe_load())
+
+    def test_load_cooldown_never_sends_unmatched_recoveries(self):
+        self.poll(_GROUP)
+        healthy = dict(pressure=0,fps=60.)
+        for message,readings in (("Sovraccarico",{}),("tornata stabile",healthy),
+                                  (None,{}),(None,healthy)):
+            self.assertFalse(self.observe_load(**readings))
+            self.assertFalse(self.observe_load(**readings))
+            result = self.observe_load(**readings)
+            if message:
+                self.assertIn(message,result[0])
+            else:
+                self.assertFalse(result)
+        self.assertFalse(self.observe_load(190))
+        self.assertFalse(self.observe_load())
+        self.assertIn("Sovraccarico",self.observe_load()[0])
+
     def test_only_a_confirmed_game_announces_start(self):
         self.assertFalse(self.alerts.log("BL2 in esecuzione. Verifica nel gioco che la partita sia pronta."))
         for status in ("BL2 in avvio. Attendo il collegamento al menu del gioco.",

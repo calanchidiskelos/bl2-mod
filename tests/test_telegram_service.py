@@ -124,6 +124,42 @@ class TelegramServiceTests(unittest.TestCase):
         self.assertIn("Viaggio con E", self.send.call_args_list[1].args[1])
         self.assertNotIn("Controlla in F8 •", self.send.call_args_list[1].args[1])
 
+    def test_performance_notice_from_monitor_uses_only_anonymous_fixed_text(self):
+        self.load.return_value = self.config
+        self.s = service.Service(self.log,clock=self.clock)
+        self.s.observe("session",2398)
+        host = Mock(pid=2398,job="watch",telegram=self.s,bound=True,message="",candidate="")
+        host.stop.is_set.return_value = False
+        host.link.bound.return_value = True
+        host.link.status.return_value = self.ready
+        for level in (2,2,2,2,0,0,0):
+            self.clock.return_value += 10
+            row = dict(end=self.clock.return_value,zone="PrivateMap_123",pressure=level,
+                       fps=42. if level else 60.,over33=0,over50=0,pause_ms=0,
+                       unexpected=self.config.token)
+            host.performance.poll.return_value = ({},row,[],"")
+            for _ in range(3):
+                server_main.Server.poll(host,refresh=False)
+        self.assertEqual(host.performance.poll.call_count,21)
+        self.assertEqual(host.performance_panel.update.call_count,21)
+        start,warning,clear = self.s._pending
+        self.assertIn("Partita avviata",start)
+        self.assertIn("Sovraccarico",warning)
+        self.assertIn("tornata stabile",clear)
+        for private in ("PrivateMap","2398",self.config.token):
+            self.assertNotIn(private,warning+clear)
+        self.send.assert_not_called()
+
+    def test_performance_not_observed_outside_active_watch(self):
+        for pid,job,stopped in ((None,"watch",False),(34,"check",False),(34,"watch",True)):
+            with self.subTest(pid=pid,job=job,stopped=stopped):
+                host = Mock(pid=pid,job=job,bound=True,message="",candidate="")
+                host.stop.is_set.return_value = stopped
+                host.link.bound.return_value = True
+                host.performance.poll.return_value = ({},{"pressure":2},[],"")
+                server_main.Server.poll(host,refresh=False)
+                host.telegram.observe.assert_not_called()
+
     def test_monitor_failure_still_sent_after_done(self):
         self.pair()
         self.s.observe("session", 30)

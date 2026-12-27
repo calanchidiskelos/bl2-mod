@@ -340,13 +340,17 @@ class Server:
                     self.write("Preferenza di rete non disponibile. Premi Verifica per riprovare.")
             self.public.set(self.public_saved is True)
         # Keep diagnostics independent of pairing, gameplay and Telegram.
+        report = {}
         try:
-            self.performance_panel.update(*self.performance.poll(
-                self.pid, self.link.metrics if self.pid and bound is not None else None))
+            details = self.performance.poll(self.pid, self.link.metrics if self.pid and bound is not None else None)
+            report = details[1]
+            self.performance_panel.update(*details)
         except Exception:
             if not getattr(self,"_performance_error",False):
                 self._performance_error = True
                 self.write("Prestazioni non disponibili. Il monitor continua a funzionare.")
+        if self.pid and self.job == "watch" and not self.stop.is_set():
+            self.telegram.observe("performance", report)
         if not refresh and (bound, message, candidate, network) == (
                 self.bound, self.message, self.candidate, self.network):
             return

@@ -242,6 +242,8 @@ class Runtime:
         self._containers = ContainerLoot(weak)
         self._sharing_seen = set()
         self._next_prune = 0.
+        self._prune_stage = 0
+        self.skip_sweep_at = 0.
         self._next_credit = {}
         self._enemy_drops = EnemyDrops(base=_FARM.loot,fixed=True)
         self._drop_rules = None
@@ -253,6 +255,8 @@ class Runtime:
         self._robot = self._restore_robot = None
         self._next_tick = 0.
         self._cycles = deque(maxlen=32)
+        self._scans = deque(maxlen=32)
+        self.pressure = 0
         self._last = self._result = None
         self._worker = Thread(target=self._run,name="BL2 Mod",daemon=True)
         self._worker.start()
@@ -553,16 +557,28 @@ class Runtime:
             return "Raduno OFF. Vale la regola del gruppo. Le fasi già avviate restano attive."
         return "Se il raduno è ancora in attesa, esci dalla zona e rientra."
 
+    def pump_drops(self,get_pc,sdk,level):
+        return self._enemy_drops.pump(get_pc,sdk,self._active_drops(),level)
+
     def service_loot(self,get_pc):
         if not (self._busy or self._closing or self._stopping or self._interrupt.is_set()):
             # One small batch on the game thread. No full garbage collection
             # or walk of the map. A busy worker may be switching identities.
             now = monotonic()
-            if now>=self._next_prune:
-                self._next_prune = now+4.
-                self._containers.prune(now)
-                self._next_credit = {k:t for k,t in self._next_credit.items() if t>now}
-                self._enemy_drops.prune(self._active_drops())
+            if now>=self._next_prune and not (self.skip_sweep_at and abs(now-self.skip_sweep_at)<.75):
+                # Keep cleanup on the game thread for weak game references.
+                # Under pressure separate the sweeps, still completing all
+                # three every four seconds. Never invoke the engine GC.
+                stage = self._prune_stage if self.pressure else -1
+                if stage in (-1,0):
+                    self._containers.prune(now)
+                if stage in (-1,1):
+                    self._next_credit = {k:t for k,t in self._next_credit.items() if t>now}
+                if stage in (-1,2):
+                    self._enemy_drops.prune(self._active_drops())
+                self._prune_stage = (stage+1)%3
+                self._next_prune = now+(4. if stage<0 else 4./3)
+            self._containers.pressure = self.pressure
             return self._containers.update(get_pc,self._collect_for)
 
     def ammo_reserve(self):
@@ -864,6 +880,12 @@ class Runtime:
         return (self._core.active or self._exit_key or self._dialog_skip or self._party_session is not None
                 or bool(self._session_options) or self._hosting is not None or self.lobby.active)
 
+    def scan_metrics(self,since):
+        recent = [(n,ms) for t,n,ms in tuple(self._scans) if t>=since]
+        if not recent:
+            return {}
+        return dict(pending_groups=recent[-1][0],scan_ms=max(ms for n,ms in recent))
+
     def worker_peak(self,since):
         # A bounded snapshot of completed background polls. These can run in
         # parallel with the game, so do not add this time to the frame cost.
@@ -904,7 +926,13 @@ class Runtime:
                 elif self._role=="solo" and c.gate_active:
                     self._host_gate(data,False)
                 note = self._hosting.backup() or note
+            enemies = getattr(c,"_mods",{}).get("enemies")
+            if enemies is not None and hasattr(type(enemies),"set_pressure"):
+                enemies.set_pressure(self.pressure)
             report = c.poll(data) if c.active else c.report()
+            enemies = getattr(c,"_mods",{}).get("enemies")
+            if enemies is not None and hasattr(type(enemies),"metrics"):
+                self._scans.append((monotonic(),*enemies.metrics()))
             if self._hosting and "Ripristino" in report.gate:
                 # Preserve the warning and do not auto-start this gate again.
                 self._next_gate = float("inf")

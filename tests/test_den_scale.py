@@ -509,6 +509,136 @@ class DenTests(unittest.TestCase):
             self.assertEqual(ds._limits(s,den),(32,1,3,1))
         return second
 
+    def test_global_turns_are_fair_after_delays_and_never_change_fixed_totals(self):
+        s = self.s
+        first, second = s.den, self.two_groups()
+        self.mod.stop()
+        self.mod = ds.DenScale(fixed=True)
+        s.players = 5
+        for den in (first,second):
+            s.memory[den+0x270] = 3
+            self.members(3,den=den)
+        self.scan.return_value = [second,first]
+        self.mod.start(self.steam,2,True)
+        self.assertEqual(self.mod.metrics(),(2,0.))
+        # Discovery order must not monopolize turns. A long delay never
+        # releases accumulated turns in a single poll.
+        for turn,expected in enumerate(((4,3),(4,4),(5,4),(5,5),(6,5),(6,6))):
+            self.advance(90. if turn==0 else 1.)
+            self.assertEqual(self.mod.metrics()[0],1 if turn<5 else 0)
+            for den,active in zip((first,second),expected):
+                self.assertEqual(ds._limits(s,den)[0],16)
+                self.assertEqual(ds._limits(s,den)[3],active)
+                self.members(active,den=den)
+            self.advance(0.)
+            self.assertEqual(tuple(ds._limits(s,d)[3] for d in (first,second)),expected)
+        self.assertEqual(self.mod.metrics(),(0,0.))
+        self.assertEqual(self.mod.stop(),ds._OFF)
+        for d in (first,second):
+            self.assertEqual(ds._limits(s,d),(8,1,3,3))
+
+    def test_pressure_delays_global_and_local_grants_and_recovers_without_bursts(self):
+        s = self.s
+        other = self.two_groups()
+        for level in (-1,True,1.,3,None):
+            with self.assertRaises(ValueError):
+                self.mod.set_pressure(level)
+        for den in s.editable:
+            self.members(1,den=den)
+        self.mod.set_pressure(2)
+        self.advance(0.)
+        self.advance(2.)
+        self.assertEqual(self.mod.metrics()[0],2)
+        self.assertEqual(len(s.writes),2)
+        self.advance(.5)
+        self.assertEqual(ds._limits(s,s.den),(32,2,4,2))
+        self.members(2)
+        self.mod.set_pressure(1)
+        self.advance(1.)
+        self.assertEqual(ds._limits(s,other),(32,1,3,1))
+        self.advance(.5)
+        self.assertEqual(ds._limits(s,other),(32,2,4,2))
+        self.mod.set_pressure(0)
+        self.advance(.5)
+        self.assertEqual(ds._limits(s,s.den)[3],2)
+        self.advance(.5)
+        self.assertEqual(ds._limits(s,s.den)[3],3)
+
+    def test_queued_den_is_rechecked_on_every_poll_and_cannot_grant_after_disable(self):
+        s = self.s
+        other = self.two_groups()
+        for den in s.editable:
+            self.members(1,den=den)
+        self.advance(0.)
+        self.advance()
+        self.assertEqual(self.mod.metrics()[0],1)
+        self.members(2)
+        s.memory[other+0x194] = 0
+        self.advance()
+        self.assertEqual(ds._limits(s,other),s.original)
+        self.assertEqual(ds._limits(s,s.den),(32,3,5,3))
+        self.assertEqual(self.mod.metrics()[0],0)
+        self.members(3)
+        self.advance(.25)
+        self.assertEqual(self.mod.metrics()[0],1)
+        s.memory[s.den+0x20C] = s.actor
+        self.assertEqual(self.advance(.25),ds._STALE)
+        self.assertEqual(ds._limits(s,s.den),s.original)
+        self.assertEqual(self.mod.metrics(),(0,0.))
+
+    def test_worker_discovery_is_bounded_and_restarts_from_a_fresh_table(self):
+        s = self.s
+        s._class_hints = {}
+        windows = []
+        def page(session,kind,*,window):
+            self.assertFalse(session.change)
+            self.assertEqual(kind,ds._DEN)
+            start,end = window
+            self.assertLessEqual(end,session.count)
+            windows.append(window)
+            self.clock.return_value += .03
+            return [s.den] if start <= s.memory[s.den+0x20] < end else []
+        self.scan.side_effect = page
+        self.mod.set_pressure(2)
+        width = (s.count+3)//4
+        with patch.object(ds,"_BLOCK",width):
+            self.mod.start(self.steam,2,True)
+            self.assertEqual(windows,[(s.count-width,s.count)])
+            self.assertEqual(self.mod.metrics(),(0,30.))
+            self.assertFalse(s.writes)
+            self.mod.set_pressure(0)
+            self.advance()
+            self.assertEqual(len(windows),4)
+            self.assertEqual(self.mod.metrics(),(0,90.))
+            self.assertEqual([i for a,b in reversed(windows) for i in range(a,b)],list(range(s.count)))
+            self.assertEqual(ds._limits(s,s.den),(16,1,3,1))
+            self.advance()
+            self.assertEqual(len(windows),4)
+            self.assertEqual(self.mod.metrics(),(0,0.))
+            s.make("Unrelated")
+            self.advance(20.)
+            self.assertEqual(windows[4],(s.count-width,s.count))
+            self.assertIsNotNone(self.mod._scan_until)
+            self.mod.stop()
+            self.assertIsNone(self.mod._scan_until)
+            self.assertEqual(self.mod.metrics(),(0,0.))
+            self.assertEqual(ds._limits(s,s.den),s.original)
+
+    def test_batched_discovery_caps_work_even_without_a_timer_and_rechecks_authority(self):
+        s = self.s
+        s._class_hints = {}
+        self.scan.return_value = []
+        with patch.object(ds,"_BLOCK",1):
+            self.mod.start(self.steam,2,True)
+            self.assertEqual(self.scan.call_count,ds._DISCOVERY_BLOCKS[0])
+            self.mod.set_pressure(2)
+            self.advance()
+            self.assertEqual(self.scan.call_count,ds._DISCOVERY_BLOCKS[0]+ds._DISCOVERY_BLOCKS[2])
+            s.role = "guest"
+            self.advance()
+            self.assertFalse(self.mod.active or s.writes)
+            self.assertIsNone(self.mod._scan_until)
+
     def test_disabled_den_only_restores_its_limits_and_can_return_after_rescan(self):
         s = self.s
         with patch.object(ds,"monotonic",return_value=100.) as clock:

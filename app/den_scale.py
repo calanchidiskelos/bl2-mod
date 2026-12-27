@@ -41,7 +41,11 @@ _BANDITS = {
 }
 _LIMITS = (0x250, 0x1F4, 0x1F8, 0x270)
 _RESCAN = 20.
-_SLOT_INTERVAL = 1.
+_SLOT_DELAYS = (1., 1.5, 2.5)
+_BLOCK = 2048
+# Background worker wall time, not a frame budget. Yield between blocks.
+_DISCOVERY_SECONDS = (.075, .050, .025)
+_DISCOVERY_BLOCKS = (16, 12, 8)
 _MEMBER_LIMIT = 128
 _OFF = "Moltiplicatore disattivato."
 _STALE = "La partita o i gruppi sono cambiati. Riprova in singolo o come host."
@@ -297,7 +301,8 @@ class _Record:
     original: tuple
     applied: list = field(init=False)
     active_base: int = field(init=False)
-    next_slot: float | None = field(default=None, init=False)
+    active_since: float | None = field(default=None, init=False)
+    waiting_since: float | None = field(default=None, init=False)
 
     def __post_init__(self):
         # Track each field separately, including a half-completed resize. The
@@ -316,7 +321,7 @@ class _Record:
         _check(values[:3] == tuple(self.applied[:3]) and values[3] in self.applied[1:3])
         self._active(values[3])
 
-    def target(self, f, multiplier):
+    def target(self, f, multiplier, *, grant=False):
         _check(type(multiplier) is int and 2 <= multiplier <= 7)
         spawned = f.s._uint(self.group.den + f.counter("NumTotalActors"))
         living = f.s._uint(self.group.den + f.counter("NumActiveActors"))
@@ -327,14 +332,12 @@ class _Record:
         budget = max(spawned,total*multiplier)
         active = self.applied[3]
         extra = active - self.active_base
+        now = monotonic()
         if not living or not active:
-            self.next_slot = None
+            self.active_since = None
             extra = 0
-        elif self.next_slot is None:
-            self.next_slot = monotonic()+_SLOT_INTERVAL
-        elif living>=active and spawned<budget and monotonic()>=self.next_slot:
-            # Never bank slots between polls or while BL2 still has room.
-            extra += 1
+        elif self.active_since is None:
+            self.active_since = now
 
         def maximum(base):
             # Preserve zero and keep distinct modes identifiable even at the
@@ -344,6 +347,14 @@ class _Record:
 
         # Only the active mode can earn increments. A calm group cannot
         # pre-fill its entire alert quota before anyone triggers combat.
+        if (self.active_since is not None and living >= active and spawned < budget
+                and active < maximum(self.active_base)):
+            if self.waiting_since is None:
+                self.waiting_since = now
+            if grant:
+                extra += 1
+        else:
+            self.waiting_since = None
         extra = min(extra, maximum(self.active_base)-self.active_base)
         return [budget,min(maximum(normal),normal+extra),min(maximum(threatened),threatened+extra),
                 self.active_base+extra]
@@ -358,10 +369,11 @@ class _Record:
             self.applied[i] = after
         _check(written and count.value == 4 and s._uint(target) == after)
 
-    def update(self, f, player, multiplier):
+    def update(self, f, player, multiplier, *, grant):
         self.verify(f.s)
         previous = self.applied[3]
-        for i, after in enumerate(self.target(f,multiplier)):
+        target = self.target(f,multiplier,grant=grant)
+        for i, after in enumerate(target):
             if self.applied[i] == after:
                 continue
             _check(live.authority(f.s) == player)
@@ -369,9 +381,12 @@ class _Record:
                 after = self.target(f,multiplier)[0]
             self._write(f,i,after)
         self.verify(f.s)
-        if self.applied[3]>previous:
-            # Schedule from the confirmed write, even after a long discovery.
-            self.next_slot = monotonic()+_SLOT_INTERVAL
+        if grant and target[3]>previous:
+            # Only our confirmed writes start a cooldown, not BL2 threat changes.
+            self.waiting_since = None
+            self.active_since = monotonic()
+            return True
+        return False
 
     def restore(self, f):
         # During a partial transition an old active quota can still be valid
@@ -395,14 +410,38 @@ class DenScale:
     def __init__(self, *, fixed=False):
         self._fixed = fixed
         self._lock = threading.RLock()
+        self._pressure = 0
         self._reset()
 
     def _reset(self):
         self._owner = self._folder = self._player = None
         self._records = {}
         self._scan_at = 0.
+        self._scan_until = None
+        self._last_slot = None
+        self._metrics = (0, 0.)
         self._scale = 1
         self._randomize = False
+
+    def set_pressure(self, level):
+        """Pace extra slots only, without changing the encounter total."""
+        if type(level) is not int or not 0 <= level < len(_SLOT_DELAYS):
+            raise ValueError("Livello di carico non valido.")
+        self._pressure = level
+
+    def metrics(self):
+        """Immutable snapshot of waiting full groups and discovery time in ms."""
+        return self._metrics
+
+    def _choose(self):
+        """One shared turn for the oldest full den. No catch-up after a stall."""
+        now = monotonic()
+        delay = _SLOT_DELAYS[self._pressure]
+        if self._last_slot is not None and now-self._last_slot < delay:
+            return None
+        eligible = (r for r in self._records.values() if r.waiting_since is not None
+                    and r.active_since is not None and now-r.active_since >= delay)
+        return min(eligible, key=lambda r:(r.waiting_since, r.group.index), default=None)
 
     @property
     def active(self):
@@ -431,16 +470,38 @@ class DenScale:
             except live._ERRORS as exc:
                 return str(exc) if isinstance(exc, PatchError) else _STALE
 
+    def _discover(self, s, started):
+        # The standalone desktop tool uses its normal single-handle snapshot.
+        # In BL2, work backwards from the newest slots. Carry only an index
+        # across polls. Each new handle supplies a fresh, verified table.
+        if not hasattr(s, "_class_hints"):
+            yield from objects.instances(s, _DEN)
+            self._scan_at = monotonic() + _RESCAN
+            return
+        if self._scan_until is None:
+            self._scan_until = s.count
+            self._scan_at = started + _RESCAN
+        end = min(self._scan_until, s.count)
+        level = self._pressure
+        deadline = started + _DISCOVERY_SECONDS[level]
+        for _ in range(_DISCOVERY_BLOCKS[level]):
+            first = max(0, end - _BLOCK)
+            yield from objects.instances(s, _DEN, window=(first, end))
+            self._scan_until = end = first or None
+            if end is None or monotonic() >= deadline:
+                break
+
     def _scan(self, s, multiplier):
         _check(_process(s) == self._owner and live.authority(s) == self._player)
         # A full discovery pass walks all loaded objects. Recheck the small
         # set of already scaled groups every poll, but space out discovery.
-        discover = monotonic() >= self._scan_at
+        discover = self._scan_until is not None or monotonic() >= self._scan_at
         if not discover and not self._records:
-            return []
+            return [], None, 0.
         f = _Fields(s)
         pending = []
         removed = {}
+        scan_ms = 0.
         for record in self._records.values():
             group = record.group
             if group.removed(s):
@@ -451,10 +512,13 @@ class DenScale:
             enabled = f.flag(group.den,"PopulationOpportunity","IsEnabled")
             _check(group == _group(f, group.den, self._player, self._randomize, enabled=enabled))
             record.verify(s)
+            if not enabled:
+                record.waiting_since = None
             if not enabled or record.applied != record.target(f,multiplier):
                 pending.append(record)
         if discover:
-            for den in objects.instances(s, _DEN):
+            started = monotonic()
+            for den in self._discover(s, started):
                 if den in self._records:
                     continue
                 try:
@@ -464,11 +528,14 @@ class DenScale:
                     pending.append(_Record(group, _baseline(f, group)))
                 except PatchError:
                     continue  # Ignore the entire group if even one option is ambiguous.
-            self._scan_at = monotonic() + _RESCAN
+            scan_ms = round(max(0., monotonic()-started)*1000, 2)
         _check(live.authority(s) == self._player)
         for den in removed.values():
             del self._records[den]
-        return pending
+        selected = self._choose()
+        if selected is not None and selected not in pending:
+            pending.append(selected)
+        return pending, selected, scan_ms
 
     def tick(self, steam):
         with self._lock:
@@ -479,7 +546,7 @@ class DenScale:
                        and steam.get("build") == "9218157" and steam.get("status") == "running")
                 with live._session(self._folder) as s:
                     multiplier = live.group_multiplier(self._scale,live.party_size(s,self._player),fixed=self._fixed)
-                    pending = self._scan(s,multiplier)
+                    pending, selected, scan_ms = self._scan(s,multiplier)
                 if pending:
                     with live._session(self._folder, change=True) as s:
                         _check(_process(s) == self._owner and live.authority(s) == self._player)
@@ -513,8 +580,10 @@ class DenScale:
                                        (*record.original[:3],record.active_base), _INCOMPLETE)
                                 del self._records[den]
                                 continue
-                            record.update(f,self._player,multiplier)
+                            if record.update(f,self._player,multiplier,grant=record is selected):
+                                self._last_slot = record.active_since
                         _check(live.authority(s) == self._player)
+                self._metrics = (sum(r.waiting_since is not None for r in self._records.values()), scan_ms)
                 if not self._records:
                     return f"×{multiplier} · In attesa di gruppi comuni compatibili. Nessuna modifica."
                 base = sum(r.original[0] for r in self._records.values())

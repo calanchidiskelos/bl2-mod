@@ -2,9 +2,9 @@
 
 Menu interno sperimentale per **Borderlands 2 su Steam, Windows, build 9218157**. Sul PC che ospita la partita usa **BL2 Mod Server 0.8.46**. Per l’installazione standard sul PC di gioco resta disponibile la **0.8.11**. Le due versioni hanno strumenti di aggiornamento separati.
 
-## SDK BL2 Mod · anteprima 0.9.2
+## SDK BL2 Mod · anteprima 0.9.3
 
-Il Monitor 0.9.2 richiede **cinque posti totali**, con quattro ospiti nella squadra principale e l’host in una squadra separata. La versione stabile servita dall’Updater resta la 0.8.46. Le indicazioni sul profilo a cinque posti e sul driver si riferiscono all’anteprima.
+Il Monitor 0.9.3 richiede **cinque posti totali**, con quattro ospiti nella squadra principale e l’host in una squadra separata. La versione stabile servita dall’Updater resta la 0.8.46. Le indicazioni sul profilo a cinque posti e sul driver si riferiscono all’anteprima.
 
 Il [driver nativo](native/SDK.md) gestisce le registrazioni delle mod e la consegna ai gestori. UnrealSDK fornisce ancora le chiamate sincrone del motore, la console interna e gli oggetti di gioco. Per abilitare il driver sul server, estrai la [console 0.3.0](native/README.md) in `%LOCALAPPDATA%\Programs\BL2 Mod\Indipendente\0.3.0` prima di avviare il gioco. Il server controlla l’hash della DLL a 32 bit. Se manca o non è valida, conserva il collegamento precedente. Cerca **Driver nativo 1 attivo** nel registro di gioco per verificare il caricamento.
 
@@ -16,11 +16,23 @@ Il [driver nativo](native/SDK.md) gestisce le registrazioni delle mod e la conse
 
 ### Prestazioni in cooperativa
 
+Nell’anteprima 0.9.3 apri **Prestazioni** per confrontare gli ultimi campioni. Il grafico mostra FPS, massimi e P99. Il P99 è la durata entro cui si è concluso il 99% dei fotogrammi, arrotondata al mezzo millisecondo superiore. **Rete e mod** mostra il ping per posto anonimo e la differenza assoluta rispetto al campione precedente. Il trattino indica una misura assente. La variazione tra due letture non misura la perdita di pacchetti. I nomi degli ospiti e gli indirizzi restano fuori dal registro.
+
+Il server valuta il carico ogni secondo. Sotto 58 FPS o con almeno tre fotogrammi oltre 33 ms in un secondo riduce il lavoro differibile. Sotto 50 FPS o con almeno tre fotogrammi oltre 50 ms applica il livello più prudente. Attende due rilevazioni consecutive prima di salire e cinque per scendere di un livello. Le verifiche di accesso, le rianimazioni e i viaggi continuano. Il Monitor registra anche le pause da 1,5 secondi nella stessa mappa durante il campionamento, separandole dalle misure dei normali fotogrammi.
+
+Durante le uccisioni simultanee il server distribuisce i tiri generici di risorse extra su più fotogrammi. In base al carico usa 3, 2 o 1 tiri per fotogramma. La coda ha 36 posti. Quando è piena la mod esegue i tiri immediatamente. I bonus ancora in coda scadono dopo 3 secondi o se cambia il gruppo, la mappa o la regola. I rilasci originali e i tiri dell’equipaggiamento restano immediati. Nessun oggetto a terra viene eliminato dalla pulizia.
+
+Con il bot già collegato, Telegram avvisa dopo tre finestre consecutive da dieci secondi con sovraccarico confermato. Invia il rientro dopo altre tre finestre sane. Tra due nuovi allarmi passano almeno cinque minuti. Le prove locali del bot usano un destinatario simulato.
+
+**Second Wind** verifica che BL2 attribuisca al giocatore a terra sia la morte di un nemico ostile sia l’uccisione, anche da danno elementale. Se manca la notifica al personaggio dopo 120 ms, la mod prova a richiamare una sola volta il gestore del gioco, entro mezzo secondo e solo se personaggio, mappa e bersaglio sono ancora validi. I PE condivisi da soli non autorizzano il recupero. Non riscrive salute, scudo o conto alla rovescia. Se il gioco ha già notificato l’uccisione o manca il credito personale, non ripete gli effetti.
+
 La raccolta esamina una volta l’elenco dei compagni per selezionare i candidati. Prima di assegnare una risorsa verifica nuovamente che il destinatario sia ancora presente. I controlli periodici di distanza e rete avvengono in momenti diversi dopo il primo controllo. Durante la ricerca degli oggetti il processo in background può leggere insieme campi vicini, conservando le verifiche individuali prima dell’uso.
 
 Nel registro di **Prestazioni**, «monitor» misura il controllo di sessione sul thread di gioco. Il tempo «background» è la durata di un ciclo separato e non misura la durata di un fotogramma. Il ping riportato è quello più alto tra gli ospiti. Un valore alto può riguardare un solo collegamento.
 
 ### Pulizia automatica della memoria
+
+La 0.9.3 suddivide i controlli delle cache in tre passaggi sotto carico. Se tre picchi oltre 33 ms si ripetono a un minuto di distanza nella stessa mappa, evita di eseguire questa pulizia nei 750 ms prima e dopo il successivo picco previsto. La ricorrenza non identifica automaticamente la causa. Il timer di pulizia di BL2 e i file originali del gioco restano invariati.
 
 Durante la partita la mod libera gradualmente i dati scaduti dei comandi di teleport, i riferimenti deboli ai nemici scomparsi e i promemoria scaduti della raccolta. Conserva gli arrivi in corso, le prenotazioni valide, le protezioni contro i premi doppi e i dati necessari ai ripristini. La pulizia riguarda la memoria privata delle mod. Non rimuove oggetti dalla mappa, non anticipa la scadenza delle risorse di BL2 e non forza una raccolta globale della memoria.
 
@@ -164,11 +176,11 @@ In **Strage di banditi**, se attivi il raduno dopo un ingresso rifiutato, BL2 Mo
 | 4 | ×2 | 2 |
 | 5 | ×2 | 2 |
 
-Il profilo Server 0.9.2 conta anche l’host. I moltiplicatori di nemici e bottino compatibili restano entrambi a ×2, indipendentemente dal numero di ospiti. Il gioco può già variare i valori di partenza. Se raddoppiano sia i nemici sia le risorse per ciascuno, si possono ottenere quattro volte le risorse complessive. Il totale comprende il rilascio normale. Il bonus di rarità per salute resta separato. Gli oggetti di missione sono esclusi.
+Il profilo Server 0.9.3 conta anche l’host. I moltiplicatori di nemici e bottino compatibili restano entrambi a ×2, indipendentemente dal numero di ospiti. Il gioco può già variare i valori di partenza. Se raddoppiano sia i nemici sia le risorse per ciascuno, si possono ottenere quattro volte le risorse complessive. Il totale comprende il rilascio normale. Il bonus di rarità per salute resta separato. Gli oggetti di missione sono esclusi.
 
 La mod applica il moltiplicatore agli incontri comuni riconosciuti, anche misti con Badass. Esclude boss, unici e incontri di missione riconosciuti. Il gioco può limitare i nemici simultanei, gli spazi delle casse e le rarità disponibili al livello corrente. Aumentare sia i nemici sia le estrazioni può generare molto bottino e ridurre le prestazioni.
 
-**Rinforzi graduali sul server.** Il moltiplicatore aumenta il limite totale di ciascun gruppo compatibile. La quota di nemici simultanei parte da quella di BL2. A gruppo attivo e con i posti occupati, la mod apre al massimo un posto aggiuntivo per controllo, a distanza di almeno un secondo. Un controllo in ritardo non accumula posti arretrati. BL2 conserva le proprie ondate, i passaggi fra calma e allerta e la scelta dei punti di comparsa. Più gruppi possono attivarsi insieme.
+**Rinforzi graduali sul server.** Il moltiplicatore aumenta il limite totale di ciascun gruppo compatibile. La quota di nemici simultanei parte da quella di BL2. A gruppo attivo e con i posti occupati, la mod apre al massimo un posto aggiuntivo per controllo, a distanza di almeno un secondo. Un controllo in ritardo non accumula posti arretrati. BL2 conserva le proprie ondate, i passaggi fra calma e allerta e la scelta dei punti di comparsa. Le ondate del gioco possono ancora iniziare insieme. Nella 0.9.3 la mod distribuisce i posti extra fra i gruppi in attesa, al massimo uno ogni 1, 1,5 o 2,5 secondi in base al carico. La ricerca dei nuovi gruppi in gioco procede a blocchi e può richiedere più cicli.
 
 Durante un cambio mappa, **IN ATTESA** indica che BL2 Mod aspetta la nuova zona per un massimo di un minuto. Il pannello mostra **PARZIALE** quando una funzione è inattiva e indica quale. In quel caso controlla il resoconto prima di spegnere e riaccendere la mod. Se il ripristino risulta incompleto, riavvia BL2.
 

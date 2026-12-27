@@ -1,8 +1,9 @@
 """Multiply actual ordinary resource drops, keeping gear and quest items separate."""
-from collections import OrderedDict
+from collections import OrderedDict, deque
 from copy import copy
 from math import cos, isfinite, sin
 from random import choice, random
+from time import monotonic
 from typing import NamedTuple
 
 import auto_collect
@@ -72,10 +73,15 @@ def _eligible_actor(pawn,world):
 
 def _roster(pawn,pc,identity,count,base,fixed):
     """Check the current multiplier and keep identities across the native drop."""
+    if _eligible_actor(pawn,pc.WorldInfo):
+        return _party(pc,identity,count,base,fixed)
+
+
+def _party(pc,identity,count,base,fixed):
+    """A delayed resource can outlive the corpse, but never its host or party."""
     world = pc.WorldInfo
     if (world is None or world.NetMode not in (0,2) or type(count) is not int or not 2<=count<=7
             or pc.bDeleteMe or pc.Pawn is None or pc.Pawn.bDeleteMe or pc.Pawn.WorldInfo!=world
-            or not _eligible_actor(pawn,world)
             or not world.CommittedPersistentLevel or len(world.PreparingLevelNames)
             or identity!=tuple(map(_address,(pc,pc.Pawn,world,world.CommittedPersistentLevel)))):
         return None
@@ -344,13 +350,16 @@ def _pickups(pc):
     return live
 
 
-def _new_pickups(pc,previous):
+def _new_pickups(pc,previous,inventory=None):
     live = _pickups(pc)
-    if previous is None:
+    if previous is None and inventory is None:
         return ()
-    # BL2 can reorder or replace entries. Compare the entire list by address,
-    # but only read the SDK deletion flag again for potential new drops.
+    # BL2 can reorder or replace entries. Gear rolls need every original
+    # inventory identity, including quest items. Collect those in the same
+    # post-death traversal. Resource-only kills still skip stale flags.
     current = {}
+    if inventory is not None:
+        inventory.size = len(live)
     for pickup in live:
         if pickup is None:
             continue
@@ -361,9 +370,27 @@ def _new_pickups(pc,previous):
             if pickup.bDeleteMe:
                 continue
             raise
-        if key not in previous and not pickup.bDeleteMe:
+        fresh = previous is not None and key not in previous
+        if (not fresh and inventory is None) or pickup.bDeleteMe:
+            continue
+        if inventory is not None:
+            try:
+                inventory.keys.add(_address(pickup.Inventory))
+            except _ERRORS:
+                # Preserve the resource path on an inconclusive gear read.
+                # Gear must re-scan the live list before any equipment draw.
+                inventory.complete = False
+        if fresh:
             current[key] = pickup
     return current.values()
+
+
+class _Inventory:
+    """One synchronous call only. Never retained by the queue."""
+    def __init__(self):
+        self.keys = set()
+        self.size = 0
+        self.complete = True
 
 
 def _grade(item,world,blocked,definitions):
@@ -430,7 +457,8 @@ def _scatter(pawn,items,blocked,offset,known,definitions):
         if not key or key in known or item.Owner is not None:
             continue
         known.add(key)
-        if _grade(item,pawn.WorldInfo,blocked,definitions) is None:
+        if (_grade(item,pawn.WorldInfo,blocked,definitions) is None
+                or item.MissionDenyPickup()):
             continue
         position = copy(pawn.Location)
         position.Z += 20.
@@ -456,11 +484,12 @@ def _bonus_sources(first):
     return _ALWAYS,stock._BIG
 
 
-def _multiply(pawn,pc,sdk,previous,resources,count,blocked,tier):
+def _multiply(pawn,pc,sdk,previous,resources,tier,inventory,budget,rules,roster):
     # Snapshot before creating anything. Our own bonus must never feed back
     # into the multiplier, even if the native list changes on every DropFrom.
+    _,count,_,blocked = rules
     grades,known,definitions = [],set(),{}
-    for pickup in _new_pickups(pc,previous):
+    for pickup in _new_pickups(pc,previous,inventory):
         try:
             grade = _resource(pickup,pawn,resources,blocked,definitions)
             if grade is not None:
@@ -472,7 +501,7 @@ def _multiply(pawn,pc,sdk,previous,resources,count,blocked,tier):
     if not 1<=stage<=100:
         stage = pc.Pawn.GetGameStage()
     if not 1<=stage<=100 or len(grades)>16:
-        return None
+        return None,0
     api = sdk.find_class("WillowGame.ItemPool").ClassDefaultObject
     placed = 0
     for grade,kind in grades:
@@ -488,10 +517,32 @@ def _multiply(pawn,pc,sdk,previous,resources,count,blocked,tier):
     # is the independent bonus, even when the ordinary roll already succeeded.
     # One additional batch per rank, independent of the original rolls.
     target = max(1,len(grades))*count + 1 - len(grades) + tier*(count+1)
+    # Original resources and their direct copies are synchronous. Only
+    # additional draws from the generic supply pools can move to later frames.
+    extra = max(0,target-placed)
+    limit = budget.allow(extra)
+    start = placed
+    placed += _supplies(pawn,pc,sdk,api,stage,blocked,start,known,definitions,limit,True)
+    waiting = 0
+    if limit<extra and placed==start+limit:
+        if budget.defer(pawn,pc,sdk,stage,placed,extra-limit,not limit,known,rules,roster):
+            waiting = extra-limit
+        else:
+            # No safe way to resume later. Honour the original batch now.
+            placed += _supplies(pawn,pc,sdk,api,stage,blocked,placed,known,definitions,
+                                extra-limit,not limit)
+    if inventory is not None:
+        inventory.keys.update(known)
+        inventory.size += placed
+    result = len(grades),placed,target,tier
+    return result,waiting
+
+
+def _supplies(pawn,pc,sdk,api,stage,blocked,offset,known,definitions,limit,first):
     # Resolve the fallback only if ammo fails. Never reuse SDK objects across kills.
     pools = {}
-    first = True
-    while placed<target:
+    placed = 0
+    while placed<limit:
         start = placed
         for name in _bonus_sources(first):
             if name not in pools:
@@ -501,13 +552,113 @@ def _multiply(pawn,pc,sdk,previous,resources,count,blocked,tier):
                 continue
             ok,items = api.SpawnBalancedInventoryFromPool(pool,stage,0,pc,[],None,1.,False)
             if ok and len(items):
-                placed += _scatter(pawn,(items[0],),blocked,placed,known,definitions)
+                placed += _scatter(pawn,(items[0],),blocked,offset+placed,known,definitions)
             if placed>start:
                 break
         if placed==start:
             break
         first = False
-    return len(grades),placed,target,tier
+    return placed
+
+
+# Total generic resource draws available per render interval, across kills.
+# The queue never owns a game actor, inventory, SDK container or borrowed vector.
+_DRAW_LIMITS = (3,2,1)
+_MAX_SLOTS = 36
+_MAX_AGE = 3.
+
+
+class _Batch(NamedTuple):
+    level: object  # weak
+    rules: tuple
+    roster: frozenset
+    xyz: tuple
+    stage: int
+    offset: int
+    remaining: int
+    first: bool
+    known: set
+    expires: float
+
+
+class _Origin(NamedTuple):
+    WorldInfo: object
+    Location: object
+
+
+class _SupplyBudget:
+    def __init__(self):
+        self.left = None  # Synchronous until the first real frame.
+        self.queue = deque()
+        self.waiting = 0
+
+    def allow(self,requested):
+        if self.left is None:
+            return requested
+        granted = min(requested,self.left)
+        self.left -= granted
+        return granted
+
+    def defer(self,pawn,pc,sdk,stage,offset,remaining,first,known,rules,roster):
+        if self.waiting+remaining>_MAX_SLOTS or type(stage) is not int:
+            return False
+        try:
+            current = pc.WorldInfo.CommittedPersistentLevel
+            level = sdk.weak(current)
+            pos = pawn.Location
+            xyz = tuple(float(n) for n in (pos.X,pos.Y,pos.Z))
+            if (not all(map(isfinite,xyz)) or level()!=current
+                    or pc.Pawn.Location is None):
+                return False
+            frozen = (rules[0],rules[1],frozenset(rules[2]),frozenset(rules[3]))
+            batch = _Batch(level,frozen,roster,xyz,stage,offset,remaining,first,known,
+                           monotonic()+_MAX_AGE)
+        except _ERRORS:
+            return False
+        self.waiting += remaining
+        self.queue.append(batch)
+        return True
+
+    def pump(self,get_pc,sdk,rules,level,base,fixed):
+        self.left = _DRAW_LIMITS[level] if type(level) is int and 0<=level<=2 else 1
+        if not self.queue:
+            return 0,""
+        if not rules:
+            cancelled = self.waiting
+            self.waiting = 0
+            self.queue.clear()
+            return 0,f"Regole di rilascio inattive · bonus risorse annullati {cancelled}."
+        batch = self.queue.popleft()
+        self.waiting -= batch.remaining
+        try:
+            pc = get_pc() if rules==batch.rules else None
+            if (pc is None or monotonic()>batch.expires or getattr(pc,"bReturningToMenu",False)
+                    or batch.level()!=pc.WorldInfo.CommittedPersistentLevel
+                    or _party(pc,*rules[:2],base,fixed)!=batch.roster):
+                return self.waiting,f"Bonus risorse scaduti o sessione cambiata · annullati {batch.remaining}."
+            game = getattr(pc.WorldInfo,"Game",None)
+            if getattr(game,"TravelCountdownTime",0) or getattr(game,"TravelPostCountdownTime",0):
+                return self.waiting,f"Cambio mappa · bonus risorse annullati {batch.remaining}."
+            _pickups(pc)  # Also apply the hard list cap to delayed rolls.
+            pos = copy(pc.Pawn.Location)
+            pos.X,pos.Y,pos.Z = batch.xyz
+            origin = _Origin(pc.WorldInfo,pos)
+            api = sdk.find_class("WillowGame.ItemPool").ClassDefaultObject
+            limit = self.allow(batch.remaining)
+            placed = _supplies(origin,pc,sdk,api,batch.stage,rules[3],batch.offset,
+                               batch.known,{},limit,batch.first)
+        except _ERRORS:
+            # An exception can occur after BL2 spawned an item. Never retry an
+            # ambiguous draw. Discard only this batch and report the uncertainty.
+            return self.waiting,f"Bonus risorse non verificati · fino a {batch.remaining}."
+        remaining = batch.remaining-placed
+        if placed<limit:
+            return self.waiting,f"Bonus risorse non disponibili · mancanti {remaining}."
+        if remaining:
+            self.queue.append(batch._replace(first=False,offset=batch.offset+placed,
+                                             remaining=remaining))
+            self.waiting += remaining
+        return self.waiting,""
 
 
 class _GearDraw(NamedTuple):
@@ -624,7 +775,7 @@ def _boss_gear(item,world,blocked):
     return deny() is False if callable(deny) else item.Class.Name=="WillowWeapon"
 
 
-def _equipment_bonus(pawn,pc,sdk,draw,resources=None):
+def _equipment_bonus(pawn,pc,sdk,draw,resources=None,inventory=None):
     blocked = draw.rules[3]
     ratio = draw.health/draw.baseline if draw.baseline else 0.
     target = 1+int(ratio>=5)+int(ratio>=10) if draw.boss else 1
@@ -632,7 +783,13 @@ def _equipment_bonus(pawn,pc,sdk,draw,resources=None):
     placed = 0
     # Never use any native drop as a template. Guard against accidental
     # reuse of a live inventory object, including the just-dropped quest item.
-    known = {_address(p.Inventory) for p in _pickups(pc) if p is not None and not p.bDeleteMe}
+    live = _pickups(pc)
+    if inventory is not None and inventory.complete and len(live)==inventory.size:
+        known = inventory.keys
+    else:
+        # Boss/gear-only death, or native scripts changed the list during
+        # resource creation. Never trust a partial inventory in those cases.
+        known = {_address(p.Inventory) for p in live if p is not None and not p.bDeleteMe}
     api = sdk.find_class("WillowGame.ItemPool").ClassDefaultObject
     for slot in range(target):
         try:
@@ -709,6 +866,11 @@ class EnemyDrops:
         self._session = None
         self._health = {}
         self._awards = OrderedDict()
+        self._supplies = _SupplyBudget()
+
+    def pump(self,get_pc,sdk,rules,level):
+        """Run once per rendered frame on the game thread, outside native drops."""
+        return self._supplies.pump(get_pc,sdk,rules,level,self._base,self._fixed)
 
     def prune(self,rules=None):
         """Game thread only. Retain live award identities even while disabled."""
@@ -852,17 +1014,24 @@ class EnemyDrops:
         if (rules!=original or pc is None or sdk is None
                 or draw and self._awards.get(key) is not owner):
             return
-        identity,count,_,blocked = rules
+        identity,count = rules[:2]
         if _roster(pawn,pc,identity,count,self._base,self._fixed)!=roster:
             self._session = None
             self._health.clear()
             return
-        result = (_multiply(pawn,pc,sdk,previous,resources,count,blocked,tier)
-                  if resources is not None else None)
+        inventory = _Inventory() if draw and resources is not None else None
+        result,waiting = (_multiply(pawn,pc,sdk,previous,resources,tier,
+                                    inventory,self._supplies,rules,roster)
+                          if resources is not None else (None,0))
         if (result or resources is None) and sample and self._session==(identity,roster):
             stage,health = sample
             self._health[stage] = (*self._health.get(stage,())[-14:],health)
         if (draw and self._awards.get(key) is owner and _resolve(owner)==pawn
                 and _roster(pawn,pc,identity,count,self._base,self._fixed)==roster):
-            return _equipment_bonus(pawn,pc,sdk,draw,result)
+            result = _equipment_bonus(pawn,pc,sdk,draw,result,inventory)
+        if waiting:
+            if not isinstance(result,str):
+                normal,placed,target,_ = result
+                result = f"Risorse normali {normal} · aggiunte {placed}/{target}"
+            return result+f" · bonus in coda {waiting}"
         return result
