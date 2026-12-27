@@ -464,7 +464,8 @@ class Session:
         stamp = lobby._identity(pc)[:4]
         if self.identity and self.identity != stamp:
             return _LOST
-        if pc.Pawn is None or pc.Pawn.bDeleteMe or pc.Pawn.Class.Name != "WillowPlayerPawn":
+        pawn = pc.Pawn
+        if pawn is None or pawn.bDeleteMe or pawn.Class.Name != "WillowPlayerPawn":
             self.candidate = None
             return "Attendo che l’host sia in mappa e a piedi."
         digest = server_frontend.character(pc)
@@ -534,7 +535,10 @@ class Session:
         if count == 1:
             self.distance, self.next_distance = "", 0.
         elif now >= self.next_distance:
-            self.distance, self.next_distance = _distance(pc), now+5
+            # Keep both initial readings immediate. If both fall on this frame,
+            # move the next roster scan halfway between network checks.
+            self.distance = _distance(pc)
+            self.next_distance = now + (2.5 if now >= next_network else 5.)
         prefix = ("Mod ripristinate dopo il cambio mappa. "
                   if not off and now < self.restored_until else "")
         if now >= next_network:

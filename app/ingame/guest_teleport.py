@@ -524,6 +524,7 @@ class Guests:
         self._last = {}
         self._lists = {}
         self._orders = {}
+        self._prune_at = 0.
         self._session = None
         self._next = 0.
         self._off_reported = False
@@ -561,11 +562,35 @@ class Guests:
         self.note("confirmed")
         self._reply(pc,owner,reply)
 
+    def _prune(self,session,now):
+        """Drop at most one guest per cache per pass, without looking up any game objects."""
+        self._prune_at = now+.25
+        stale = session is None or self._session is not session
+        if self._last:
+            key = next(iter(self._last))
+            if stale or now>=self._last[key]:
+                del self._last[key]
+        if self._lists:
+            key = next(iter(self._lists))
+            if stale or now>=self._lists[key].expires:
+                del self._lists[key]
+            elif len(self._lists)>1:
+                # A busy queue can restore an older page behind a newer one.
+                self._lists[key] = self._lists.pop(key)
+        if self._orders:
+            key = next(iter(self._orders))
+            if stale or now>=self._orders[key][0]:
+                del self._orders[key]
+
     def service_arrivals(self,get_pc,session):
-        """Read once after replication. Keep scalar identities only, never SDK objects."""
-        if not self._arrivals:
+        """Check arrivals after replication and retire old command data even while idle."""
+        if not (self._arrivals or self._last or self._lists or self._orders):
             return
         now = monotonic()
+        if now>=self._prune_at:
+            self._prune(session,now)
+        if not self._arrivals:
+            return
         for identity,(stamp,due) in tuple(self._arrivals.items()):
             if stamp is session and now<due:
                 continue
@@ -892,7 +917,8 @@ class Guests:
         # Cache only the display order. Authorization uses this fresh scan.
         now = monotonic()
         self._orders = {k:v for k,v in self._orders.items() if v[0]>now and v[1]==job.host}
-        previous = self._orders.get(job.guest)
+        # Move a refreshed entry to the end so idle cleanup sees the oldest first.
+        previous = self._orders.pop(job.guest,None)
         if previous:
             order = previous[2]
             points.sort(key=lambda p:(p.category!="objective",order.get(p.key,len(order))))

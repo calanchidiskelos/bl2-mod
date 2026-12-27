@@ -203,6 +203,21 @@ class HostPresetTests(unittest.TestCase):
         self.assertIn("Mod del gruppo attive", self.client.publish.call_args.args[0])
         self.runtime.request.assert_not_called()
 
+    def test_distance_and_network_refresh_on_separate_polls_after_initial_read(self):
+        distance = self.enterContext(patch.object(mode, "_distance", return_value=" Compagno lontano."))
+        network = self.enterContext(patch.object(mode.server_frontend, "live_mode", return_value="Pubblica online"))
+        self.coop()
+        self.assertEqual((distance.call_count, network.call_count), (1, 1))
+        for step, calls in ((2.5, (2, 1)), (2.5, (2, 2)), (2.5, (3, 2)), (2.5, (3, 3))):
+            self.tick(step)
+            self.assertEqual((distance.call_count, network.call_count), calls)
+            self.assertEqual(self.client.network, "Pubblica online")
+            self.assertIn("Compagno lontano", self.client.publish.call_args.args[0])
+        self.world.Game.NumPlayers = 1
+        self.members.pop()
+        self.tick()
+        self.assertNotIn("Compagno lontano", self.client.publish.call_args.args[0])
+
     def test_network_is_dropped_on_return_to_menu_and_remains_unverified(self):
         with patch.object(mode.server_frontend, "live_mode", return_value="Pubblica online") as read:
             self.coop()

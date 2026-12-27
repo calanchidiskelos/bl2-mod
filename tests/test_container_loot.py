@@ -47,6 +47,29 @@ class Actor:
 
 
 class ContainerLootTests(unittest.TestCase):
+    def test_cleanup_keeps_all_pickups_and_live_reservations_even_when_reordered(self):
+        c = self.collector
+        fail = Mock(side_effect=AssertionError("no SDK calls"))
+        pickups = self.pickups
+        pickups.extend([object(),object()])
+        original = tuple(pickups)
+        c._reserve[1] = (100.,fail,fail,fail,None,None)
+        c._reserve[2] = (40.,fail,fail,fail,None,None)
+        c._unseen.update((1,2))
+        c._last.update((k,(39.,None)) for k in range(20))
+        c._last[45] = (41.,None)
+        c.party._pending.append((fail,"unused",0,1))
+        c.prune(40.)
+        self.assertEqual(len(c._last),5)
+        c.prune(40.)
+        self.assertEqual(list(c._last),[45])
+        self.assertEqual(set(c._reserve),{1})
+        self.assertEqual(c._unseen,{1})
+        self.assertTrue(c.party._pending)
+        self.assertEqual(tuple(pickups),original)
+        self.take.assert_not_called()
+        fail.assert_not_called()
+
     def setUp(self):
         self.now = 50.
         self.enterContext(patch.object(loot, "monotonic", side_effect=lambda: self.now))
@@ -316,6 +339,25 @@ class ContainerLootTests(unittest.TestCase):
             pri.Owner = player.Pawn.Controller = player
             player.PlayerReplicationInfo = player.Pawn.PlayerReplicationInfo = pri
         return controllers[1:]
+
+    def test_one_roster_read_per_sample_and_fresh_membership_before_collection(self):
+        class Roster(list):
+            passes = 0
+            def __iter__(self):
+                self.passes += 1
+                return super().__iter__()
+        self.enterContext(patch.object(party_size,"_host",None))
+        guests = self.team(6)
+        party_size.authorize((self.pc.addr,self.world.addr,self.world.GRI.addr),6)
+        roster = Roster(self.world.GRI.PRIArray)
+        self.world.GRI.PRIArray = roster
+        sample = loot._sample(self.pc)
+        self.assertEqual([p for p,_ in sample[0]],[self.pc,*guests])
+        self.assertEqual(roster.passes,1)
+        departing,guest_id = sample[0][-1]
+        roster.pop()
+        self.assertIsNone(loot._guest(self.pc,guest_id))
+        departing.PickupPickupable.assert_not_called()
 
     def test_distant_batch_reads_each_player_and_pickup_xyz_only_once(self):
         with patch.object(party_size,"_host",None):

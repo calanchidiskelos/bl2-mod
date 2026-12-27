@@ -25,10 +25,15 @@ def respawning(owner,pawn):
 
 def guest_pawn(pc,identity):
     """Resolve a live teammate by (PRI, controller, pawn) on a verified host."""
+    pri = next((p for p in pc.WorldInfo.GRI.PRIArray if _matches(p,identity[0])),None)
+    return member_pawn(pc,identity,pri)
+
+
+def member_pawn(pc,identity,pri):
+    """Validate a member from the current synchronous roster pass only."""
     player,owner,actor = identity
     world = pc.WorldInfo
-    pri = next((p for p in world.GRI.PRIArray if _matches(p,player)),None)
-    if (pri is None or pri==pc.PlayerReplicationInfo or pri.Class.Name!="WillowPlayerReplicationInfo"
+    if (not _matches(pri,player) or pri==pc.PlayerReplicationInfo or pri.Class.Name!="WillowPlayerReplicationInfo"
             or pri.WorldInfo!=world or pri.bDeleteMe or pri.bIsSpectator or pri.bOnlySpectator
             or pri.bBot or pri.bIsInactive or pri.bFromPreviousLevel):
         return None

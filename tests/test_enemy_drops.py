@@ -396,6 +396,79 @@ class EnemyDropTests(unittest.TestCase):
         self.assertTrue(expired.isdisjoint(self.drops._awards))
         self.assertTrue(all(p.addr in self.drops._awards for p in enemies[1::2]))
 
+    def test_idle_prune_keeps_live_award_and_never_reads_or_removes_pickups(self):
+        boss = self.boss()
+        self.boss_drop(boss)
+        self.assertEqual(len(self.pickups),1)
+        ground = tuple(self.pickups)
+        self.drops._health[14] = (100.,)*3
+        with patch.object(self.pc,"GetWillowGlobals",side_effect=AssertionError):
+            self.drops.prune(self.rules)
+            self.assertEqual(self.drops._health[14],(100.,)*3)
+            self.drops.prune()
+            self.assertFalse(self.drops._health)
+            self.assertIsNone(self.drops._session)
+        self.assertIsNone(self.boss_drop(boss))
+        self.roll.assert_not_called()
+        self.assertEqual(tuple(self.pickups),ground)
+        self.assertFalse(ground[0].bDeleteMe)
+
+    def test_prune_reclaims_unfinished_calls_and_awards_without_another_kill(self):
+        pawn,boss = self.enemy(),self.boss()
+        self.drops.before(pawn,self.pc,self.sdk,self.rules)
+        self.drops.before(boss,self.pc,self.sdk,self.rules)
+        self.assertEqual(len(self.drops._active),2)
+        self.assertIn(boss.addr,self.drops._awards)
+        old = weakref.ref(pawn),weakref.ref(boss)
+        del pawn,boss
+        self.assertTrue(all(ref() is None for ref in old))
+        self.drops.prune(self.rules)
+        self.assertFalse(self.drops._active)
+        self.assertFalse(self.drops._awards)
+        self.roll.assert_not_called()
+        self.spawn.assert_not_called()
+
+    def test_prune_budget_and_uncertain_references(self):
+        dead = Mock(return_value=None)
+        transient = Mock(side_effect=RuntimeError("loading"))
+        gone = Mock(side_effect=ReferenceError)
+        self.drops._awards.update({1:transient,2:gone})
+        self.drops._awards.update((100+i,dead) for i in range(d._PRUNE_AWARDS*2))
+        self.drops.prune()
+        self.assertEqual(dead.call_count,d._PRUNE_AWARDS-2)
+        self.assertIn(1,self.drops._awards)
+        self.assertNotIn(2,self.drops._awards)
+        self.drops.prune()
+        self.drops.prune()
+        self.assertEqual(list(self.drops._awards),[1])
+
+    def test_prune_retains_rollback_until_the_matching_native_call_finishes(self):
+        pawn = self.enemy()
+        original = snapshot(pawn)
+        self.drops.before(pawn,self.pc,self.sdk,self.rules)
+        self.assertEqual(len(pawn.ItemPoolList),len(original)+1)
+        foreign = self.enemy()
+        foreign.addr = pawn.addr
+        foreign.ItemPoolList = list(pawn.ItemPoolList)
+        before = snapshot(foreign)
+        self.drops.prune()
+        self.drops.after(foreign)
+        self.assertEqual(snapshot(foreign),before)
+        self.assertIn(pawn.addr,self.drops._active)
+        self.drops.after(pawn)
+        self.assertEqual(snapshot(pawn),original)
+
+    def test_nested_drop_limit_refuses_extra_edits_and_preserves_all_restores(self):
+        pawns = [self.enemy() for _ in range(d._MAX_PENDING+1)]
+        originals = [snapshot(pawn) for pawn in pawns]
+        for pawn in pawns:
+            self.drops.before(pawn,self.pc,self.sdk,self.rules)
+        self.assertEqual(len(self.drops._active),d._MAX_PENDING)
+        self.assertEqual(snapshot(pawns[-1]),originals[-1])
+        for pawn in pawns:
+            self.drops.after(pawn)
+        self.assertEqual([snapshot(pawn) for pawn in pawns],originals)
+
     def test_boss_bonus_cancelled_by_rule_party_or_map_change_after_native_drop(self):
         for mode in ("rules","party","map"):
             with self.subTest(mode=mode):

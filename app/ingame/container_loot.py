@@ -4,7 +4,7 @@ from math import isfinite
 from time import monotonic
 
 import auto_collect
-from .coop import guest_pawn, valid_size
+from .coop import guest_pawn, member_pawn, valid_size
 
 
 _INTERVAL = .20
@@ -86,8 +86,12 @@ def _roster(host):
         return ()
     players = getattr(getattr(world,"GRI",None),"PRIArray",())
     local = getattr(host,"PlayerReplicationInfo",None)
-    if (local is None or not valid_size(host,len(players)) or local not in players
-            or any(p is None for p in players)
+    count = len(players)
+    if local is None or not valid_size(host,count):
+        return ()
+    # Cross the SDK boundary once, only after validating the maximum length.
+    players = tuple(players)
+    if (len(players)!=count or local not in players or any(p is None for p in players)
             or len({p._get_address() for p in players})!=len(players)
             or local.Owner!=host or local.WorldInfo!=world or local.bDeleteMe
             or host.Pawn.Controller!=host or host.Pawn.PlayerReplicationInfo!=local):
@@ -95,8 +99,8 @@ def _roster(host):
     return players
 
 
-def _guest(host,identity):
-    pawn = guest_pawn(host,identity)
+def _guest(host,identity,*,member=None):
+    pawn = guest_pawn(host,identity) if member is None else member_pawn(host,identity,member)
     if pawn is None:
         return None
     pri = pawn.PlayerReplicationInfo
@@ -108,15 +112,20 @@ def _guest(host,identity):
 def _collectors(host):
     """Short-lived game-thread references. Refresh after each native pickup."""
     collectors = [(host,None)]
-    for pri in _roster(host):
-        if pri==host.PlayerReplicationInfo:
+    roster = _roster(host)
+    if not roster:
+        return collectors
+    local = host.PlayerReplicationInfo
+    for pri in roster:
+        if pri==local:
             continue
         try:
             owner = pri.Owner
-            if owner is None or owner.Pawn is None:
+            pawn = owner.Pawn if owner is not None else None
+            if pawn is None:
                 continue
-            identity = pri._get_address(),owner._get_address(),owner.Pawn._get_address()
-            if _guest(host,identity)==owner:
+            identity = pri._get_address(),owner._get_address(),pawn._get_address()
+            if _guest(host,identity,member=pri)==owner:
                 collectors.append((owner,identity))
         except Exception:
             # A teammate may be leaving or loading their character.
@@ -498,6 +507,21 @@ class ContainerLoot:
         self._checks = self._requests = 0
         self._reported = set()
 
+    def prune(self,now):
+        """Expire only private bookkeeping, never call the game or consume a pickup."""
+        # Rotations are ordered by insertion time. Retire a bounded prefix.
+        for _ in range(min(16,len(self._last))):
+            key = next(iter(self._last))
+            if self._last[key][0]>now:
+                break
+            del self._last[key]
+        # Checking a reserved pack moves it to the end without renewing its
+        # lifetime. Inspect the timestamps, at most 64, without resolving refs.
+        expired = [key for key,row in self._reserve.items() if row[0]<=now]
+        for key in expired:
+            del self._reserve[key]
+            self._unseen.discard(key)
+
     def summary(self,identity):
         if not identity or self._identity!=identity:
             return ""
@@ -588,6 +612,7 @@ class ContainerLoot:
             if not size:
                 self._offset = self._left = 0
                 self._reserve.clear()
+                self._unseen.clear()
                 self._retry.clear()
                 self._last.clear()
                 return

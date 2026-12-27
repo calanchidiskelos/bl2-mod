@@ -742,6 +742,31 @@ class RuntimeTest(unittest.TestCase):
         self.app.service_loot(pc)
         self.app._containers.update.assert_called_with(pc,None)
 
+    def test_idle_cleanup_is_periodic_and_defers_during_worker_actions(self):
+        app = self.app
+        drops = app._enemy_drops = Mock()
+        boxes = app._containers = Mock()
+        app._next_credit = {"expired":12.,"current":15.}
+        app._role = "host"
+        app._drop_rules = rules = ((1,2,3,4),2,{"stock"},set())
+        pc = Mock()
+        with patch.object(rt,"monotonic",return_value=12.) as clock:
+            app.service_loot(pc)
+            self.assertEqual(app._next_credit,{"current":15.})
+            clock.return_value = 15.999
+            app.service_loot(pc)
+            clock.return_value = 16.
+            with patch.object(app,"_busy","farm"):
+                app.service_loot(pc)
+            drops.prune.assert_called_once_with(rules)
+            boxes.prune.assert_called_once_with(12.)
+            app._drop_rules = None
+            app.service_loot(pc)
+            drops.prune.assert_called_with(None)
+            self.assertEqual(drops.prune.call_count,2)
+            self.assertFalse(app._next_credit)
+            pc.assert_not_called()
+
     def test_drops_work_without_collection_but_stop_on_host_loss(self):
         pc,sdk,pawn = Mock(),object(),object()
         self.app._enemy_drops = drops = Mock()

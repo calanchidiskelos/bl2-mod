@@ -1,4 +1,6 @@
 """Bounded read-only queries for data objects in the verified BL2 Steam session."""
+from struct import unpack_from
+
 from deathtrap import PatchError
 
 
@@ -75,6 +77,68 @@ def classes(s):
     return s._bl2_types
 
 
+def _individual(s, entries, first, rows):
+    uint = s._uint
+    for i, obj in enumerate(entries, first):
+        if obj:
+            try:
+                pointer = uint(obj+0x34)
+                if pointer in rows:
+                    rows[pointer].append((i,obj))
+            except PatchError:
+                continue
+
+
+def _clustered(entries):
+    # Sample each block independently. Sparse regions keep the scalar scan.
+    hits = 0
+    for i in range(1,min(len(entries),33)):
+        obj = entries[i]
+        if obj and (obj+0x34)>>10 == (entries[i-1]+0x34)>>10:
+            hits += 1
+    return hits>=8
+
+
+def _scan_local(s, objects, rows):
+    """Batch adjacent class fields for discovery only, never identity checks."""
+    for first in range(0,len(objects),2048):
+        entries = objects[first:first+2048]
+        if not _clustered(entries):
+            _individual(s,entries,first,rows)
+            continue
+        i = 0
+        while i<len(entries):
+            obj = entries[i]
+            if not obj:
+                i += 1
+                continue
+            # Keep each read between two requested fields in the same aligned
+            # 1 KiB block. No unbounded ranges or buffers retained between reads.
+            block = (obj+0x34)>>10
+            end = i+1
+            while end<len(entries) and end-i<16 and (entries[end]+0x34)>>10 == block:
+                end += 1
+            group = entries[i:end]
+            if len(group)==1 or obj<0x10000:
+                _individual(s,group,first+i,rows)
+            else:
+                low,high = min(group),max(group)
+                if (high+0x37)>>10 != block:
+                    _individual(s,group,first+i,rows)
+                    i = end
+                    continue
+                try:
+                    data = s._read(low+0x34,high-low+4)
+                except PatchError:
+                    _individual(s,group,first+i,rows)
+                else:
+                    for index,addr in enumerate(group,first+i):
+                        pointer, = unpack_from("<I",data,addr-low)
+                        if pointer in rows:
+                            rows[pointer].append((index,addr))
+            i = end
+
+
 def instances(s, kind):
     """Snapshot the permitted classes once per handle and recheck each reference before use."""
     types = classes(s)
@@ -83,14 +147,10 @@ def instances(s, kind):
     if not hasattr(s, "_bl2_rows"):
         rows = {ptr: [] for ptr in types.values()}
         objects = s._unpack(f"{s.count}I", s.objects)
-        for i, obj in enumerate(objects):
-            if obj:
-                try:
-                    pointer = s._uint(obj+0x34)
-                    if pointer in rows:
-                        rows[pointer].append((i,obj))
-                except PatchError:
-                    continue
+        if hasattr(s, "_class_hints"):  # Only serialized, in-game read-only sessions.
+            _scan_local(s,objects,rows)
+        else:
+            _individual(s,objects,0,rows)
         s._bl2_rows = rows
     for i, obj in s._bl2_rows[types[kind]]:
         try:

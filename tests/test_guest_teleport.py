@@ -718,6 +718,83 @@ class GuestTravelTests(unittest.TestCase):
             inspect.assert_not_called()
             self.assertFalse(self.tp._arrivals)
 
+    def test_idle_cleanup_drops_expired_commands_without_reading_game_or_sending_chat(self):
+        self.send("!tp list")
+        self.finish(point(800),point(900))
+        self.guest.TeamMessage.reset_mock()
+        inspect = Mock()
+        self.assertTrue(self.tp._last and self.tp._lists and self.tp._orders)
+        self.now += 2.
+        self.tp.service_arrivals(inspect,self.session)
+        self.assertFalse(self.tp._last)
+        self.assertTrue(self.tp._lists and self.tp._orders)
+        self.now += tp._TTL-2.
+        self.tp.service_arrivals(inspect,self.session)
+        self.assertFalse(self.tp._last or self.tp._lists or self.tp._orders)
+        inspect.assert_not_called()
+        self.guest.TeamMessage.assert_not_called()
+        self.guest.TeleportPlayer.assert_not_called()
+
+    def test_idle_cleanup_is_incremental_even_for_an_entire_revoked_session(self):
+        for owner in (self.guest,self.other):
+            self.send("!tp list",owner)
+            self.finish(point(800),point(900))
+        inspect = Mock()
+        replacement = (self.session[0],object())
+        for _ in range(20):
+            self.tp.service_arrivals(inspect,replacement)
+        self.assertEqual((len(self.tp._lists),len(self.tp._orders)),(1,1))
+        self.now += .5
+        self.tp.service_arrivals(inspect,replacement)
+        self.assertFalse(self.tp._last or self.tp._lists or self.tp._orders)
+        inspect.assert_not_called()
+
+    def test_cleanup_keeps_live_order_cooldown_and_in_flight_selection(self):
+        self.send("!tp list")
+        self.finish(point(800),point(900))
+        self.send("!tp list",self.other)
+        self.finish(point(700))
+        self.send("!tp list")
+        self.finish(point(900),point(800))
+        self.now += tp._TTL-2.
+        inspect = Mock()
+        self.tp.service_arrivals(inspect,self.session)
+        self.assertEqual(len(self.tp._orders),1)
+        self.tp.receive(self.get_pc,self.guest,"!tp 1",self.session,lambda job:self.queue.append(job) or True)
+        self.assertEqual(len(self.queue),1)
+        self.now += .5
+        self.tp.service_arrivals(inspect,self.session)
+        submit = Mock()
+        self.tp.receive(self.get_pc,self.guest,"!tp go",self.session,submit)
+        submit.assert_not_called()
+        self.now += 2.
+        self.tp.service_arrivals(inspect,self.session)
+        self.assertFalse(self.tp._last or self.tp._lists or self.tp._orders)
+        self.finish(point(900),point(800))
+        self.assertEqual(tp._xyz(self.guest.Pawn.Location),(800,10,20))
+        self.guest.ClientSetLocation.assert_called_once()
+        inspect.assert_not_called()
+
+    def test_cleanup_preserves_busy_queue_page_and_its_original_expiry(self):
+        self.send("!tp list")
+        self.finish(point(800))
+        self.send("!tp list",self.other)
+        self.finish(point(900))
+        self.now += 2.
+        self.tp.receive(self.get_pc,self.guest,"!tp 1",self.session,lambda _:False)
+        inspect = Mock()
+        self.tp.service_arrivals(inspect,self.session)
+        self.assertEqual(len(self.tp._lists),2)
+        self.now += tp._TTL-4.
+        for _ in range(2):
+            self.tp.service_arrivals(inspect,self.session)
+            self.now += .5
+        self.assertEqual(len(self.tp._lists),1)
+        self.tp.receive(self.get_pc,self.other,"!tp 1",self.session,lambda job:self.queue.append(job) or True)
+        self.finish(point(900))
+        self.other.ClientSetLocation.assert_called_once()
+        inspect.assert_not_called()
+
     def test_normal_chat_and_free_coordinates_are_ignored(self):
         for text in ("ciao","!tp 1 2 3","!tp -1","!tp 1;foo","!tp @altro","!tp 1\n","!tp 99.9",
                      "!tp list 0","!"*500,None,42):

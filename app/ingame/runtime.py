@@ -241,6 +241,7 @@ class Runtime:
         self._guest_result = None
         self._containers = ContainerLoot(weak)
         self._sharing_seen = set()
+        self._next_prune = 0.
         self._next_credit = {}
         self._enemy_drops = EnemyDrops(base=_FARM.loot,fixed=True)
         self._drop_rules = None
@@ -554,6 +555,14 @@ class Runtime:
 
     def service_loot(self,get_pc):
         if not (self._busy or self._closing or self._stopping or self._interrupt.is_set()):
+            # One small batch on the game thread. No full garbage collection
+            # or walk of the map. A busy worker may be switching identities.
+            now = monotonic()
+            if now>=self._next_prune:
+                self._next_prune = now+4.
+                self._containers.prune(now)
+                self._next_credit = {k:t for k,t in self._next_credit.items() if t>now}
+                self._enemy_drops.prune(self._active_drops())
             return self._containers.update(get_pc,self._collect_for)
 
     def ammo_reserve(self):

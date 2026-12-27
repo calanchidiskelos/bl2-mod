@@ -671,14 +671,54 @@ def _equipment_bonus(pawn,pc,sdk,draw,resources=None):
     return note
 
 
+# Each outstanding native call can retain a snapshot of 4096 pickup addresses.
+# Refuse more nesting before editing a row, never evict a live rollback record.
+_MAX_PENDING = 32
+_PRUNE_PENDING = 4
+_PRUNE_AWARDS = 16
+_UNKNOWN_OWNER = object()
+
+
+def _resolve(ref):
+    try:
+        return ref()
+    except ReferenceError:
+        return None
+    except _ERRORS:
+        # An inconclusive SDK read is not evidence that the pawn is gone.
+        return _UNKNOWN_OWNER
+
+
+def _sweep(entries,limit,*,pending=False):
+    for _ in range(min(limit,len(entries))):
+        key = next(iter(entries))
+        ref = entries[key][0] if pending else entries[key]
+        if _resolve(ref) is None:
+            del entries[key]
+        else:
+            entries.move_to_end(key)
+    if not entries:
+        entries.clear()  # Also release the empty dictionary's allocated buckets.
+
+
 class EnemyDrops:
     def __init__(self, *, base=2, fixed=False):
         self._fixed = fixed
         self._base = base
-        self._active = {}
+        self._active = OrderedDict()
         self._session = None
         self._health = {}
         self._awards = OrderedDict()
+
+    def prune(self,rules=None):
+        """Game thread only. Retain live award identities even while disabled."""
+        _sweep(self._active,_PRUNE_PENDING,pending=True)
+        _sweep(self._awards,_PRUNE_AWARDS)
+        # The rolling samples are already bounded to 100 stages × 15 values.
+        # Keep the current map's baseline during a lull in combat.
+        if not rules or (self._session and rules[0]!=self._session[0]):
+            self._session = None
+            self._health.clear()
 
     def before(self,pawn,pc,sdk,rules):
         if not rules or pc is None or pawn is None:
@@ -697,11 +737,19 @@ class EnemyDrops:
             return
         key = _address(pawn)
         if key in self._active:
-            return
+            if _resolve(self._active[key][0]) is not None:
+                return
+            del self._active[key]
+        if len(self._active)>=_MAX_PENDING:
+            _sweep(self._active,_PRUNE_PENDING,pending=True)
+            if len(self._active)>=_MAX_PENDING:
+                return
         if not names:
             return
-        if key in self._awards and self._awards[key]()==pawn:
-            return
+        if key in self._awards:
+            if _resolve(self._awards[key]) is not None:
+                return
+            del self._awards[key]
         boss = _is_boss(pawn)
         vitals = _vitals(pawn)
         draw = _equipment_draw(pawn,pc,self._health,rules,roster,vitals,boss)
@@ -710,14 +758,9 @@ class EnemyDrops:
             # and empty lists. Bosses never enter the resource multiplier.
             # Rotate through weak pointers rather than rechecking the entire
             # map's kill history on every award. The exact pawn was checked above.
-            for _ in range(min(4,len(self._awards))):
-                addr = next(iter(self._awards))
-                if self._awards[addr]() is None:
-                    del self._awards[addr]
-                else:
-                    self._awards.move_to_end(addr)
-            self._awards[key] = sdk.unreal.WeakPointer(pawn)
-            self._active[key] = draw
+            _sweep(self._awards,4)
+            owner = self._awards[key] = sdk.unreal.WeakPointer(pawn)
+            self._active[key] = owner,draw
             if boss:
                 return
         elif boss:
@@ -744,12 +787,14 @@ class EnemyDrops:
             source = (set(),None,0)
         if not source:
             return
+        if not draw:
+            owner = sdk.unreal.WeakPointer(pawn)
         resources,gear,tier = source
         if band==-1:
             # No bonus, even for a low-HP champion. A weak common still has
             # to train the window or the median would drift steadily upwards.
             if sample:
-                self._active[key] = size,None,None,None,rules,tier,roster,sample,None
+                self._active[key] = owner,(size,None,None,None,rules,tier,roster,sample,None)
             return "Salute sotto la mediana · solo tiri ordinari."
         gear = None if draw else _gear_draw(gear,rows,name,names,blocked,sdk,count,tier,band)
         # A minimum-only reward cannot copy native drops. Still enforce the
@@ -781,18 +826,20 @@ class EnemyDrops:
                 if len(rows)==size+1:
                     del rows[size]
                 raise
-        self._active[key] = size,signature,previous,resources,rules,tier,roster,sample,draw
+        self._active[key] = owner,(size,signature,previous,resources,rules,tier,roster,sample,draw)
         if band is not None and signature:
             return (f"Salute massima · fascia {band} · probabilità del tiro extra "
                     f"{signature[1]*100:.2f}%.")
 
     def after(self,pawn,pc=None,sdk=None,rules=None):
-        record = self._active.pop(_address(pawn),None)
-        if not record:
+        key = _address(pawn)
+        pending = self._active.get(key)
+        if not pending or _resolve(pending[0])!=pawn:
             return
+        owner,record = self._active.pop(key)
         if isinstance(record,_GearDraw):
             if (pc is not None and sdk is not None and rules==record.rules
-                    and self._awards[_address(pawn)]()==pawn
+                    and self._awards.get(key) is owner
                     and _roster(pawn,pc,*rules[:2],self._base,self._fixed)==record.roster):
                 return _equipment_bonus(pawn,pc,sdk,record)
             return
@@ -803,7 +850,7 @@ class EnemyDrops:
                 return
             del rows[size]
         if (rules!=original or pc is None or sdk is None
-                or draw and self._awards[_address(pawn)]()!=pawn):
+                or draw and self._awards.get(key) is not owner):
             return
         identity,count,_,blocked = rules
         if _roster(pawn,pc,identity,count,self._base,self._fixed)!=roster:
@@ -815,6 +862,7 @@ class EnemyDrops:
         if (result or resources is None) and sample and self._session==(identity,roster):
             stage,health = sample
             self._health[stage] = (*self._health.get(stage,())[-14:],health)
-        if draw and self._awards[_address(pawn)]()==pawn and _roster(pawn,pc,identity,count,self._base,self._fixed)==roster:
+        if (draw and self._awards.get(key) is owner and _resolve(owner)==pawn
+                and _roster(pawn,pc,identity,count,self._base,self._fixed)==roster):
             return _equipment_bonus(pawn,pc,sdk,draw,result)
         return result
