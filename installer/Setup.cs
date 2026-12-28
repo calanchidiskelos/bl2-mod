@@ -103,6 +103,8 @@ internal static class Setup
 #if UPDATER
         // The child's working directory is temporary. Bind it to this launcher.
         start.EnvironmentVariables["BL2_UPDATER_EXE"] = Assembly.GetExecutingAssembly().Location;
+#elif SERVER_MONITOR
+        start.EnvironmentVariables["BL2_MONITOR_EXE"] = Assembly.GetExecutingAssembly().Location;
 #endif
         foreach (var key in new[] {"TCL_LIBRARY","TCLLIBPATH","TK_LIBRARY","PYTHONPATH","PYTHONHOME"})
             start.EnvironmentVariables.Remove(key);

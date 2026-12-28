@@ -93,7 +93,7 @@ def payload(source=None,*,updater=False,server=False):
     app = build_installer.ROOT/"app"
     if server and updater:
         # Only the updater and its imports. No game runtime, save data or credentials.
-        modules = ("server_update", "server_watch", "github_release", "lzo1x",
+        modules = ("server_update", "server_watch", "server_link", "github_release", "lzo1x",
                    "steam_bl2", "save_backup", "map_bl2", "level_files")
         content = {f"app/{m}.py": (app/f"{m}.py").read_bytes() for m in modules}
         content["app/deathtrap.py"] = build_installer.readonly_deathtrap()
@@ -113,7 +113,7 @@ def payload(source=None,*,updater=False,server=False):
             for name in ("server_link.py","server_watch.py","server_alerts.py","telegram_bot.py",
                          "telegram_panel.py","telegram_service.py","server_load.py",
                          "server_performance.py","performance_panel.py","server_background.py",
-                         "server_network.py","server_graphics.py"):
+                         "server_network.py","server_graphics.py","server_handoff.py"):
                 content["app/"+name] = (app/name).read_bytes()
     content.update(desktop_python(home,tls=server))
     content["app/licenses.txt"] = notices(home,updater=updater,server=server)
@@ -144,6 +144,8 @@ def build(source,folder,*,updater=False,server=False):
     options = ["/define:UPDATER"] if updater else [str(SRC/"Redist.cs")]
     if server and updater:
         options.append("/define:SERVER_UPDATER")
+    elif server:
+        options.append("/define:SERVER_MONITOR")
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         (root/"payload.zip").write_bytes(raw)

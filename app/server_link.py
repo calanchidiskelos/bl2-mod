@@ -157,7 +157,7 @@ class Control:
         self.presence = None
         self.network = ""
 
-    def start(self, pid):
+    def start(self, pid, *, version="", home=""):
         with self.lock:
             if self.token:
                 raise ValueError("Monitor già avviato.")
@@ -167,7 +167,7 @@ class Control:
             token = os.urandom(16).hex()
             self.handle = _event(token, True)
             try:
-                _put(folder, "session.json", token=token, game=pid)
+                _put(folder, "session.json", token=token, game=pid, version=version, home=home)
             except Exception:
                 _close(self.handle)
                 raise
@@ -278,6 +278,8 @@ class Client:
         self._pending = self._writer = None
         self._failed = self._closed = False
         self._verified = None
+        self._exit_request = self.exit_ack = None
+        self._consumed = 0.
 
     def alive(self):
         # Active game only. The event dies with the monitor; the writer
@@ -301,8 +303,29 @@ class Client:
                 or rec["game"] != pid or not _event(token)):
             return False
         self.token = token
+        self._exit_request = rec.get("update_exit")
         self._verified = monotonic()
         return True
+
+    def take_exit(self, packet):
+        """Only a verified monitor can arm an update. Re-read it just before dispatch."""
+        request = self._exit_request
+        if type(request) is not dict:
+            return None
+        stamp, nonce = request.get("time"), request.get("nonce")
+        if (type(stamp) not in (float,int) or not stamp > self._consumed
+                or type(nonce) is not str or not re.fullmatch("[0-9a-f]{32}",nonce)):
+            return None
+        self._consumed = stamp
+        group = seats(packet)
+        if (not group or group[1]!=1 or any(group[3::2])
+                or type(request.get("zone")) is not int or group[0]!=request["zone"]
+                or not _hash(request.get("paired"))
+                or not self.connected() or request != self._exit_request
+                or self.expected()!=request["paired"] or not 0<=monotonic()-stamp<=4.):
+            self.exit_ack = (nonce,"refused",0)
+            return None
+        return nonce
 
     def expected(self):
         return _expected(self.folder)
@@ -314,6 +337,8 @@ class Client:
         now = monotonic()
         text = " ".join(message.split())[:360]
         extra = {}
+        if self.exit_ack:
+            extra["exit_ack"] = self.exit_ack
         if self.network in _ONLINE:
             extra["network"] = self.network
         if self.presence is not None:
@@ -361,7 +386,9 @@ class Client:
         try:
             if self._signal is not None and (not self.connected() or monotonic()-now>=7.):
                 return
-            if not self._write_conflicts and (text, candidate) == self.last and now - self.written < 3:
+            key = text, candidate, extra.get("exit_ack")
+            period = .5 if key[2] and key[2][1]=="menu" else 3.
+            if not self._write_conflicts and key == self.last and now - self.written < period:
                 return
             if "seats" in extra and not seats(extra["seats"]):
                 del extra["seats"]
@@ -373,6 +400,8 @@ class Client:
                                     candidate=candidate,network=extra.get("network",""))
                     if "seats" in extra:
                         envelope["seats"] = extra["seats"]
+                    if "exit_ack" in extra:
+                        envelope["exit_ack"] = extra["exit_ack"]
                     base = len(_state_bytes(envelope))
                     budget = min(_METRICS_LIMIT,_STATE_LIMIT-base-16)
                     # Preserve named JSON on ordinary reports. Four damage
@@ -404,4 +433,4 @@ class Client:
                 raise
             return
         self._write_conflicts = 0
-        self.written, self.last = now, (text, candidate)
+        self.written, self.last = now, key

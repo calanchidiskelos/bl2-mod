@@ -1,14 +1,28 @@
 """Local synthetic files only. No access to installed games or player data."""
+from hashlib import sha1
 from pathlib import Path
 import os
+from struct import pack
 import sys
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
 from zipfile import ZipFile
+from zlib import crc32
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
 import save_backup as backup
+
+
+def _wsg(*, corrupt_crc=False, magic=b"WSG", truncated=False):
+    # Two Huffman leaves followed by ABBA and a padding bit, in a literal LZO block.
+    bits = "01" + format(65, "08b") + "1" + format(66, "08b") + "01100"
+    tree = int(bits, 2).to_bytes(3, "big")
+    payload = magic + pack("<III", 2, crc32(b"ABBA") ^ corrupt_crc, 4)
+    payload += tree[:1] if truncated else tree
+    block = pack(">I", len(payload)) + payload
+    content = pack(">I", len(block)) + bytes([17 + len(block)]) + block + b"\x11\0\0"
+    return sha1(content).digest() + content
 
 
 class SaveBackupTests(unittest.TestCase):
@@ -25,6 +39,75 @@ class SaveBackupTests(unittest.TestCase):
         self.main = self.saves / "Save000A.sav"
         self.bak = self.saves / "Save000A.sav.bak"
         self.main.write_bytes(b"fixture")
+
+    def saved_exit(self):
+        os.utime(self.main, (1000, 1000))
+        with patch.object(backup, "time_ns", return_value=2000 * 10**9):
+            baseline = backup.exit_baseline()
+        self.main.write_bytes(_wsg())
+        os.utime(self.main, (3000, 3000))
+        return baseline
+
+    def test_exit_checks_only_the_reported_slot_and_archives_that_pair(self):
+        (self.saves / "Save000B.sav").write_bytes(b"unrelated")
+        baseline = self.saved_exit()
+        self.bak.write_bytes(b"previous")
+        name = backup.exit_backup(baseline, 10)
+        self.assertNotIn(self.saves.name, repr(baseline) + name)
+        self.assertEqual(list(self.folder.iterdir()), [self.folder / name])
+        with ZipFile(self.folder / name) as archive:
+            self.assertEqual(archive.read(self.main.name), _wsg())
+            self.assertEqual(archive.read(self.bak.name), b"previous")
+        self.assertEqual(backup.exit_backup(baseline, 10), name)
+
+    def test_exit_must_observe_a_new_write_after_request_for_the_same_slot(self):
+        baseline = self.saved_exit()
+        for slot in (True, -1, 0x10000, 10., "10", 11):
+            with self.subTest(slot=slot), self.assertRaises(ValueError):
+                backup.exit_backup(baseline, slot)
+        for mtime in (1000, 1500, 2000, 4000):
+            os.utime(self.main, (mtime, mtime))
+            with self.subTest(mtime=mtime), patch.object(backup, "time_ns", return_value=3500*10**9):
+                with self.assertRaises(ValueError):
+                    backup.exit_backup(baseline, 10)
+        self.assertFalse(self.folder.exists())
+
+    def test_exit_refuses_duplicate_slots_and_replaced_profile(self):
+        other = self.saves.parent / "23456789012345678"
+        other.mkdir()
+        second = other / self.main.name
+        second.write_bytes(b"other")
+        baseline = self.saved_exit()
+        with self.assertRaises(ValueError):
+            backup.exit_backup(baseline, 10)
+        second.unlink()
+        baseline = self.saved_exit()
+        self.main.rename(second)
+        with self.assertRaises(ValueError):
+            backup.exit_backup(baseline, 10)
+        self.assertFalse(self.folder.exists())
+
+    def test_exit_requires_valid_sha1_wsg_tree_and_crc_before_publication(self):
+        baseline = self.saved_exit()
+        for data in (b"corrupt", _wsg()[:-1], _wsg(corrupt_crc=True), _wsg(magic=b"BAD"),
+                     _wsg(truncated=True)):
+            self.main.write_bytes(data)
+            os.utime(self.main, (3000, 3000))
+            with self.assertRaises(ValueError):
+                backup.exit_backup(baseline, 10)
+        self.assertEqual(list(self.folder.glob("*.zip")), [])
+
+    def test_exit_rechecks_inventory_after_archive_and_redacts_io_errors(self):
+        baseline = self.saved_exit()
+        with patch.object(backup.os, "fsync", side_effect=lambda fd:
+                          (self.saves / "Save000B.sav").write_bytes(b"new")):
+            with self.assertRaises(ValueError):
+                backup.exit_backup(baseline, 10)
+        with patch.object(backup, "_capture", side_effect=PermissionError(str(self.saves))):
+            for check in (backup.exit_baseline, lambda: backup.exit_backup(baseline, 10)):
+                with self.assertRaises(OSError) as exc:
+                    check()
+                self.assertNotIn(self.saves.name, str(exc.exception))
 
     def test_newest_pair_only_no_account_details(self):
         self.bak.write_bytes(b"old")

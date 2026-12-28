@@ -2,13 +2,19 @@
 
 Menu interno sperimentale per **Borderlands 2 su Steam, Windows, build 9218157**. Sul PC che ospita la partita usa **BL2 Mod Server 0.8.46**. Per l’installazione standard sul PC di gioco resta disponibile la **0.8.11**. Le due versioni hanno strumenti di aggiornamento separati.
 
-## SDK BL2 Mod · anteprima 0.9.10
+## SDK BL2 Mod · anteprima 0.9.11
 
-Il Monitor 0.9.10 richiede **cinque posti totali**, con quattro ospiti nella squadra principale e l’host in una squadra separata. La versione stabile servita dall’Updater resta la 0.8.46. Le indicazioni sul profilo a cinque posti e sul driver si riferiscono all’anteprima.
+Il Monitor 0.9.11 richiede **cinque posti totali**, con quattro ospiti nella squadra principale e l’host in una squadra separata. La versione stabile servita dall’Updater resta la 0.8.46. Le indicazioni sul profilo a cinque posti e sul driver si riferiscono all’anteprima.
 
 Il [driver nativo](native/SDK.md) gestisce le registrazioni delle mod e la consegna ai gestori. UnrealSDK fornisce ancora le chiamate sincrone del motore, la console interna e gli oggetti di gioco. Per abilitare il driver sul server, estrai la [console 0.3.0](native/README.md) in `%LOCALAPPDATA%\Programs\BL2 Mod\Indipendente\0.3.0` prima di avviare il gioco. Il server controlla l’hash della DLL a 32 bit. Se manca o non è valida, conserva il collegamento precedente. Cerca **Driver nativo 1 attivo** nel registro di gioco per verificare il caricamento.
 
 **Verifica.cmd** controlla le registrazioni fuori dalla partita. **Collegamento.cmd** confronta il profilo attivo con quello a cinque posti e controlla i nomi delle funzioni dichiarate dal gioco in sola lettura. La presenza di una funzione non certifica la consegna dell’evento. I moduli attivi della console senza UnrealSDK richiedono una sessione separata con al massimo quattro partecipanti.
+
+### Novità della 0.9.11
+
+**Salva ed esci prima degli aggiornamenti.** Con Monitor e Updater dalla 0.9.11, **Apri monitor** può chiedere al vecchio Monitor di salvare e chiudere BL2 prima di aprire una versione più recente. La richiesta vale una sola volta per la partita abbinata. Con ospiti, cambio mappa o dati incerti, l’aggiornamento si ferma. Quando l’host è solo, premi **Verifica** e riprova. Il download, la chiusura del Monitor e **Ferma monitor** lasciano aperta la partita.
+
+Il gioco controlla di nuovo la squadra subito prima di eseguire il salvataggio nativo. Il Monitor aspetta il ritorno al menu principale, verifica che BL2 abbia riscritto lo slot giusto, controlla l’integrità e verifica la copia ZIP. Chiede la chiusura normale solo con una nuova conferma del menu. In caso di errore, controlla **Attività** e **Mostra BL2**. L’Updater aspetta l’uscita regolare prima di aprire il nuovo Monitor. Il backup periodico continua a copiare i file già scritti da BL2.
 
 ### Novità della 0.9.10
 
@@ -108,7 +114,7 @@ Lo stato **OK** indica che il controllo periodico ha risposto senza eccezioni. C
 
 ### Prestazioni in cooperativa
 
-Nell’anteprima 0.9.10 apri **Prestazioni** per confrontare gli ultimi campioni. Il grafico mostra FPS, massimi e P99. Il P99 è la durata entro cui si è concluso il 99% dei fotogrammi, arrotondata al mezzo millisecondo superiore. **Rete e mod** mostra il ping per posto anonimo e la differenza assoluta rispetto al campione precedente. Il trattino indica una misura assente. La variazione tra due letture non misura la perdita di pacchetti. I nomi degli ospiti e gli indirizzi restano fuori dal registro.
+Nell’anteprima 0.9.11 apri **Prestazioni** per confrontare gli ultimi campioni. Il grafico mostra FPS, massimi e P99. Il P99 è la durata entro cui si è concluso il 99% dei fotogrammi, arrotondata al mezzo millisecondo superiore. **Rete e mod** mostra il ping per posto anonimo e la differenza assoluta rispetto al campione precedente. Il trattino indica una misura assente. La variazione tra due letture non misura la perdita di pacchetti. I nomi degli ospiti e gli indirizzi restano fuori dal registro.
 
 Il server valuta il carico ogni secondo. Sotto 58 FPS o con almeno tre fotogrammi oltre 33 ms in un secondo riduce il lavoro differibile. Sotto 50 FPS o con almeno tre fotogrammi oltre 50 ms applica il livello più prudente. Attende due rilevazioni consecutive prima di salire e cinque per scendere di un livello. Le verifiche di accesso, le rianimazioni e i viaggi continuano. Il Monitor registra anche le pause da 1,5 secondi nella stessa mappa durante il campionamento, separandole dalle misure dei normali fotogrammi.
 
@@ -216,7 +222,7 @@ Il monitor raggruppa gli avvisi ripetuti e usa testi predefiniti. La chat non co
 1. Scarica [Updater-Server.exe](https://github.com/calanchidiskelos/bl2-mod/releases/download/server-v0.8.46/Updater-Server.exe) una volta sul PC host. Tienilo nella stessa cartella di **BL2-Mod-Server-0.8.46.exe** e conserva i nomi originali. Se manca il monitor, puoi scaricarlo anche da una cartella vuota con il solo updater.
 2. Apri **Updater-Server.exe**. Il controllo usa il profilo GitHub CLI del PC host con accesso al repository privato. Per accedere, apri un nuovo terminale sul server e usa [gh auth login](https://cli.github.com/manual/gh_auth_login) con `gh auth login --hostname github.com --web`. In alternativa seleziona **Usa token temporaneo** e inserisci sul server un token GitHub fine-grained limitato a `calanchidiskelos/bl2-mod`, con **Contents** in sola lettura. Premi **Verifica**. L’updater tiene il token in memoria per questa operazione. Evita di condividere il token o di salvarlo nella cartella del programma.
 3. Confronta la versione locale con quella disponibile. **Aggiorna** scarica il nuovo monitor accanto al precedente, verifica dimensioni e SHA-256 e conserva gli altri file. Questo passaggio si può fare anche durante una partita. Il controllo parte solo quando apri l’updater o premi **Verifica**.
-4. Quando puoi interrompere la sessione, salva e chiudi BL2 sul server e chiudi il vecchio monitor. Premi **Apri monitor**. Se necessario, conferma **Aggiorna BL2 Mod** per aggiornare anche i file della mod in Steam. Il personaggio rimane abbinato. Quando la finestra **Server 0.8.46** indica **BL2 Mod verificato**, puoi premere **Avvia host**.
+4. Con Monitor e Updater dalla 0.9.11, premi **Apri monitor** quando l’host è solo. Se stai passando da una versione precedente, prima usa **Salva ed esci** in BL2, chiudi il gioco e il vecchio Monitor. Se necessario, conferma **Aggiorna BL2 Mod** per aggiornare anche i file della mod in Steam. Il personaggio rimane abbinato. Quando compare **BL2 Mod verificato**, premi **Avvia host**.
 
 Lo stesso repository privato ospita due tipi di release. Per pubblicare un aggiornamento del monitor compila con `python build_setup.py --server percorso-archivio-willow2 cartella-output` e `python build_setup.py --server-updater cartella-output`. Dopo i test crea una release stabile **senza contrassegnarla come ultima** (`--latest=false`) con tag `server-vX.Y.Z`, file `BL2-Mod-Server-X.Y.Z.exe` e `Updater-Server.exe`. L’updater sceglie la versione server stabile più alta. La release più recente per **Updater.exe** sul PC di gioco mantiene il tag `vX.Y.Z` e i suoi pacchetti separati. I singoli commit e le bozze non attivano aggiornamenti.
 
@@ -268,7 +274,7 @@ In **Strage di banditi**, se attivi il raduno dopo un ingresso rifiutato, BL2 Mo
 | 4 | ×2 | 2 |
 | 5 | ×2 | 2 |
 
-Il profilo Server 0.9.10 conta anche l’host. I moltiplicatori di nemici e bottino compatibili restano entrambi a ×2, indipendentemente dal numero di ospiti. Il gioco può già variare i valori di partenza. Se raddoppiano sia i nemici sia le risorse per ciascuno, si possono ottenere quattro volte le risorse complessive. Il totale comprende il rilascio normale. Il bonus di rarità per salute resta separato. Gli oggetti di missione sono esclusi.
+Il profilo Server 0.9.11 conta anche l’host. I moltiplicatori di nemici e bottino compatibili restano entrambi a ×2, indipendentemente dal numero di ospiti. Il gioco può già variare i valori di partenza. Se raddoppiano sia i nemici sia le risorse per ciascuno, si possono ottenere quattro volte le risorse complessive. Il totale comprende il rilascio normale. Il bonus di rarità per salute resta separato. Gli oggetti di missione sono esclusi.
 
 La mod applica il moltiplicatore agli incontri comuni riconosciuti, anche misti con Badass. Esclude boss, unici e incontri di missione riconosciuti. Il gioco può limitare i nemici simultanei, gli spazi delle casse e le rarità disponibili al livello corrente. Aumentare sia i nemici sia le estrazioni può generare molto bottino e ridurre le prestazioni.
 

@@ -1,12 +1,16 @@
 """Local, content-addressed snapshots of BL2 character saves on disk."""
-from hashlib import sha256
+from hashlib import sha1, sha256
 from io import BytesIO
 import os
 from pathlib import Path
 import re
 import stat
+from struct import unpack_from
+from time import time_ns
 from zipfile import BadZipFile, ZipFile, ZipInfo
+from zlib import crc32
 
+import lzo1x
 import map_bl2
 
 
@@ -147,8 +151,10 @@ def _publish(target, data, main, stamps, items):
         temp.unlink(missing_ok=True)
 
 
-def _copy(folder, main, stamps):
+def _copy(folder, main, stamps, *, verify_exit=False):
     items = {p: _read(p, _MAX_FILE, stamp)[1] for p, stamp in stamps.items()}
+    if verify_exit:
+        _verify_wsg(items[main])
     buffer = BytesIO()
     with ZipFile(buffer, "w") as archive:
         for path, content in items.items():
@@ -208,3 +214,78 @@ def snapshot(*, all_characters=False) -> str:
         raise ValueError(_INVALID) from None
     except OSError:
         raise OSError("Backup non disponibile. Controlla le cartelle dei salvataggi e dei backup.") from None
+
+
+def _verify_wsg(data):
+    """Check the exact BL2 bytes going into the exit archive. Bound both decoders."""
+    if sha1(data[20:]).digest() != data[:20]:
+        raise ValueError(_INVALID)
+    block = lzo1x.decode(data[24:], int.from_bytes(data[20:24], "big"))
+    if (len(block) <= 19 or int.from_bytes(block[:4], "big") != len(block)-4
+            or block[4:7] != b"WSG"):
+        raise ValueError(_INVALID)
+    version, checksum, size = unpack_from("<III", block, 7)
+    if version != 2 or not 0 < size <= 1048576:
+        raise ValueError(_INVALID)
+    bits = ((byte >> shift) & 1 for byte in block[19:] for shift in range(7, -1, -1))
+    nodes = iter(range(511))  # At most 256 byte values and 255 branches.
+
+    def tree(depth):
+        next(nodes)
+        if depth > 255:
+            raise ValueError(_INVALID)
+        if not next(bits):
+            return tree(depth+1), tree(depth+1)
+        value = 0
+        for _ in range(8):
+            value = 2*value + next(bits)
+        return value
+
+    root = tree(0)
+    decoded = bytearray()
+    for _ in range(size):
+        node = root
+        while isinstance(node, tuple):
+            node = node[next(bits)]
+        decoded.append(node)
+    if crc32(decoded) != checksum:
+        raise ValueError(_INVALID)
+
+
+class _ExitBaseline:
+    """Local only. Do not include account paths in the representation or IPC."""
+    def __init__(self):
+        self.files = _capture(_directory(map_bl2._directory().parent / "SaveData"))
+        self.at = time_ns()
+
+
+def exit_baseline():
+    """Capture immediately before asking the game to save and return to the menu."""
+    try:
+        return _ExitBaseline()
+    except OSError:
+        raise OSError("Impossibile verificare i salvataggi prima dell’uscita.") from None
+
+
+def exit_backup(baseline, slot: int) -> str:
+    """After MenuMap, verify a fresh write to the one unambiguous local slot."""
+    if type(baseline) is not _ExitBaseline or type(slot) is not int or not 0 <= slot <= 0xffff:
+        raise ValueError(_INVALID)
+    try:
+        root = _directory(map_bl2._directory().parent / "SaveData")
+        current = _capture(root)
+        matches = [p for p in current if int(p.stem[4:], 16) == slot]
+        if len(matches) != 1 or current.keys() != baseline.files.keys():
+            raise ValueError(_INVALID)
+        main, = matches
+        since = max(baseline.at, baseline.files[main][main][3])
+        if not since < current[main][main][3] <= time_ns():
+            raise ValueError(_INVALID)
+        name, _ = _copy(_destination(), main, current[main], verify_exit=True)
+        if _capture(_directory(root)) != current:
+            raise ValueError(_BUSY)
+        return name
+    except (BadZipFile, StopIteration, ValueError):
+        raise ValueError("Salvataggio dopo l’uscita non verificato. Controlla BL2.") from None
+    except OSError:
+        raise OSError("Backup dopo l’uscita non disponibile.") from None

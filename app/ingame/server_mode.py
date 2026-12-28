@@ -17,6 +17,12 @@ _LOST = "Sessione cambiata. Profilo sospeso fino al prossimo avvio."
 _WAIT = "Attendo la partita. Verifica eventuali richieste di BL2 sul server."
 _TIMEOUT = "Caricamento non confermato. Profilo sospeso. Verifica BL2."
 _NO_REPLY = "Attivazione non confermata. Controlla il registro di F8."
+_EXIT = {
+    "refused": "Salva ed esci annullato. Verifica che l’host sia solo e pronto a salvare.",
+    "saving": "Salva ed esci richiesto. Attendo il menu principale di BL2.",
+    "menu": "BL2 al menu principale. Attendo la verifica del salvataggio sul disco.",
+    "failed": "Uscita non confermata. Controlla BL2 prima di aggiornare.",
+}
 _LEVELS = ("TheWorld:PersistentLevel", "TheWorld.PersistentLevel")
 _VERIFY = "Verifico la nuova mappa prima di ripristinare il profilo."
 _PARTS = {"enemies":"Gruppi di nemici", "loot":"Bottino extra", "chance":"Rilascio standard",
@@ -295,6 +301,7 @@ class Session:
         self.distance, self.next_distance = "", 0.
         self.next_network = 0.
         self.backup_failed = False
+        self.exiting = None
 
     def _connected(self, *, force=False):
         """None suspends this poll until the same monitor can be verified again."""
@@ -326,7 +333,7 @@ class Session:
             self.title.bind(self.bind)
 
     def reply(self, result):
-        if not self.started or self.problem:
+        if not self.started or self.problem or self.exiting:
             return
         self.last = result
         action = result.action
@@ -656,7 +663,121 @@ class Session:
                     getattr(self.runtime,"lobby",None) if idle and not off else None)
             except Exception:
                 self.client.presence = None
-        return prefix+roster+" in partita. "+status+self.distance
+        return self._request_exit(pc, members, idle, now) or prefix+roster+" in partita. "+status+self.distance
+
+    def _request_exit(self, pc, members, idle, now):
+        """Consume only on a complete game-thread poll, never from the rollback observer."""
+        packet = getattr(self.client, "presence", None)
+        if packet is None:
+            return ""
+        try:
+            nonce = self.client.take_exit(packet)
+        except Exception:
+            return ""
+        if type(nonce) is not str or len(nonce) != 32:
+            return ""
+        self.client.exit_ack = (nonce, "refused", 0)
+        try:
+            if (not idle or self.pending or self.backup_failed or not self.paired or not self.expected
+                    or not server_link.seats(packet) or not packet[1] or any(packet[3::2])
+                    or len(members) != 1 or not self._connected(force=True)
+                    or self.client.expected() != self.paired):
+                return _EXIT["refused"]
+            world, host, slot = pc.WorldInfo, pc.PlayerReplicationInfo, pc.SaveGameFileId
+            if (type(slot) is not int or not 1 <= slot <= 65535 or pc.IsPrimaryPlayer() is not True
+                    or pc.bReturningToMenu or pc.IsLoadingMoviePlaying() or pc.IsPaused()
+                    or pc.bCinematicMode or host.bGFxMenuOpen or pc.CanSaveGame() is not True
+                    or server_frontend.character(pc) != self.expected or lobby._identity(pc)[:4] != self.identity
+                    or _level(world, True)[0] != self.zone
+                    or self.presence.zone != (self.zone, lobby._addr(world.CommittedPersistentLevel))):
+                return _EXIT["refused"]
+            # A join can start before a guest's PRI is available. Reject any
+            # visible connection, spectator or travelling player as well.
+            game, driver = world.Game, getattr(world, "NetDriver", None)
+            if (world.NetMode != 2 or not lobby._can_move_host(pc, members, maximum=1)
+                    or game.EffectiveNumPlayers != 1 or any(getattr(game, name, 0) for name in (
+                        "NumTravellingPlayers", "NumPendingPlayers", "NumSpectators", "NumBots"))
+                    or len(getattr(driver, "ClientConnections", ()))
+                    or game.NumPlayers != 1 or tuple(lobby._members(pc)) != (host,)):
+                return _EXIT["refused"]
+        except Exception:
+            return _EXIT["refused"]
+        # Latch before dispatch. BL2 can re-enter a hook or raise after acting.
+        # Neither case allows another Continue or another Save and Quit.
+        self.exiting = nonce, slot, now+45
+        self.zone = self.client.metrics = self.client.presence = None
+        self.client.network = ""
+        self.client.exit_ack = (nonce, "saving", slot)
+        try:
+            pc.ReturnToTitleScreen(False, False)  # bSkipSave, bRemoveSplitPlayer
+        except Exception:
+            self.client.exit_ack = (nonce, "failed", slot)
+        return _EXIT[self.client.exit_ack[1]]
+
+    def _exit_status(self, get_pc, idle, now):
+        """Menu confirmation expires on any loss of evidence. Disk verification belongs to the Monitor."""
+        nonce, slot, deadline = self.exiting
+        previous = self.client.exit_ack[1]
+        pending = previous == "saving" and now < deadline
+        state = "saving" if pending else "failed"
+        if previous == "menu" or pending:
+            self.exit_wait = "chiusura del pannello" if not idle else "controller"
+            try:
+                if idle and self._at_menu(get_pc(), slot):
+                    state = "menu"
+            except Exception:
+                # BL2 may replace the controller during map unload. Once the
+                # menu has been confirmed any unreadable sample invalidates it.
+                pass
+        self.client.exit_ack = (nonce, state, slot)
+        if state=="saving":
+            return "Salva ed esci · attendo conferma dal gioco · "+self.exit_wait
+        if state=="failed" and hasattr(self,"exit_wait"):
+            return _EXIT[state]+" Verifica · "+self.exit_wait
+        return _EXIT[state]
+
+    def _at_menu(self, pc, slot):
+        # Frontend.inspect is intentionally single-use after Continue.
+        if (pc is None or pc.bDeleteMe or pc.bReturningToMenu or pc.IsLoadingMoviePlaying()
+                or pc.bWaitingForSaveGameId or pc.bWaitingForAsyncCharacterLoad
+                or pc.bLoadingCharacterPackageForClassSwitch or pc.IsPrimaryPlayer() is not True):
+            return False
+        world = pc.WorldInfo
+        self.exit_wait = "gruppo al menu"
+        level = world.CommittedPersistentLevel
+        if len(world.PreparingLevelNames) or tuple(world.GRI.PRIArray) != (pc.PlayerReplicationInfo,):
+            return False
+        # After ReturnToTitleScreen the frontend can be fully loaded while
+        # CommittedPersistentLevel stays null. Verify its owning world instead.
+        if level is None:
+            self.exit_wait = "mondo del menu"
+            path, end, actor = str(world._path_name()).replace(":",".").rpartition(".")
+            # UE3 includes the FName instance on this actor (WorldInfo_0).
+            name, sep, instance = actor.casefold().partition("_")
+            if (not end or name!="worldinfo"
+                    or sep and not (instance.isascii() and instance.isdecimal())):
+                return False
+        else:
+            path = str(level._path_name())
+        self.exit_wait = "mappa del menu"
+        package, _, suffix = path.partition(".")
+        if package.casefold() != "menumap" or suffix.casefold().replace(":",".")!="theworld.persistentlevel":
+            return False
+        self.exit_wait = "menu principale"
+        movie = pc.GetFrontendMovie()
+        if (movie is None or movie.Class.Name != "FrontendGFxMovie" or movie.GetWPCOwner() != pc
+                or movie.bRenderingDisabled or movie.IsOverlayMenuOpen() or pc.GetCharacterSelectMovie() is not None
+                or any(getattr(movie, name) is not None for name in server_frontend._DIALOGS)):
+            return False
+        self.exit_wait = "slot del personaggio"
+        if pc.SaveGameFileId!=slot or self.client.expected()!=self.paired:
+            return False
+        self.exit_wait = "personaggio selezionato"
+        if not pc.HasCachedSaveGame():
+            return False
+        save, current, play = server_frontend._save(pc)
+        self.exit_wait = "abbinamento del personaggio"
+        return current == slot and server_frontend._digest(save,current,play)==self.expected
 
     def _watch_rollback(self, get_pc, now):
         """Keep the error latched. Observe only the original, paired host.
@@ -722,6 +843,10 @@ class Session:
             self.observe()
         if hasattr(self.client,"presence"):
             self.client.presence = None
+        if self.exiting:
+            self.client.metrics = None
+            self.client.publish(self._exit_status(get_pc, idle, now))
+            return True
         if self.problem:
             self.client.network = ""
             self.observer_role = ""

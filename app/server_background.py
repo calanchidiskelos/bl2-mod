@@ -85,10 +85,11 @@ def _follow(api, pid, command, pause):
 
 
 class _Windows:
-    def __init__(self, pid):
-        import msvcrt
-        self.fd = sys.stdin.fileno()
-        self.pipe = msvcrt.get_osfhandle(self.fd)
+    def __init__(self, pid, *, monitor_input=True):
+        if monitor_input:
+            import msvcrt
+            self.fd = sys.stdin.fileno()
+            self.pipe = msvcrt.get_osfhandle(self.fd)
         self.u = u = ct.WinDLL("user32", use_last_error=True)
         self.k = k = ct.WinDLL("kernel32", use_last_error=True)
         h, b, i = w.HWND, w.BOOL, ct.c_int
@@ -136,6 +137,19 @@ class _Windows:
     def show(self, hwnd, code):
         if not self.u.ShowWindowAsync(hwnd, code):
             raise ct.WinError(ct.get_last_error())
+
+
+def close_saved_game(pid):
+    """Only from the watcher holding the verified BL2 process, after menu + backup."""
+    api = _Windows(pid,monitor_input=False)
+    try:
+        hwnd = api.find(pid)
+        post = api.u.PostMessageW
+        post.argtypes,post.restype = [w.HWND,w.UINT,w.WPARAM,w.LPARAM], w.BOOL
+        if not hwnd or not api.alive() or not api.matches(hwnd,pid) or not post(hwnd,0x0010,0,0):
+            raise OSError("BL2 non ha ricevuto la richiesta di chiusura.")
+    finally:
+        api.k.CloseHandle(api.process)
 
 
 if __name__ == "__main__":

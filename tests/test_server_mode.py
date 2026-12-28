@@ -112,6 +112,214 @@ class PerformanceContextTests(unittest.TestCase):
         self.assertEqual(mode.performance_context(self.pc), {"players":1})
 
 
+class SaveExitTests(unittest.TestCase):
+    nonce = "b"*32
+
+    def setUp(self):
+        self.clock = self.enterContext(patch.object(mode, "monotonic", return_value=0.))
+        self.client = Mock()
+        self.client.connected.return_value = True
+        self.client.take_exit.return_value = self.nonce
+        self.client.exit_ack = None
+        self.game = Obj(_get_address=lambda:105, Class=Obj(Name="WillowCoopGameInfo"),
+                        NumPlayers=1, EffectiveNumPlayers=1, MaxPlayers=5, MaxPlayersAllowed=5,
+                        TravelCountdownTime=0, TravelPostCountdownTime=0)
+        self.world = Obj(_get_address=lambda:102, NetMode=2, PreparingLevelNames=[], Game=self.game,
+                         CommittedPersistentLevel=Obj(_path_name=lambda:"City_P.TheWorld:PersistentLevel",
+                                                      _get_address=lambda:107),
+                         GRI=Obj(_get_address=lambda:103, ActiveDuels=[], PotentialDuels=[]))
+        desc = Obj(Class=Obj(Name="PlayerClassDefinition"), _path_name=lambda:"GD_Test.Character.CharClass_Test")
+        self.save = Obj(Class=Obj(Name="PlayerSaveGame"), PlayerClassDefinition=desc,
+                        SaveGuid=Obj(A=1,B=2,C=3,D=4), SaveGameId=7, LastPlaythroughNumber=1)
+        self.pc = Obj(_get_address=lambda:101, Class=Obj(Name="WillowPlayerController"), WorldInfo=self.world,
+                      SaveGameFileId=7, GetCurrentPlaythrough=lambda:1, CharacterClass=desc,
+                      LastLoadedSaveGame=self.save, bWaitingForSaveGameId=False, bWaitingForAsyncCharacterLoad=False,
+                      bLoadingCharacterPackageForClassSwitch=False, bReturningToMenu=False, bDeleteMe=False,
+                      bCinematicMode=False, bIsInHolding=False, TradeManager=None, IsLoadingMoviePlaying=lambda:False,
+                      IsPaused=lambda:False, IsPrimaryPlayer=lambda:True, CanSaveGame=lambda:True,
+                      ReturnToTitleScreen=Mock(), GetCharacterSelectMovie=lambda:None,
+                      HasCachedSaveGame=lambda:True, GetCachedSaveGame=lambda:self.save)
+        self.host = self.pc.PlayerReplicationInfo = Obj(
+            _get_address=lambda:104, Team=Obj(TeamIndex=2), WorldInfo=self.world, Owner=self.pc,
+            bDeleteMe=False, bIsSpectator=False, bOnlySpectator=False, bBot=False, bFromPreviousLevel=False,
+            bIsInactive=False, bIsSaving=False, bSaveGameLoaded=True, bGFxMenuOpen=False, InjuredState=0,
+            InjuredDeadState=0)
+        self.pc.Pawn = Obj(Class=Obj(Name="WillowPlayerPawn"), WorldInfo=self.world, bDeleteMe=False,
+                           PlayerReplicationInfo=self.host, Controller=self.pc, InjuredState=0, GetHealth=lambda:10)
+        self.world.GRI.PRIArray = [self.host]
+        self.mode = mode.Session(Mock(), Mock(), self.client)
+        self.mode.attempted = self.mode.started = True
+        self.mode.identity = STAMP
+        self.mode.expected = mode.server_frontend.character(self.pc)
+        # A character paired in normal mode can be playing on TVHM.
+        self.client.expected.return_value = self.mode.paired = mode.server_frontend._digest(self.save,7,0)
+        self.mode.last = runtime.Reply("tick",True,"",role="solo",**dict.fromkeys(SOLO_PLAN,True))
+        self.mode.todo = ["exit_key"]
+        self.mode.front = Mock()
+
+    def tick(self, dt=1, *, idle=True):
+        self.clock.return_value += dt
+        self.assertTrue(self.mode.tick(lambda:self.pc, idle))
+        self.mode.front.launch.assert_not_called()
+        self.mode.runtime.request.assert_not_called()
+
+    def menu(self):
+        self.world.CommittedPersistentLevel = Obj(_path_name=lambda:"MenuMap.TheWorld:PersistentLevel")
+        self.movie = Obj(Class=Obj(Name="FrontendGFxMovie"), GetWPCOwner=lambda:self.pc,
+                         bRenderingDisabled=False, IsOverlayMenuOpen=lambda:False,
+                         **dict.fromkeys(mode.server_frontend._DIALOGS))
+        self.pc.GetFrontendMovie = lambda:self.movie
+
+    def test_dispatch_once_with_save_and_confirm_cached_menu_continuously(self):
+        self.tick()
+        self.client.take_exit.assert_called_once_with((1,1,0,0,0,0,0,0,0,0,0))
+        self.assertEqual(self.client.exit_ack,(self.nonce,"saving",7))
+        self.assertIsNone(self.client.presence)
+        self.assertIsNone(self.client.metrics)
+        self.assertFalse(self.client.network)
+        self.mode.reply(runtime.Reply("stop", True, ""))
+        self.pc.bReturningToMenu = True
+        self.tick()
+        self.pc.bReturningToMenu = False
+        with patch.object(self,"pc",None):
+            self.tick()
+        self.assertEqual(self.client.exit_ack,(self.nonce,"saving",7))
+        self.menu()
+        self.tick()
+        self.tick(60)
+        self.assertEqual(self.client.exit_ack,(self.nonce,"menu",7))
+        self.movie.SaveGameDlg = object()
+        self.tick()
+        self.movie.SaveGameDlg = None
+        self.tick()
+        self.assertEqual(self.client.exit_ack,(self.nonce,"failed",7))
+        self.pc.ReturnToTitleScreen.assert_called_once_with(False,False)
+        self.client.take_exit.assert_called_once()
+
+    def test_incomplete_polls_never_consume_even_with_a_previous_valid_roster(self):
+        self.client.presence = (1,1,0,0,0,0,0,0,0,0,0)
+        for obj,field,value in ((self.host,"bIsSaving",True),(self.game,"TravelCountdownTime",2),
+                                (self.world,"PreparingLevelNames",["Next"]),(self.game,"NumPlayers",2),
+                                (self.world.CommittedPersistentLevel,"_get_address",lambda:0)):
+            with self.subTest(field=field), patch.object(obj,field,value):
+                self.tick()
+        self.mode.problem = mode._RESTORE
+        self.tick()
+        self.client.take_exit.assert_not_called()
+        self.pc.ReturnToTitleScreen.assert_not_called()
+
+    def test_native_return_without_committed_level_requires_menu_world_and_frontend(self):
+        self.tick()
+        self.menu()
+        self.world.CommittedPersistentLevel = None
+        for path in ("Grass_P.TheWorld.PersistentLevel.WorldInfo",
+                     "menumap.TheWorld.PersistentLevel.WorldInfo_",
+                     "menumap.TheWorld.PersistentLevel.WorldInfo_x",
+                     "menumap.TheWorld.PersistentLevel.Other"):
+            self.world._path_name = lambda:path
+            self.tick()
+            self.assertEqual(self.client.exit_ack,(self.nonce,"saving",7))
+        self.world._path_name = lambda:"menumap.TheWorld:PersistentLevel.WorldInfo"
+        self.tick()
+        self.assertEqual(self.client.exit_ack,(self.nonce,"menu",7))
+        self.world._path_name = lambda:"menumap.TheWorld:PersistentLevel.WorldInfo_0"
+        self.tick()
+        self.assertEqual(self.client.exit_ack,(self.nonce,"menu",7))
+
+    def test_exit_checks_controller_slot_and_names_the_unconfirmed_stage(self):
+        self.tick()
+        self.menu()
+        self.pc.SaveGameFileId = 8
+        self.tick()
+        self.assertEqual(self.client.exit_ack,(self.nonce,"saving",7))
+        self.assertIn("slot del personaggio",self.client.publish.call_args.args[0])
+        self.pc.SaveGameFileId = 7
+        self.world.CommittedPersistentLevel = None
+        self.world._path_name = lambda:"MenuMap.TheWorld.PersistentLevel:WorldInfo"
+        self.tick()
+        self.assertEqual(self.client.exit_ack,(self.nonce,"menu",7))
+
+    def test_transient_controller_loss_during_travel_then_lowercase_menu(self):
+        self.tick()
+        self.menu()
+        getter = Mock(side_effect=RuntimeError("unload"))
+        self.clock.return_value += 1
+        self.mode.tick(getter,True)
+        self.assertEqual(self.client.exit_ack,(self.nonce,"saving",7))
+        self.world.CommittedPersistentLevel._path_name = lambda:"menumap.TheWorld.PersistentLevel"
+        self.tick()
+        self.assertEqual(self.client.exit_ack,(self.nonce,"menu",7))
+        self.clock.return_value += 1
+        self.mode.tick(getter,True)
+        self.assertEqual(self.client.exit_ack,(self.nonce,"failed",7))
+
+    def test_guest_in_lobby_refused_even_if_ipc_returns_a_nonce(self):
+        self.mode.todo = []
+        self.game.NumPlayers = self.game.EffectiveNumPlayers = 2
+        guest = Obj(**vars(self.host))
+        guest.Team,guest._get_address = Obj(TeamIndex=0),lambda:203
+        self.world.GRI.PRIArray.append(guest)
+        self.tick()
+        self.assertEqual(self.client.exit_ack,(self.nonce,"refused",0))
+        self.pc.ReturnToTitleScreen.assert_not_called()
+
+    def test_late_join_and_pending_connections_always_refused(self):
+        for obj,field,value in ((self.game,"EffectiveNumPlayers",2), (self.game,"NumTravellingPlayers",1),
+                                (self.game,"NumSpectators",1), (self.game,"NumPendingPlayers",1),
+                                (self.world,"NetDriver",Obj(ClientConnections=[object()]))):
+            with self.subTest(field=field), patch.object(obj,field,value,create=True):
+                self.client.exit_ack = None
+                self.tick()
+                self.assertEqual(self.client.exit_ack,(self.nonce,"refused",0))
+        self.pc.CanSaveGame = lambda:self.world.GRI.PRIArray.append(None) is None
+        self.client.exit_ack = None
+        self.tick()
+        self.assertEqual(self.client.exit_ack,(self.nonce,"refused",0))
+        self.pc.ReturnToTitleScreen.assert_not_called()
+
+    def test_refuse_changed_binding_open_menu_and_unsavable_host(self):
+        for obj,field,value in ((self.pc,"IsPrimaryPlayer",lambda:False), (self.pc,"CanSaveGame",lambda:False),
+                                (self.host,"bGFxMenuOpen",True),(self.pc,"IsLoadingMoviePlaying",lambda:True),
+                                (self.mode,"backup_failed",True), (self.client.expected,"return_value",SAVE)):
+            with self.subTest(field=field), patch.object(obj,field,value):
+                self.client.exit_ack = None
+                self.tick()
+                self.assertEqual(self.client.exit_ack,(self.nonce,"refused",0))
+        self.tick(idle=False)
+        self.pc.ReturnToTitleScreen.assert_not_called()
+
+    def test_no_action_for_missing_or_broken_request(self):
+        self.client.take_exit.side_effect = [None, "", Mock(), PermissionError()]
+        for _ in range(4):
+            self.tick()
+        self.pc.ReturnToTitleScreen.assert_not_called()
+        self.assertIsNone(self.client.exit_ack)
+        self.assertFalse(self.mode.problem)
+
+    def test_exception_after_dispatch_never_retries_or_confirms(self):
+        self.pc.ReturnToTitleScreen.side_effect = RuntimeError("private")
+        self.tick()
+        self.menu()
+        self.tick()
+        self.assertEqual(self.client.exit_ack,(self.nonce,"failed",7))
+        self.pc.ReturnToTitleScreen.assert_called_once_with(False,False)
+        self.assertNotIn("private",str(self.client.publish.call_args_list))
+
+    def test_wrong_slot_digest_or_modal_never_authorizes_closing(self):
+        self.tick()
+        self.menu()
+        for obj,field,value in ((self.save,"SaveGameId",8), (self.save.SaveGuid,"A",42),
+                                (self.save,"LastPlaythroughNumber",0), (self.movie,"SaveGameDlg",object()),
+                                (self.client.expected,"return_value",SAVE), (self.movie,"GetWPCOwner",lambda:None)):
+            with self.subTest(field=field), patch.object(obj,field,value):
+                self.tick()
+                self.assertNotEqual(self.client.exit_ack[1],"menu")
+        self.tick(45)
+        self.tick()
+        self.assertEqual(self.client.exit_ack,(self.nonce,"failed",7))
+        self.pc.ReturnToTitleScreen.assert_called_once_with(False,False)
+
+
 class HostPresetTests(unittest.TestCase):
     def setUp(self):
         self.clock = self.enterContext(patch.object(mode, "monotonic", return_value=0.))

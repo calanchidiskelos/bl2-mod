@@ -1,4 +1,4 @@
-"""Portable updater for the server monitor. Steam and BL2 are managed separately."""
+"""Portable updater. The running Monitor handles save and exit on a verified upgrade."""
 import ctypes
 import json
 import os
@@ -18,11 +18,12 @@ _ERROR = "Verifica la connessione, l’accesso al repository privato e i permess
 _STATUS = {
     "check": ("Verifica in corso…", "Controllo il monitor locale e l’ultima versione su GitHub."),
     "install": ("Aggiornamento in corso…", "Scarico e verifico il monitor. Attendi prima di aprirlo."),
-    "launch": ("Apertura del monitor…", "Verifico di nuovo il file prima di avviarlo."),
+    "launch": ("Apertura del monitor…", "Verifico il file. Se è in corso un aggiornamento, attendo "
+               "la conferma del salvataggio e della chiusura dell’host."),
     "new": ("Nuova versione disponibile", "Premi Aggiorna per installare la nuova versione accanto a quella attuale. "
             "Durante il download puoi lasciare aperti BL2 e il monitor."),
-    "ready": ("Monitor aggiornato", "Versione verificata. Prima di scegliere «Apri monitor», "
-              "salva e chiudi BL2 e chiudi il monitor precedente se è ancora aperto."),
+    "ready": ("Monitor aggiornato", "Con «Apri monitor», la versione precedente compatibile salva la partita, "
+              "verifica il backup e chiude BL2. Se ci sono ospiti, l’operazione si ferma."),
     "older": ("Versione locale più recente", "Il monitor resta invariato. La versione su GitHub è precedente."),
 }
 
@@ -119,7 +120,7 @@ class ServerUpdater:
             self.versions.append(label(cell, "—", GOLD if i else TEXT, 22, True))
         self.detail = label(main, color=TEXT, size=16)
         self.detail.configure(height=3, anchor="nw")
-        label(main, "L’aggiornamento riguarda solo il monitor. I file di Steam e BL2 restano invariati.")
+        label(main, "Il download lascia aperto BL2. Il nuovo Monitor gestisce l’aggiornamento delle mod.")
         label(main, str(self.folder), DIM, 14)
         tk.Frame(main, bg=SOFT, height=1).pack(fill="x", pady=px(15))
         auth = tk.Frame(main, bg=BG)
@@ -231,7 +232,7 @@ class ServerUpdater:
         if error:
             self.title.configure(text="Operazione non riuscita")
             self.detail.configure(text=error)
-            if not self.use_token:
+            if not self.use_token and job != "launch":
                 self.hint.configure(text="   Alternativa se GitHub CLI non è disponibile")
         else:
             self.versions[0].configure(text=result.current or "Non installata")

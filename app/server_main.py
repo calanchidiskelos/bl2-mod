@@ -14,6 +14,7 @@ from tkinter.scrolledtext import ScrolledText
 from controls import VERSION
 import game_install
 import server_background
+import server_handoff
 import server_link
 import server_watch
 import server_network
@@ -51,7 +52,7 @@ def _run(job, previous, stop, link, events):
         events.put(("log", text))
 
     def started(pid):
-        link.start(pid)
+        update.started(pid)
         events.put(("session", pid))
 
     def ended():
@@ -76,8 +77,12 @@ def _run(job, previous, stop, link, events):
             info = game_install.inspect()
         elif job == "watch" and info["state"] == "current" and not stop.is_set():
             exe = Path(info["path"]) / "Binaries/Win32/Borderlands2.exe"
+            update = server_handoff.Update(link,VERSION,stop,log)
             server_watch.watch(exe, stop, log, on_started=started, on_ended=ended, window=(1024, 576),
-                               light=True, on_crash=lambda code: events.put(("crash",code)))
+                               light=True, on_crash=lambda code: events.put(("crash",code)),on_poll=update.poll)
+            if update.finished:
+                events.put(("updated",None))
+                return
             info = game_install.inspect()
     except Exception as exc:
         text = str(exc) if isinstance(exc, ValueError) else _INVALID
@@ -389,6 +394,8 @@ class Server:
                 self.write(value)
             elif kind == "crash":
                 self.sessions.crash(value)
+            elif kind == "updated":
+                self.closing = True
             elif kind == "session":
                 self.pid = value
                 if value and not self.stop.is_set() and not self.closing:

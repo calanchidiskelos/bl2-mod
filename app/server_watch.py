@@ -382,12 +382,14 @@ def _save_crash(exe, pid, code, started):
     return name
 
 
-def _observe(win, game, pid, stop, log, on_started, on_ended, exe, started, on_crash=None):
+def _observe(win, game, pid, stop, log, on_started, on_ended, exe, started, on_crash=None, on_poll=None):
     try:
         _notify(on_started, pid)
         log("BL2 in esecuzione. Attendi la conferma della partita nel Monitor.")
         while not stop.is_set():
             code = win.exit_code(game)
+            if on_poll is not None:
+                on_poll(pid,code)
             if code is not None:
                 if code in _CRASHES:
                     if on_crash is not None:
@@ -410,7 +412,7 @@ def _observe(win, game, pid, stop, log, on_started, on_ended, exe, started, on_c
         _notify(on_ended)
 
 
-def _run(win, exe, stop, log, on_started, on_ended, *, window=None, on_crash=None, light=False):
+def _run(win, exe, stop, log, on_started, on_ended, *, window=None, on_crash=None, light=False, on_poll=None):
     games, clients = win.processes()
     _require(not games, _GAME_OPEN)
     _require(len(clients) == 1, _NO_STEAM)
@@ -448,7 +450,7 @@ def _run(win, exe, stop, log, on_started, on_ended, *, window=None, on_crash=Non
                     break
                 if window is not None and not retries and _minimize_steam(win,steam,clients[0]):
                     log("Steam ridotto a icona. Puoi riaprirlo dalla barra delle applicazioni.")
-                code = _observe(win, game, pid, stop, log, on_started, on_ended, exe, started, on_crash)
+                code = _observe(win, game, pid, stop, log, on_started, on_ended, exe, started, on_crash, on_poll)
             if stop.is_set():
                 break
             if code == 0:
@@ -472,7 +474,7 @@ def _run(win, exe, stop, log, on_started, on_ended, *, window=None, on_crash=Non
     log(_STOPPED)
 
 
-def watch(exe, stop, log, *, on_started=None, on_ended=None, window=None, on_crash=None, light=False):
+def watch(exe, stop, log, *, on_started=None, on_ended=None, window=None, on_crash=None, light=False, on_poll=None):
     """Run on a worker thread. Return True on stop/clean exit, False on refusal.
 
     stop is a threading.Event. log(text), on_started(pid), on_ended() run on
@@ -489,7 +491,7 @@ def watch(exe, stop, log, *, on_started=None, on_ended=None, window=None, on_cra
         win = _Windows()
         with win.lock():
             _run(win, Path(exe), stop, log, on_started, on_ended, window=window,
-                 on_crash=on_crash,light=light)
+                 on_crash=on_crash,light=light,on_poll=on_poll)
         return True
     except _Refused as exc:
         log(str(exc))

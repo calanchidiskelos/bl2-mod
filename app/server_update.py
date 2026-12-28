@@ -8,10 +8,12 @@ from pathlib import Path
 import re
 import subprocess
 import tempfile
+from time import monotonic, sleep
 
 from deathtrap import PatchError
 import github_release as gh
 import save_backup
+import server_link
 import server_watch
 
 
@@ -19,7 +21,9 @@ _NAME = re.compile(r"BL2-Mod-Server-([0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6})\.exe", 
 _LIMIT = 32 << 20
 _CHANGED = "La versione o la cartella è cambiata. Premi Verifica."
 _CONFLICT = "Esiste già un file diverso con quel nome. Spostalo e premi Verifica."
-_BUSY = "Prima di aprire il monitor, chiudi BL2 e il monitor precedente sul server."
+_BUSY = "BL2 o un altro Monitor è aperto. Controlla il server e riprova con Verifica."
+_WAIT = "Attendi che l’host sia solo e la partita stabile, poi premi Verifica e Apri monitor."
+_FAILED = "Salvataggio o chiusura non confermati. Controlla il Monitor e il backup prima di riprovare."
 _LOCAL = "Verifica la cartella del monitor, lo spazio disponibile e i permessi di scrittura."
 
 
@@ -139,19 +143,72 @@ def _busy(folder, windows):
     return any(find(None, f"BL2 Mod Server  ·  {v}") for v in _versions(folder))
 
 
+def _handover(folder, offer, windows, pid):
+    """Ask only the older Monitor managing this host. It rechecks guests in BL2."""
+    root = server_link._root()
+    session = server_link._get(root, "session.json")
+    token, version = session.get("token"), session.get("version")
+    home = sha256(str(folder.resolve(strict=True)).casefold().encode("utf-8")).hexdigest()
+    if (type(session.get("game")) is not int or session["game"] != pid
+            or session.get("home") != home or type(version) is not str
+            or not gh._VERSION.fullmatch(version) or gh._number(version) >= gh._number(offer.version)
+            or type(token) is not str or not re.fullmatch("[0-9a-f]{32}", token)
+            or not server_link._event(token)):
+        raise PatchError(_BUSY)
+    state = server_link._get(root, "state.json")
+    stamp, packet = state.get("time"), server_link.seats(state.get("seats"))
+    now = monotonic()
+    if (state.get("token") != token or type(stamp) not in (float, int)
+            or not 0 <= now-stamp <= 7 or not packet or packet[1] != 1 or any(packet[3::2])):
+        raise PatchError(_WAIT)
+    nonce = os.urandom(16).hex()
+    server_link._put(root, "update.json", token=token, game=pid, nonce=nonce, time=now,
+                     version=offer.version, digest=offer.asset.digest, zone=packet[0])
+    while monotonic() < now+75:
+        result = server_link._get(root, "update-result.json")
+        if (result.get("token") == token and result.get("nonce") == nonce
+                and type(result.get("game")) is int and result["game"] == pid):
+            if result.get("status") == "busy":
+                raise PatchError(_WAIT)
+            if result.get("status") != "ready":
+                raise PatchError(_FAILED)
+            break
+        sleep(.25)
+    else:
+        raise PatchError(_FAILED)
+    deadline = monotonic()+12
+    while _busy(folder, windows):
+        if monotonic() >= deadline:
+            raise PatchError(_BUSY)
+        sleep(.25)
+
+
 def launch(folder, offer):
     if offer.state != "ready" or offer.current != offer.version:
         raise PatchError(_CHANGED)
     exe = folder / _name(offer.asset)
     try:
         windows = server_watch._Windows()
-        with windows.lock(), _read_lock(exe):
-            if _busy(folder, windows):
-                raise PatchError(_BUSY)
-            if _inspect(folder, offer.asset) != offer:
-                raise PatchError(_CHANGED)
-            subprocess.Popen([str(exe)], cwd=folder, shell=False, stdin=subprocess.DEVNULL,
-                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        with _read_lock(exe):
+            games = windows.processes()[0]
+            if games:
+                if len(games) != 1 or type(games[0]) is not int or not 0 < games[0] < 2**32:
+                    raise PatchError(_BUSY)
+                if _inspect(folder, offer.asset) != offer:
+                    raise PatchError(_CHANGED)
+                try:
+                    _handover(folder, offer, windows, games[0])
+                except PatchError:
+                    raise
+                except (ValueError, OSError):
+                    raise PatchError(_BUSY) from None
+            with windows.lock():
+                if _busy(folder, windows):
+                    raise PatchError(_BUSY)
+                if _inspect(folder, offer.asset) != offer:
+                    raise PatchError(_CHANGED)
+                subprocess.Popen([str(exe)], cwd=folder, shell=False, stdin=subprocess.DEVNULL,
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     except server_watch._Refused:
         raise PatchError(_BUSY) from None
     except OSError:
