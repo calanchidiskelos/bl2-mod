@@ -252,6 +252,7 @@ class BridgeTests(unittest.TestCase):
             self.assertEqual([phase for (name,phase,_,_),_ in self.driver.watch.call_args_list
                               if name==path],[self.phase.POST])
         self.assertEqual(self.ui.rank50.dirty.call_count,4)
+        self.ui.rank50.dirty.assert_called_with(self.pc)
         self.ui.rank50.update.assert_not_called()
         self.tick()
         self.ui.rank50.update.assert_called_once_with(self.ui._pc,self.sdk,True)

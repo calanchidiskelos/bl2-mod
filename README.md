@@ -2,13 +2,21 @@
 
 Menu interno sperimentale per **Borderlands 2 su Steam, Windows, build 9218157**. Sul PC che ospita la partita usa **BL2 Mod Server 0.8.46**. Per l’installazione standard sul PC di gioco resta disponibile la **0.8.11**. Le due versioni hanno strumenti di aggiornamento separati.
 
-## SDK BL2 Mod · anteprima 0.9.7
+## SDK BL2 Mod · anteprima 0.9.8
 
-Il Monitor 0.9.7 richiede **cinque posti totali**, con quattro ospiti nella squadra principale e l’host in una squadra separata. La versione stabile servita dall’Updater resta la 0.8.46. Le indicazioni sul profilo a cinque posti e sul driver si riferiscono all’anteprima.
+Il Monitor 0.9.8 richiede **cinque posti totali**, con quattro ospiti nella squadra principale e l’host in una squadra separata. La versione stabile servita dall’Updater resta la 0.8.46. Le indicazioni sul profilo a cinque posti e sul driver si riferiscono all’anteprima.
 
 Il [driver nativo](native/SDK.md) gestisce le registrazioni delle mod e la consegna ai gestori. UnrealSDK fornisce ancora le chiamate sincrone del motore, la console interna e gli oggetti di gioco. Per abilitare il driver sul server, estrai la [console 0.3.0](native/README.md) in `%LOCALAPPDATA%\Programs\BL2 Mod\Indipendente\0.3.0` prima di avviare il gioco. Il server controlla l’hash della DLL a 32 bit. Se manca o non è valida, conserva il collegamento precedente. Cerca **Driver nativo 1 attivo** nel registro di gioco per verificare il caricamento.
 
 **Verifica.cmd** controlla le registrazioni fuori dalla partita. **Collegamento.cmd** confronta il profilo attivo con quello a cinque posti e controlla i nomi delle funzioni dichiarate dal gioco in sola lettura. La presenza di una funzione non certifica la consegna dell’evento. I moduli attivi della console senza UnrealSDK richiedono una sessione separata con al massimo quattro partecipanti.
+
+### Novità della 0.9.8
+
+**Grado Duro +50%** si attiva all’avvio dell’host dal Monitor. Aggiunge 50 punti percentuali ai bonus personali abilitati. Chi ha già il 12% sul danno dell’arma ottiene il 62% durante la partita. Le percentuali nel profilo e i gettoni restano personali. Con **F8 → 5 → 2 → 5** l’host può sospendere il bonus fino al prossimo avvio. Il comando degli ospiti `!mods` non comunica lo stato del bonus.
+
+**Bottino extra durante i viaggi.** Il server sospende i controlli durante il conto alla rovescia, verifica per due volte la nuova mappa e il personaggio e distingue le tabelle scaricate da quelle ancora attive. Se BL2 ha già ripristinato i valori, la mod verifica i dati prima di procedere. Il cambio di mappa non autorizza a sovrascrivere modifiche di origine incerta.
+
+Se il ripristino non è verificabile, l’host sospende il profilo automatico e mantiene l’avviso. **F8 → 5 → 2 → 2** mostra il resoconto locale. Il Monitor scarta le misure scadute e può tornare a leggere presenze e prestazioni appena conferma la sessione originale. Prima di riattivare le mod usa **Salva ed esci** a lobby vuota e riavvia BL2 dal Monitor.
 
 ### Novità della 0.9.7
 
@@ -84,7 +92,7 @@ Lo stato **OK** indica che il controllo periodico ha risposto senza eccezioni. C
 
 ### Prestazioni in cooperativa
 
-Nell’anteprima 0.9.7 apri **Prestazioni** per confrontare gli ultimi campioni. Il grafico mostra FPS, massimi e P99. Il P99 è la durata entro cui si è concluso il 99% dei fotogrammi, arrotondata al mezzo millisecondo superiore. **Rete e mod** mostra il ping per posto anonimo e la differenza assoluta rispetto al campione precedente. Il trattino indica una misura assente. La variazione tra due letture non misura la perdita di pacchetti. I nomi degli ospiti e gli indirizzi restano fuori dal registro.
+Nell’anteprima 0.9.8 apri **Prestazioni** per confrontare gli ultimi campioni. Il grafico mostra FPS, massimi e P99. Il P99 è la durata entro cui si è concluso il 99% dei fotogrammi, arrotondata al mezzo millisecondo superiore. **Rete e mod** mostra il ping per posto anonimo e la differenza assoluta rispetto al campione precedente. Il trattino indica una misura assente. La variazione tra due letture non misura la perdita di pacchetti. I nomi degli ospiti e gli indirizzi restano fuori dal registro.
 
 Il server valuta il carico ogni secondo. Sotto 58 FPS o con almeno tre fotogrammi oltre 33 ms in un secondo riduce il lavoro differibile. Sotto 50 FPS o con almeno tre fotogrammi oltre 50 ms applica il livello più prudente. Attende due rilevazioni consecutive prima di salire e cinque per scendere di un livello. Le verifiche di accesso, le rianimazioni e i viaggi continuano. Il Monitor registra anche le pause da 1,5 secondi nella stessa mappa durante il campionamento, separandole dalle misure dei normali fotogrammi.
 
@@ -244,7 +252,7 @@ In **Strage di banditi**, se attivi il raduno dopo un ingresso rifiutato, BL2 Mo
 | 4 | ×2 | 2 |
 | 5 | ×2 | 2 |
 
-Il profilo Server 0.9.7 conta anche l’host. I moltiplicatori di nemici e bottino compatibili restano entrambi a ×2, indipendentemente dal numero di ospiti. Il gioco può già variare i valori di partenza. Se raddoppiano sia i nemici sia le risorse per ciascuno, si possono ottenere quattro volte le risorse complessive. Il totale comprende il rilascio normale. Il bonus di rarità per salute resta separato. Gli oggetti di missione sono esclusi.
+Il profilo Server 0.9.8 conta anche l’host. I moltiplicatori di nemici e bottino compatibili restano entrambi a ×2, indipendentemente dal numero di ospiti. Il gioco può già variare i valori di partenza. Se raddoppiano sia i nemici sia le risorse per ciascuno, si possono ottenere quattro volte le risorse complessive. Il totale comprende il rilascio normale. Il bonus di rarità per salute resta separato. Gli oggetti di missione sono esclusi.
 
 La mod applica il moltiplicatore agli incontri comuni riconosciuti, anche misti con Badass. Esclude boss, unici e incontri di missione riconosciuti. Il gioco può limitare i nemici simultanei, gli spazi delle casse e le rarità disponibili al livello corrente. Aumentare sia i nemici sia le estrazioni può generare molto bottino e ridurre le prestazioni.
 
@@ -316,15 +324,15 @@ Le tabelle condivise modificate dall’host si applicano anche se il colpo final
 
 ## Cooperativa sperimentale
 
-### Grado Duro al 50%
+### Grado Duro aggiuntivo
 
-**Bonus Grado Duro 50%** è disattivato a ogni avvio. BL2 usa normalmente i bonus personali di ciascun giocatore. L’host può attivare il 50% per tutti o disattivarlo con **F8 → 5 → 2 → 5**. La scelta resta valida durante i cambi mappa della stessa sessione.
+Il Monitor abilita **Bonus Grado Duro +50%** per l’host e gli ospiti. Un avvio manuale del gioco senza Monitor mantiene il comportamento originale finché l’host non attiva il bonus. La scelta con **F8 → 5 → 2 → 5** vale anche durante i cambi mappa della stessa sessione.
 
-Quando la mod è attiva, l’host applica il 50% a ciascuna delle 14 categorie del Grado Duro. Il bonus personale viene sostituito anche se supera il 50%. I 19 effetti includono quelli per la seconda arma. Intervallo fra colpi, dispersione e ritardi seguono il verso previsto da BL2. Abilità, oggetti e scudi continuano a contribuire al risultato finale.
+Il bonus temporaneo si somma ai coefficienti che BL2 ha calcolato per le 14 categorie e i 19 effetti, compresi quelli della seconda arma. La mod applica il segno previsto per tempi, rinculo e dispersione. Abilità, scudi e armi continuano a contribuire al calcolo di BL2. Il bonus sul danno dell’arma non garantisce un aumento del 50% sul colpo finale. Anche capacità e velocità di ricarica dello scudo possono aumentare nella stessa proporzione e lasciare invariato il tempo da vuoto a pieno.
 
-La mod opera sulle singole istanze attive della partita. Se un giocatore ha spento i bonus dal proprio menu, prova a creare un effetto temporaneo senza cambiare la preferenza. Puoi spendere gettoni normalmente. Spegnendo la mod, BL2 torna a calcolare i bonus dai progressi correnti. La mod non scrive punti, gettoni o file del profilo.
+Con i bonus personali disabilitati, la mod prova ad applicare solo il bonus temporaneo senza cambiare la preferenza del giocatore. La spesa di gettoni richiede un nuovo calcolo di BL2 per il personaggio interessato. La mod attende il completamento del caricamento o del salvataggio e usa i nuovi valori personali senza accumulare più volte il +50%. Quando si disattiva, BL2 ricalcola gli effetti dal profilo corrente.
 
-**ON** indica la richiesta dell’host. Cerca **Grado Duro** in `Binaries/Win32/Plugins/unrealsdk.log` per vedere quanti giocatori hanno tutti i 19 effetti confermati sull’host. L’applicazione attende il completamento di caricamenti e salvataggi. Il menu personale dell’ospite può mostrare i valori originali. I calcoli eseguiti esclusivamente sul PC ospite richiedono una verifica separata.
+Cerca **Grado Duro** in `Binaries/Win32/Plugins/unrealsdk.log` sull’host. Il primo conteggio indica quanti giocatori hanno tutti gli effetti confermati. Il secondo verifica se il modificatore del danno è collegato all’arma principale equipaggiata. Durante un cambio arma o con un’arma senza dati leggibili la conferma può mancare. Il registro non misura i danni sul bersaglio. La mod non scrive nei profili, non cambia la schermata Grado Duro degli ospiti e non invia loro percentuali in chat.
 
 ### Chat della partita
 

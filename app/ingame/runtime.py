@@ -66,7 +66,7 @@ class Reply:
 
 
 _SESSION_LABELS = {"commands_only": "Chat · Solo comandi", "voice_muted": "Silenzia voce",
-                   "rank50": "Bonus Grado Duro 50%"}
+                   "rank50": "Bonus Grado Duro +50%"}
 _BOUND_OPTIONS = ("party_tp", *_SESSION_LABELS)
 _PLAIN = {"status", "travel", "quick_travel", "quests", "back", "ghost", "narrow", "stop_escape",
           "exit", "stop"}
@@ -343,7 +343,7 @@ class Runtime:
                 return "PAUSED" if self.service_paused(name) else on(enabled)
             return (f"TP {status('teleport',self._party_session)} | Travel {status('travel',self._exit_key)}"
                     f" | Gate {status('gate',self._core.gate_active)}",
-                    f"Farm {on(self._core.farm_active)} | Pickup {on(self._collect_for)} | Rank {on(self.rank50)}",
+                    f"Farm {on(self._core.farm_active)} | Pickup {on(self._collect_for)}",
                     f"Commands only {on(self.commands_only)} | Voice mute {on(self.voice_muted)}")
         return ()
 

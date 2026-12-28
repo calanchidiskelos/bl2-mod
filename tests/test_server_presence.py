@@ -217,6 +217,82 @@ class PresenceTests(unittest.TestCase):
                     self.assertIsNone(client.presence)
         self.refresh.assert_not_called()
 
+    def suspended(self):
+        client = Mock(network="",presence=None,metrics={"zone":"Old_P","players":5,"end":99.})
+        client.connected.return_value = True
+        game = mode.Session(Mock(lobby=self.lobby),Mock(),client)
+        game.started = game.attempted = True
+        game.identity = mode.lobby._identity(self.pc)[:4]
+        game.zone = "Old_P"
+        client.expected.return_value = game.paired = game.expected = "b"*64
+        self.clock = self.enterContext(patch.object(mode,"monotonic",return_value=100.))
+        self.enterContext(patch.object(mode.server_frontend,"character",return_value=game.expected))
+        self.enterContext(patch.object(mode.server_frontend,"live_mode",return_value=_PUBLIC))
+        game.reply(Mock(action="tick",message="",role="host",hosting=True,gate_note="",
+                        notes=("Ripristino del bottino incompleto. NOTA PRIVATA",)))
+        self.assertIsNone(client.metrics)
+        self.assertIn("Bottino extra",game.problem)
+        self.assertNotIn("NOTA PRIVATA",game.problem)
+        return game,client
+
+    def test_failed_restore_tracks_verified_seats_without_recovery_or_refreshes(self):
+        game,client = self.suspended()
+        self.assertTrue(game.tick(lambda:self.pc,True))
+        self.assertEqual(client.presence,(1,1,0,1,4,2,1020,3,0,0,0))
+        self.assertEqual(game.observer_role,"host")
+        self.assertEqual((client.network,game.zone),(_PUBLIC,"Sanctuary_P"))
+        client.metrics = {"zone":game.zone,"players":4,"end":100.}
+        self.clock.return_value += 2
+        game.tick(lambda:self.pc,True)
+        self.assertEqual(client.metrics["players"],4)
+        self.world.CommittedPersistentLevel = lobby_scene.Actor(
+            "Level",_path_name=lambda:"Ash_P.TheWorld:PersistentLevel")
+        self.clock.return_value += 2
+        game.tick(lambda:self.pc,True)
+        self.assertIsNone(client.metrics)
+        self.assertEqual(game.zone,"Ash_P")
+        self.assertEqual(client.presence[0],2)
+        for guest in self.guests:
+            self.leave(guest)
+        for step in (1,6,35):
+            self.clock.return_value += step
+            game.tick(lambda:self.pc,True)
+        self.assertEqual(game.observer_role,"solo")
+        self.assertEqual(client.presence[3:],(0,)*8)
+        client.publish.assert_called_with(mode._RESTORE+" Modulo coinvolto • Bottino extra")
+        self.refresh.assert_not_called()
+        game.runtime.request.assert_not_called()
+
+    def test_failed_restore_never_infers_an_empty_lobby_or_keeps_old_metrics(self):
+        game,client = self.suspended()
+        for obj,name,value in (
+                (self.game,"NumPlayers",2),(self.game,"TravelCountdownTime",1),
+                (self.game,"TravelPostCountdownTime",2),(self.guests[1],"bIsSaving",True),
+                (self.world,"PreparingLevelNames",["Next_P"]),(self.world,"NetMode",3),
+                (self.world,"CommittedPersistentLevel",None),(self.pc,"bReturningToMenu",True),
+                (self.pc,"addr",99999),(client.expected,"return_value","c"*64)):
+            with self.subTest(field=name):
+                self.clock.return_value += 3
+                game.tick(lambda:self.pc,True)
+                self.assertEqual(game.observer_role,"host")
+                client.metrics = {"zone":game.zone,"players":4,"end":self.clock.return_value}
+                with patch.object(obj,name,value):
+                    self.clock.return_value += 3
+                    game.tick(lambda:self.pc,True)
+                    self.assertIsNone(client.presence)
+                    self.assertIsNone(client.metrics)
+                    self.assertEqual((client.network,game.observer_role),("",""))
+        game.runtime.request.assert_not_called()
+
+    def test_refreshing_heartbeat_does_not_refresh_an_expired_frame_window(self):
+        game,client = self.suspended()
+        game.tick(lambda:self.pc,True)
+        client.metrics = {"zone":game.zone,"players":4,"end":self.clock.return_value}
+        self.clock.return_value += 12.1
+        game.tick(lambda:self.pc,True)
+        self.assertIsNone(client.metrics)
+        self.assertEqual(client.presence,(1,1,0,1,4,2,1020,3,0,0,0))
+
 
 class SeatSchemaTests(unittest.TestCase):
     def test_bounds_empty_seats_and_duplicate_guest_tags(self):

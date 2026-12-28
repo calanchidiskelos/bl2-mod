@@ -72,7 +72,11 @@ class CounterTests(unittest.TestCase):
         self.assertEqual(info("ping"),"Your ping: 56 ms")
         self.b.Ping = True
         self.assertEqual(info("ping"),"Ping unavailable.")
-        self.assertTrue(all(len(row)<=50 for row in info("mods")))
+        normal = info("mods")
+        self.assertTrue(all(len(row)<=50 for row in normal))
+        rt.rank50 = True
+        self.assertEqual(info("mods"),normal)
+        self.assertNotRegex(" ".join(normal).lower(),r"rank|grado|50%")
         rt.service_paused = lambda k:k=="teleport"
         self.assertIn("TP PAUSED",info("mods")[0])
         info("ammo")

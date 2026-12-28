@@ -185,7 +185,7 @@ class Server:
                      "Secondarie in dialogo · 4 ospiti + host separato",
               gap=10, width=400)
         label(right, "Salta dialoghi OFF all’avvio · F8 → 5 → 5\n"
-                     "Grado Duro 50% OFF all’avvio · F8 → 5 → 2 → 5\n"
+                     "Grado Duro +50% ON all’avvio · F8 → 5 → 2 → 5\n"
                      "Con ospiti si attivano Raduno e Viaggio con E.",
               gap=7, width=400)
         label(right, "Chat solo comandi · Voce silenziata · Aiuto !tp", 15, GOLD, True, 11, 400)

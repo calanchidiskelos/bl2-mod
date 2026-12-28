@@ -32,6 +32,77 @@ class FarmTransitionTests(unittest.TestCase):
         self.assertEqual(self.coordinator.collection_identity,(1,2,3,12))
         self.assertEqual(self.coordinator.farm_warning,"")
 
+    def enable_server(self):
+        self.coordinator._fixed_farm = True
+        self.game = 0x10000
+        self.memory.update({3+0x398:self.game,self.game+0xE0:3})
+        self.session._class.side_effect = lambda obj: "WillowCoopGameInfo" if obj==self.game else "Level"
+        self.enable()
+
+    def test_server_skips_native_countdown_before_persistent_level_changes(self):
+        self.enable_server()
+        for countdown,post in ((1,0),(0,1)):
+            self.memory.update({self.game+0x48C:countdown,self.game+0x490:post})
+            self.coordinator.poll(self.steam)
+            self.assertIsNone(self.coordinator.collection_identity)
+            self.assertIsNone(self.coordinator.enemy_drop_rules)
+            self.assertIn("Caricamento",self.coordinator.farm_warning)
+            for mod in self.mods.values():
+                mod.tick.assert_not_called()
+                mod.stop.assert_not_called()
+        self.memory[self.game+0x490] = 0
+        self.coordinator.poll(self.steam)
+        self.assertEqual(self.coordinator.collection_identity,(1,2,3,12))
+        for mod in self.mods.values():
+            mod.tick.assert_called_once()
+            mod.stop.assert_not_called()
+            mod.start.assert_called_once()
+
+    def test_server_rebind_requires_two_observations_of_same_level_and_pawn(self):
+        self.enable_server()
+        self.loading()
+        self.arrive((1,4,3))
+        self.arrive((1,5,3))
+        self.memory[3+0x420] = 14
+        self.coordinator.poll(self.steam)
+        self.assertIsNone(self.coordinator.collection_identity)
+        self.assertIn("Caricamento",self.coordinator.farm_warning)
+        for mod in self.mods.values():
+            mod.start.assert_called_once()
+            mod.stop.assert_not_called()
+        self.coordinator.poll(self.steam)
+        self.coordinator.poll(self.steam)
+        self.assertEqual(self.coordinator.collection_identity,(1,5,3,14))
+        self.assertFalse(self.coordinator.farm_warning)
+        for mod in self.mods.values():
+            self.assertEqual(mod.start.call_count,2)
+            mod.stop.assert_called_once()
+
+    def test_server_travel_does_not_rewrite_a_failed_restore_on_manual_retry(self):
+        self.enable_server()
+        loot = self.mods["loot"]
+        def fail():
+            loot.active = False
+            return engine.gear_pools._RESTART
+        loot.stop.side_effect = fail
+        loot.restore_detail = "Tabelle non confermate."
+        self.arrive()
+        self.arrive()
+        self.assert_no_reactivation()
+        report = self.coordinator.stop()
+        self.assertEqual(report.farm["loot"],engine.gear_pools._RESTART)
+        self.assertIn(loot.restore_detail,report.info)
+        with self.assertRaisesRegex(PatchError,"Ripristino del bottino"):
+            self.farm(self.steam,self.choice)
+        loot.start.assert_called_once()
+
+    def test_server_manual_off_during_settling_cancels_grant(self):
+        self.enable_server()
+        self.arrive()
+        self.farm(self.steam,None)
+        self.arrive()
+        self.assert_no_reactivation()
+
     def loading(self):
         self.memory[3+0x418] = 1
         self.session.player.side_effect = PatchError("Personaggio in caricamento")

@@ -94,3 +94,54 @@ class ResourceOnlyTests(unittest.TestCase):
         self.assertEqual(self.s.writes.count(self.ammo[2].address),2)
         self.assertFalse(self.mod.active)
         self.assertEqual(self.s.memory,self.original)
+
+    def test_retired_source_list_never_reads_cached_cash_or_ammo_rows(self):
+        s = self.s
+        self.mod.start(self.steam,2,True)
+        self.assertTrue(self.mod.active)
+        table = self.cash[0].table
+        rows = s._uint(table+0x48)
+        s.put(s.objects+4*s._uint(table+0x20),"I",0)
+        s.writes.clear()
+        unpack = s._unpack
+        def guarded(fmt,address):
+            self.assertFalse(table<=address<table+0x58)
+            self.assertFalse(rows<=address<rows+0x100)
+            return unpack(fmt,address)
+        with patch.object(s,"_unpack",side_effect=guarded):
+            self.assertEqual(self.mod.stop(),gp._STOP)
+        self.assertIn("scaricate da BL2 1",self.mod.restore_detail)
+        self.assertEqual(len(s.writes),8)
+        for change in self.cash[1:]+self.ammo[2:]:
+            self.assertEqual(change.current(s),change.original)
+
+    def test_reset_resource_list_in_new_storage_is_read_only(self):
+        s = self.s
+        self.mod.start(self.steam,2,True)
+        self.assertTrue(self.mod.active)
+        table = self.cash[0].table
+        old,new = s._uint(table+0x48),0x3C000
+        s.memory[new:new+256] = self.original[old:old+256]
+        s.put(table+0x48,"I",new)
+        s.writes.clear()
+        previous = bytes(s.memory[old:old+256])
+        self.assertEqual(self.mod.stop(),gp._STOP)
+        self.assertEqual(s.memory[old:old+256],previous)
+        self.assertEqual(s.memory[new:new+256],self.original[old:old+256])
+        self.assertEqual(len(s.writes),8)
+
+    def test_moved_source_with_edited_scales_never_receives_a_rollback(self):
+        s = self.s
+        self.mod.start(self.steam,2,True)
+        self.assertTrue(self.mod.active)
+        table = self.cash[0].table
+        old,new = s._uint(table+0x48),0x3C000
+        previous = bytes(s.memory[old:old+256])
+        s.memory[new:new+256] = previous
+        s.put(table+0x48,"I",new)
+        s.writes.clear()
+        self.assertEqual(self.mod.stop(),gp._RESTART)
+        self.assertIn("munizioni",self.mod.restore_detail)
+        self.assertEqual(s.memory[old:old+256],previous)
+        self.assertEqual(s.memory[new:new+256],previous)
+        self.assertEqual(len(s.writes),8)

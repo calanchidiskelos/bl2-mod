@@ -206,6 +206,21 @@ class HostFrameTests(unittest.TestCase):
         self.bridge.server = self.server
         self.assertNotIn("FPS",self.render(20))
 
+    def test_rollback_sampling_needs_a_fresh_verified_observation(self):
+        self.measure()
+        self.server.problem = "Ripristino del bottino incompleto."
+        self.assertEqual(self.render(20),"")
+        self.server.last = replace(self.reply,role="waiting",hosting=False)
+        self.server.observer_role = "host"
+        self.measure()
+        self.server.observer_role = ""
+        self.assertEqual(self.render(20),"")
+        self.server.zone = "Next_P"
+        self.server.observer_role = "solo"
+        self.measure()
+        self.assertEqual(self.bridge._frames.report["zone"],"Next_P")
+        self.assertFalse(self.requests)
+
 
 if __name__ == "__main__":
     unittest.main()

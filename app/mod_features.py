@@ -40,8 +40,8 @@ _CATALOG = {
                  "I comandi !tp degli ospiti richiedono la gestione della chat sull’host."),
     "travel": ("Viaggio con E", "bridge",
                "Il viaggio automatico con E richiede BL2 Mod in gioco. Da console usa exit."),
-    "rank": ("Bonus Grado Duro 50%", "bridge",
-             "Il bonus è facoltativo e si attiva in gioco per la singola sessione."),
+    "rank": ("Bonus Grado Duro +50%", "bridge",
+             "Il Monitor aggiunge 50 punti percentuali ai bonus personali. F8 lo disattiva per la sessione."),
     "revival": ("Lotta per la vita", "bridge",
                 "Il bonus di movimento e la rianimazione rapida richiedono BL2 Mod in gioco."),
     "dialogs": ("Salta dialoghi", "bridge",
@@ -50,11 +50,10 @@ _CATALOG = {
                "Lo sblocco del personaggio si gestisce dal menu in gioco."),
 }
 
-# Runtime requests retain their historical names. Dialogue skipping and the
-# rank bonus stay manual, including after travel and during recovery.
+# Apply the additive bonus only after the host is verified. Keep dialogue skipping manual.
 _STARTUP = (("hosting", "hosting"), ("commands_only", "chat"), ("voice_muted", "voice"),
             ("fifth", "lobby"), ("farm", "farm"), ("missions", "missions"),
-            ("party_tp", "party_tp"), ("exit_key", "travel"))
+            ("party_tp", "party_tp"), ("rank50", "rank"), ("exit_key", "travel"))
 
 
 def server_plan(farm):

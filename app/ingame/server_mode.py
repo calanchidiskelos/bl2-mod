@@ -274,6 +274,7 @@ class Session:
         self._quick = False
         self.started = self.attempted = False
         self.paired = self.expected = self.stable = self.problem = ""
+        self.observer_role = ""
         self.manual = False
         self.since = 0.
         self.identity = None
@@ -346,6 +347,10 @@ class Session:
         # while its headline describes the current mission.
         self.problem = _restore_problem(result)
         if self.problem:
+            # Never present the last healthy map or seat counts as live.
+            self.client.metrics = None
+            self.client.presence = None
+            self.candidate = None
             return
         if action == self.pending:
             self.pending = ""
@@ -653,6 +658,47 @@ class Session:
                 self.client.presence = None
         return prefix+roster+" in partita. "+status+self.distance
 
+    def _watch_rollback(self, get_pc, now):
+        """Keep the error latched. Observe only the original, paired host.
+
+        No profile actions, vacancy refreshes, or automatic repair requests
+        may run while a previous change is unaccounted for.
+        """
+        if (not self.problem.startswith(_RESTORE) or not self.attempted
+                or not self.identity or not self.paired or not self.expected):
+            return
+        pc = get_pc()
+        if (pc is None or pc.bReturningToMenu or lobby._identity(pc)[:4]!=self.identity
+                or pc.IsLoadingMoviePlaying()):
+            return
+        world = pc.WorldInfo
+        zone,_ = _level(world,True)
+        if (not zone or world.Game.TravelCountdownTime or getattr(world.Game,"TravelPostCountdownTime",0)
+                or server_frontend.character(pc)!=self.expected or self.client.expected()!=self.paired):
+            return
+        members = lobby._members(pc)
+        if len(members)!=world.Game.NumPlayers or any(p.bIsSaving for p in members):
+            return
+        packet = self.presence.read(pc,zone,members,now,"",None)
+        if packet is None:
+            return
+        mode = server_frontend.live_mode(pc)
+        self.zone = zone
+        self.observer_role = "host" if len(members)>1 else "solo"
+        self.client.network = mode
+        self.client.presence = packet
+
+    def _expire_metrics(self, now):
+        # A new heartbeat does not make an old ten-second window current.
+        # Retain only windows still accepted by server_performance.
+        sample = getattr(self.client,"metrics",None)
+        if type(sample) is not dict:
+            return
+        end = sample.get("end")
+        if (type(end) not in (float,int) or not 0<=now-end<=12
+                or self.zone!=sample.get("zone") or self.candidate):
+            self.client.metrics = None
+
     def tick(self, get_pc, idle):
         now = monotonic()
         if now < self.poll:
@@ -678,6 +724,16 @@ class Session:
             self.client.presence = None
         if self.problem:
             self.client.network = ""
+            self.observer_role = ""
+            try:
+                self._watch_rollback(get_pc, now)
+            except Exception:
+                # An incomplete roster or unloaded object invalidates this
+                # sample without replacing the original diagnostic.
+                pass
+            if not self.observer_role:
+                self.client.metrics = None
+            self._expire_metrics(now)
             self.client.publish(self.problem)
             return True
         try:
@@ -701,5 +757,6 @@ class Session:
                 status = "Attendo i dati della partita. Verifica la mappa in BL2."
             if status in (_LOST, _TIMEOUT, _NO_REPLY):
                 self.problem = status
+            self._expire_metrics(now)
             self.client.publish(status)
         return True

@@ -40,7 +40,7 @@ def _session(driver=None, *, frontend=False):
             _require(title.ready)
         _require(not errors)
         _require(runtime.chat_filter_available and runtime.lobby.available)
-        _require("rank50" not in _PLAN and "dialog_skip" not in _PLAN)
+        _require(_PLAN["rank50"][1] is True and "dialog_skip" not in _PLAN)
         _require(not runtime.commands_only and not runtime.rank50)
         yield Record(ui=ui, host=host, events=events, requests=requests, front=front, title=title)
         _require(not errors)

@@ -67,23 +67,29 @@ class _HostFrames:
     def sample(self,server,panel_open):
         self.report = None
         state = server.last if server is not None and server.started is True else None
-        if (state is None or state.hosting is not True or state.role not in ("host","solo")
-                or server.problem or server.candidate or not server.zone
-                or state.farm_warning.startswith("Caricamento")):
+        # The worker can stop hosting actions on a failed rollback. A fresh
+        # read-only observation still permits frame and occupancy telemetry.
+        role = ""
+        if state is not None:
+            if server.problem:
+                role = getattr(server,"observer_role","")
+            elif state.hosting is True and not state.farm_warning.startswith("Caricamento"):
+                role = state.role
+        if role not in ("host","solo") or server.candidate or not server.zone:
             if self.zone is not None:
                 self.pacing = Pacing()
             self.zone = self.start = self.last = None
             return ""
         now = monotonic_ns()
-        if (server.zone!=self.zone or state.role!=self.role or self.last is None
+        if (server.zone!=self.zone or role!=self.role or self.last is None
                 or now<self.last or now-self.last>=1_500_000_000):
             gap = now-self.last if self.last is not None else 0
-            same = self.zone==server.zone and self.role==state.role and self.start is not None
+            same = self.zone==server.zone and self.role==role and self.start is not None
             previous_pause = self.pacing.pause
             self.pacing = Pacing()
             if same and not panel_open and gap>=1_500_000_000:
                 self.pacing.pause = max(previous_pause,gap)
-            self.zone,self.role = server.zone,state.role
+            self.zone,self.role = server.zone,role
             self.start = None
             self.note = "Fluidità host · La prima misura richiede 10 secondi di gioco con F8 chiuso."
         if panel_open:
@@ -350,7 +356,7 @@ class Bridge:
         return engine.GamePlayers[0].Actor
 
     def _rank_changed(self,obj,args):
-        self.rank50.dirty()
+        self.rank50.dirty(obj)
 
     def _login(self,obj,args):
         if self.runtime.lobby.active is True:

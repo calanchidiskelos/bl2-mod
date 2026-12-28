@@ -84,6 +84,7 @@ class Engine:
         self._farm_session = None
         self._signature = self._load_until = None
         self._zone = self._choice = None
+        self._settling = None
         self._gate = party_gate.PartyGate()
         self._notes = {}
         self._gate_note = ""
@@ -183,7 +184,13 @@ class Engine:
             return self.report(msg)
 
     def report(self, message="", travel=None, quests=None):
-        return Report(self._notes.copy(), self._gate_note, self._stats, travel, message, quests)
+        info = self._stats
+        if self._notes.get("loot")==gear_pools._RESTART:
+            # Keep the public status fixed. Only F8 needs the local diagnosis.
+            detail = getattr(self._mods["loot"],"restore_detail","")
+            if isinstance(detail,str) and detail:
+                info = " ".join(filter(None,(info,detail)))
+        return Report(self._notes.copy(), self._gate_note, info, travel, message, quests)
 
     @staticmethod
     def _stop(mod,**options):
@@ -196,6 +203,7 @@ class Engine:
         self._farm_session = None
         self._signature = self._load_until = None
         self._zone = self._choice = None
+        self._settling = None
         self._stats = ""
         for key, mod in reversed(tuple(self._mods.items())):
             if mod.active:
@@ -238,6 +246,10 @@ class Engine:
         with self._lock:
             if choice is None:
                 return self.report(self._end_farm())
+            if self._fixed_farm and "Ripristino" in self._notes.get("loot",""):
+                # A new F8 request in this process must not adopt an unverified
+                # previous multiplier as the game's original value.
+                raise PatchError(self._notes["loot"])
             if type(choice) is not FarmSettings or self.farm_active:
                 raise PatchError("Disattiva prima la mod già in uso.")
             if self.gate_active:
@@ -259,6 +271,7 @@ class Engine:
             self._farm_session = steam.get("pid"),steam.get("folder"),player,stamp
             self._signature,self._load_until = signature,None
             self._zone,self._choice = zone,choice
+            self._settling = None
             try:
                 for key, args in requests.items():
                     if key == "chance" and not self._mods["loot"].active:
@@ -352,6 +365,22 @@ class Engine:
                                self._stop(self._gate,manual=True,**options))
             return self.report(self._gate_note)
 
+    def _pause_farm(self, candidate=None):
+        if self._load_until is None:
+            self._load_until = monotonic()+60.
+        self._settling = candidate
+        self._stats = "Caricamento della mappa · Controlli in attesa."
+        return True
+
+    @staticmethod
+    def _travelling(s,world):
+        # Same two countdown fields as party_exit._travel_state. BL2 can
+        # start to unload the pools before PreparingLevelNames changes.
+        game = s._uint(world+0x398)
+        if not game or s._class(game)!="WillowCoopGameInfo" or s._uint(game+0xE0)!=world:
+            return True
+        return bool(s._uint(game+0x48C) or s._uint(game+0x490))
+
     def _check_zone(self, steam):
         if not self.farm_active or not self._farm_session:
             return False
@@ -373,22 +402,26 @@ class Engine:
                 # Read the streaming state *before* asking for an on-foot pawn.
                 # The pawn can be temporarily missing while committing a map.
                 zone = self._loaded_zone(s,player)
-                if not zone:
-                    if self._load_until is None:
-                        self._load_until = monotonic()+60.
-                    self._stats = "Caricamento della mappa · Controlli in attesa."
-                    return True
+                if not zone or (self._fixed_farm and self._travelling(s,player[2])):
+                    return self._pause_farm()
                 driver = live.authority_driver(s)
                 if driver:
                     live._require(driver==player)
-                    self._load_until = None
+                    self._load_until = self._settling = None
                     self._stats = "In veicolo · Nuove modifiche sospese fino al ritorno a piedi."
                     return True
                 current = live.authority(s)
                 live._require(current[0]==player[0] and current[2]==player[2])
                 live._require(self._session_stamp(s,current)==self._signature)
                 live._require(current==player or (self._zone and self._zone!=zone))
-            self._load_until = None
+                # Only the server polls in the background during travel. Wait
+                # for a second observation of this exact level and pawn before
+                # restoring the old tables and binding to the new map.
+                if self._fixed_farm and self._zone and zone!=self._zone:
+                    if self._settling!=(zone,current):
+                        return self._pause_farm((zone,current))
+                    live._require(self._loaded_zone(s,current)==zone and not self._travelling(s,current[2]))
+            self._load_until = self._settling = None
             self._stats = ""
             if self._zone==zone:
                 return False
@@ -416,6 +449,7 @@ class Engine:
                 with live._session(folder) as s:
                     verify(s)
                     live._require(live.authority(s)==current and self._loaded_zone(s,current)==zone)
+                    live._require(not self._fixed_farm or not self._travelling(s,current[2]))
                 note = self._notes[key] = self._mods[key].start(steam,*args[key])
                 live._require("Ripristino" not in note)
             return False

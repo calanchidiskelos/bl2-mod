@@ -217,7 +217,8 @@ class _Pool:
         _check(row in self.low or row in self.targets)
         entry = self.array + row*_STRIDE
         child, balance, base, att, init, scale, flags = s._unpack("IIfIIfI", entry)
-        _check(not balance and flags & 1 and child and s._uint(child+0x34) == self.cls)
+        _check(not balance and flags & 1 and child and s._object(s._uint(child+0x20)) == child
+               and s._uint(child+0x34) == self.cls)
         tier = _tier(s,self.ptr,self.name,child)
         _check((child,base,att,init,tier) == self.children[row])
         if row in self.targets:
@@ -515,10 +516,125 @@ def _junk_verified(s,weapons,sources):
         return False
 
 
+class _Rollback:
+    """Retire only the objects BL2 has actually unloaded. No state across sessions."""
+    def __init__(self,s):
+        self.s = s
+        self.absent = set()
+        self.failed = set()
+        self.snapshot = None
+
+    def _removed(self,index,ptr):
+        s = self.s
+        _check(0<=index<1200000 and 0x10000<=ptr<2**32 and ptr%4==0)
+        current = s._object(index) if index<s.count else 0
+        if current==ptr:
+            _check(ptr not in self.absent)
+            return False
+        # A missing index alone is insufficient. The old address could be
+        # live in another slot. Only this exceptional path reads the whole
+        # object table, once per rollback, never during an ordinary poll.
+        if self.snapshot is None:
+            _check(0<s.count<=1200000)
+            # Keep a compact byte buffer, not up to 1.2 million Python ints
+            # inside the 32-bit game. Search each discarded address only once.
+            self.snapshot, = s._unpack(f"{4*s.count}s",s.objects)
+        _check(len(self.snapshot)==4*s.count and (index>=s.count or
+               struct.unpack_from("<I",self.snapshot,4*index)[0]==current==s._object(index)))
+        if current:
+            _check(current>=0x10000 and current%4==0 and s._uint(current+0x20)==index)
+        if ptr not in self.absent:
+            value = struct.pack("<I",ptr)
+            at = self.snapshot.find(value)
+            while at>=0 and at%4:
+                at = self.snapshot.find(value,at+1)
+            _check(at<0)
+            self.absent.add(ptr)
+        return True
+
+    def undo(self,label,index,ptr,action,item):
+        try:
+            if not self._removed(index,ptr):
+                action(self.s,item)
+        except standard_money._ERRORS:
+            # A failed read or a live, changed row is never evidence of
+            # unloading. Continue restoring unrelated rows and report failure.
+            self.failed.add(label)
+
+    @property
+    def status(self):
+        return _RESTART if self.failed else _STOP
+
+    @property
+    def detail(self):
+        if self.failed:
+            return "Bottino extra · verifica non riuscita · "+", ".join(sorted(self.failed))
+        if self.absent:
+            return f"Bottino extra · tabelle scaricate da BL2 {len(self.absent)}"
+        return ""
+
+
+def _restore_resource(s,item):
+    change = item.change if isinstance(item,standard_money.Link) else item
+    # Verify the parent before Link.current can read the cached row address.
+    rows = s._unpack("III",change.table+0x48)
+    if rows!=change.signature[1]:
+        # A new list is only evidence of cleanup if the complete original
+        # plan, except its storage, matches and our multiplier is already gone.
+        layout,old,*rest = change.signature
+        _check(old[1]==rows[1])
+        moved = replace(change,address=change.address-old[0]+rows[0],signature=(layout,rows,*rest))
+        _check(moved.current(s)==change.original)
+        return
+    if change is not item:
+        item.switch(s,undo=True)
+    else:
+        value = change.current(s)
+        if value!=change.original:
+            _check(value==change.wanted)
+            s._float_change(change.address,value,change.original)
+
+
+def _restore_link(s,link):
+    table = link.table
+    table.ref.verify(s,table.cls)
+    link.original.verify(s,table.cls)
+    current = enemy_loot._Table.read(s,table.ref.ptr,table.cls)
+    _check(current.ref==table.ref and current.header[1]==table.header[1])
+    if current.row(s,link.row)[0]==link.original.ptr:
+        # BL2 already put the original child back. The temporary target
+        # need no longer exist, and no pointer or sibling should be touched.
+        return
+    _check(current==table)
+    link.switch(s,undo=True)
+
+
+def _restore_scale(s,change):
+    pool = change.pool
+    if isinstance(pool,_Pool):
+        array = s._uint(pool.ptr+_ROWS)
+        if array!=pool.array:
+            # A rebuilt array may be accepted only as a read-only proof of
+            # a complete reset. Never relocate an edit to the new storage.
+            current = _inspect(s,pool.ptr,pool.cls,bool(pool.targets))
+            _check(current==replace(pool,array=array)
+                   and current.slot(s,change.row)[1]==change.original)
+            return
+    else:
+        table = pool.table
+        if s._unpack("III",table.ref.ptr+_ROWS)!=table.header:
+            current = enemy_loot._Table.read(s,table.ref.ptr,table.cls)
+            _check(current.ref==table.ref and current.header[1]==table.header[1]
+                   and replace(pool,table=current).slot(s,change.row)[1]==change.original)
+            return
+    change.switch(s,True)
+
+
 class GearPools:
     def __init__(self, *, fixed=False):
         self._fixed = fixed
         self._lock = threading.RLock()
+        self.restore_detail = ""
         self._clear()
 
     def _clear(self):
@@ -640,27 +756,21 @@ class GearPools:
                    and s._uint(player[2]+0x420)==self._guard.level)
             link.switch(s,player=player,owned=self._big_cash)
 
-    def _restore_money(self,s):
-        status = _STOP
-        for link in reversed(self._big_cash):
-            try:
-                link.switch(s,undo=True)
-            except standard_money._ERRORS:
-                status = _RESTART
-        for change in reversed(self._money+self._ammo):
-            try:
-                value = change.current(s)
-                if value!=change.original:
-                    _check(value==change.wanted)
-                    s._float_change(change.address,value,change.original)
-            except (KeyError,*live._ERRORS):
-                status = _RESTART
-        return status
+    def _restore_money(self,s,rollback=None):
+        rollback = rollback or _Rollback(s)
+        for items,label in ((self._big_cash,"mazzette"),(self._ammo,"munizioni"),(self._money,"denaro")):
+            for item in reversed(items):
+                change = item.change if isinstance(item,standard_money.Link) else item
+                # Both resource planners record the list first in their immutable references.
+                ptr,index,_ = change.signature[-1][0]
+                rollback.undo(label,index,ptr,_restore_resource,item)
+        return rollback.status
 
     def start(self, steam, quantity, blue):
         with self._lock:
             if self.active:
                 return self.tick(steam)
+            self.restore_detail = ""
             if (not steam.get("pid") or not steam.get("folder") or steam.get("status") != "running"
                     or steam.get("build") != "9218157"):
                 return "Carica una partita Steam in singolo o come host."
@@ -755,6 +865,30 @@ class GearPools:
             self._quantity = target
             return self._report(s)
 
+    def _travel_started(self,steam):
+        # A countdown can start between Engine._check_zone and this module's
+        # poll. Leave the grant to the coordinator's bounded travel check;
+        # do not race level unloading by opening a writer in the failed poll.
+        if not self._fixed or not self._guard or not self._guard.level:
+            return False
+        if (steam.get("role") not in ("host","solo","waiting") or steam.get("pid")!=self._owner[0]
+                or steam.get("folder")!=self._folder or steam.get("status")!="running"
+                or steam.get("build")!="9218157"):
+            return False
+        try:
+            with live._session(self._folder) as s:
+                pc,_,world = self._player
+                _check(_process(s)==self._owner and s._uint(pc+0xE0)==world
+                       and s._uint(world+0x370)&255 in (0,2))
+                game = s._uint(world+0x398)
+                for ptr,kind in ((pc,"WillowPlayerController"),(world,"WorldInfo"),(game,"WillowCoopGameInfo")):
+                    _check(ptr and s._object(s._uint(ptr+0x20))==ptr and s._class(ptr)==kind)
+                _check(s._uint(game+0xE0)==world)
+                return bool(s._uint(world+0x418) or s._uint(world+0x420)!=self._guard.level
+                            or s._uint(game+0x48C) or s._uint(game+0x490))
+        except standard_money._ERRORS:
+            return False
+
     def tick(self, steam):
         with self._lock:
             if not self.active:
@@ -764,8 +898,12 @@ class GearPools:
                        and steam.get("status") == "running" and steam.get("build") == "9218157")
                 with live._session(self._folder) as s:
                     _check(self._owner == _process(s) and self._player == live.authority(s))
+                    if self._fixed:
+                        _check(s._uint(self._player[2]+0x420)==self._guard.level)
                     pools = {c.pool.ptr:c.pool for c in self._changed}
-                    self._guard = self._guard.verify(s,self._player[2])
+                    verified = self._guard.verify(s,self._player[2])
+                    _check(not self._fixed or verified is self._guard)
+                    self._guard = verified
                     _check(self._guard.blocked.isdisjoint(pools))
                     self._verify_links(s)
                     current = {ptr:pool.validate_children(s, applied=True) for ptr,pool in pools.items()}
@@ -780,6 +918,8 @@ class GearPools:
                         return self._report(s, current)
                 return self._resize(count,target)
             except (KeyError, *live._ERRORS):
+                if self._travel_started(steam):
+                    return "Caricamento della mappa · Bottino in attesa di verifica."
                 return self.stop()
 
     def stop(self):
@@ -793,26 +933,22 @@ class GearPools:
                     if _process(s) != self._owner:
                         return _STOP
                     _layout(s)
-                    status = self._restore_money(s)
+                    rollback = _Rollback(s)
+                    self._restore_money(s,rollback)
                     for link in reversed(self._links):
-                        try:
-                            link.switch(s,undo=True)
-                        except (KeyError,*live._ERRORS):
-                            status = _RESTART
+                        ref = link.table.ref
+                        rollback.undo("collegamenti",ref.index,ref.ptr,_restore_link,link)
                     for change in reversed(self._mix+self._launchers):
-                        try:
-                            change.switch(s,True)
-                        except (KeyError,*live._ERRORS):
-                            status = _RESTART
+                        ref = change.pool.table.ref
+                        rollback.undo("pesi",ref.index,ref.ptr,_restore_scale,change)
                     for change in reversed(self._changed):
-                        try:
-                            if change.pool.ptr in self._original_pools:
-                                change = replace(change,pool=self._original_pools[change.pool.ptr])
-                            change.switch(s, True)
-                        except live._ERRORS:
-                            status = _RESTART
-                    return status
-            except (KeyError, *live._ERRORS):
+                        if change.pool.ptr in self._original_pools:
+                            change = replace(change,pool=self._original_pools[change.pool.ptr])
+                        rollback.undo("equipaggiamento",change.pool.index,change.pool.ptr,_restore_scale,change)
+                    self.restore_detail = rollback.detail
+                    return rollback.status
+            except standard_money._ERRORS:
+                self.restore_detail = "Bottino extra · sessione o struttura non verificabile"
                 return _RESTART
             finally:
                 self._clear()
