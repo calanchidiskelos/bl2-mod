@@ -80,6 +80,41 @@ class CrashHistoryTests(unittest.TestCase):
         self.assertEqual(record["campione"]["ping_ms"],168)
         self.assertNotIn("zone",record["campione"])
 
+    def test_recent_join_is_distinct_from_previous_performance_sample(self):
+        token = "a"*32
+        link._put(self.root,"session.json",game=62166,token=token,version="0.10.1")
+        seats = [99,1,12,843221,48,513533,60,0,0,0,0]
+        link._put(self.root,"state.json",token=token,time=99.,metrics=self.info,
+                  seats=seats,scene="paused")
+        self.sdk.write_text(line(3,"Lobby | Host separato. Ospiti nella squadra principale 2/4.")+
+                            line(2,"Chat vocale · filtro non confermato per tutti. Riprovo.")+
+                            line(1,"Chat vocale · filtro verificato sull’host per 3 giocatori."),
+                            encoding="utf-8")
+        raw = self.save().read_text(encoding="utf-8")
+        for secret in ("843221","513533",token,"private"):
+            self.assertNotIn(secret,raw)
+        report = json.loads(raw)
+        self.assertEqual(report["ultima_lettura"],dict(ospiti=2,squadre_confermate=True,
+                         versione="0.10.1",scena="paused",secondi_prima=1.))
+        self.assertEqual(report["campione"]["players"],2)
+        self.assertEqual([e["stato"] for e in report["eventi"]],
+                         ["ospiti 2","in attesa","verificato"])
+
+    def test_transition_without_metrics_and_untrusted_details(self):
+        link._put(self.root,"session.json",game=62166,token="a"*32,version="private")
+        link._put(self.root,"state.json",token="a"*32,time=99.,scene="private",
+                  seats=[1,1,0,8,20,8,20,0,0,0,0])
+        self.sdk.write_text(line(1,"Lobby | Host separato. Ospiti nella squadra principale 2/4. private"),
+                            encoding="utf-8")
+        data = self.save().read_bytes()
+        self.assertNotIn(b"private",data)
+        record = json.loads(data)
+        self.assertEqual(record["ultima_lettura"],{"secondi_prima":1.})
+        self.assertIsNone(record["campione"])
+        self.assertNotIn("stato",record["eventi"][0])
+        self.bind(token="b"*32)
+        self.assertNotIn("ultima_lettura",json.loads(self.save().read_bytes()))
+
     def test_stale_mismatched_missing_and_untrusted_metrics_are_not_saved(self):
         for args in (dict(pid=11),dict(token="b"*32),dict(time=101.),dict(time=70.)):
             self.bind(**args)

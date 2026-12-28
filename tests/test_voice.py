@@ -34,11 +34,13 @@ class VoiceTests(unittest.TestCase):
         self.mod = voice.Voice()
 
     def add(self,number):
-        pc = Actor("WillowPlayerController",WorldInfo=self.world,bHasVoiceHandshakeCompleted=True,
+        pc = Actor("WillowPlayerController",WorldInfo=self.world,bHasVoiceHandshakeCompleted=True,bReturningToMenu=False,
                    GameplayVoiceMuteList=[],VoiceMuteList=[],VoicePacketFilter=[])
+        pc.Pawn = Actor("WillowPlayerPawn",WorldInfo=self.world,Controller=pc)
+        pc.Player = Actor("LocalPlayer" if not self.world.Game.NumPlayers else "NetConnection",Actor=pc)
         pri = pc.PlayerReplicationInfo = Actor("WillowPlayerReplicationInfo",WorldInfo=self.world,
                  Owner=pc,UniqueId=net(number),bIsInactive=False,bFromPreviousLevel=False,
-                 bIsSpectator=False,bOnlySpectator=False,bBot=False)
+                 bIsSpectator=False,bOnlySpectator=False,bBot=False,bSaveGameLoaded=True,bIsSaving=False)
         self.world.GRI.PRIArray.append(pri)
         self.world.Game.NumPlayers += 1
         def mute(value):
@@ -223,6 +225,99 @@ class VoiceTests(unittest.TestCase):
         joining.bHasVoiceHandshakeCompleted = True
         self.assertIn("3 giocatori",self.tick())
         self.assertEqual(joining.GameplayMutePlayer.call_count,2)
+
+    def test_transient_shift_identity_never_leaves_an_unrestorable_qword(self):
+        self.tick()
+        guest = self.add(202)
+        guest.PlayerReplicationInfo.UniqueId.ShiftId = (0,)*16
+        self.assertEqual(self.tick(),voice._PARTIAL)
+        for pc in (self.pc,guest):
+            pc.GameplayMutePlayer.assert_not_called()
+        guest.PlayerReplicationInfo.UniqueId = net(202)
+        self.assertIn("2 giocatori",self.tick())
+        self.pc.GameplayMutePlayer.assert_called_once_with(net(202))
+        self.assertEqual(self.tick(False,0.),voice._OFF)
+        self.assertFalse(self.mod._owned)
+        for pc in (self.pc,guest):
+            self.assertFalse(pc.GameplayVoiceMuteList)
+            self.assertFalse(pc.VoicePacketFilter)
+
+    def test_stable_qword_only_players_remain_supported_without_delay_for_ready_pairs(self):
+        guest,joining = self.add(202),self.add(303)
+        joining.PlayerReplicationInfo.UniqueId.ShiftId = (0,)*16
+        self.assertEqual(self.tick(),voice._PARTIAL)
+        guest.GameplayMutePlayer.assert_called_once_with(self.pc.PlayerReplicationInfo.UniqueId)
+        joining.GameplayMutePlayer.assert_not_called()
+        joining.PlayerReplicationInfo.UniqueId.Uid.A += 1
+        self.tick()
+        joining.GameplayMutePlayer.assert_not_called()
+        self.assertIn("3 giocatori",self.tick())
+        self.assertEqual(joining.GameplayMutePlayer.call_count,2)
+        self.assertEqual(self.tick(False,0.),voice._OFF)
+        self.assertFalse(self.mod._unlinked)
+
+    def test_waits_for_qword_only_roster_across_travel_and_handshake_changes(self):
+        guest = self.add(202)
+        for pc in (self.pc,guest):
+            pc.PlayerReplicationInfo.UniqueId.ShiftId = (0,)*16
+        self.tick()
+        with patch.object(self.world.Game,"TravelPostCountdownTime",1,create=True):
+            self.assertEqual(self.tick(),voice._WAIT)
+        self.tick()
+        with patch.object(guest,"bHasVoiceHandshakeCompleted",False):
+            self.tick()
+        self.tick()
+        guest.GameplayMutePlayer.assert_not_called()
+        self.assertIn("2 giocatori",self.tick())
+        self.assertEqual(self.tick(False,0.),voice._OFF)
+
+    def test_pending_closing_or_travelling_connections_defer_native_calls(self):
+        guest = self.add(202)
+        self.world.NetDriver = Record(ClientConnections=[guest.Player])
+        for obj,name,value in ((self.world.Game,"NumPendingPlayers",1),
+                               (self.world.Game,"NumTravellingPlayers",1),
+                               (self.world.Game,"TravelPostCountdownTime",1),
+                               (self.world.NetDriver,"ClientConnections",[]),
+                               (self.world.NetDriver,"ClientConnections",[guest.Player,object()])):
+            with self.subTest(name=name),patch.object(obj,name,value,create=True):
+                self.tick()
+                self.pc.GameplayMutePlayer.assert_not_called()
+                guest.GameplayMutePlayer.assert_not_called()
+        self.assertIn("2 giocatori",self.tick())
+        self.world.NetDriver.ClientConnections.clear()
+        self.assertEqual(self.tick(False,0.),voice._RESTORE)
+        self.pc.GameplayUnmutePlayer.assert_not_called()
+        guest.GameplayUnmutePlayer.assert_not_called()
+        self.world.NetDriver.ClientConnections.append(guest.Player)
+        self.assertEqual(self.tick(False),voice._OFF)
+
+    def test_not_ready_character_never_receives_a_native_call_or_blocks_ready_peers(self):
+        guest,joining = self.add(202),self.add(303)
+        pri = joining.PlayerReplicationInfo
+        for obj,name,value in ((joining,"bReturningToMenu",True),(joining,"bIsInHolding",True),
+                               (pri,"bSaveGameLoaded",False),(pri,"bIsSaving",True),
+                               (joining,"Player",None),(joining.Player,"Actor",None),
+                               (joining,"Pawn",None),(joining.Pawn,"Controller",None),
+                               (joining.Pawn,"bDeleteMe",True),(joining.Pawn,"WorldInfo",None)):
+            with self.subTest(name=name),patch.object(obj,name,value,create=True):
+                self.tick()
+                guest.GameplayMutePlayer.assert_called_once_with(self.pc.PlayerReplicationInfo.UniqueId)
+                self.pc.GameplayMutePlayer.assert_called_once_with(guest.PlayerReplicationInfo.UniqueId)
+                joining.GameplayMutePlayer.assert_not_called()
+        self.assertIn("3 giocatori",self.tick())
+        self.assertEqual(joining.GameplayMutePlayer.call_count,2)
+
+    def test_connection_can_close_during_the_first_direction(self):
+        guest = self.add(202)
+        mute = self.pc.GameplayMutePlayer.side_effect
+        def closing(uid):
+            mute(uid)
+            guest.Player = None
+        self.pc.GameplayMutePlayer.side_effect = closing
+        self.assertEqual(self.tick(),voice._PARTIAL)
+        guest.GameplayMutePlayer.assert_not_called()
+        self.assertEqual(self.tick(False),voice._RESTORE)
+        self.pc.GameplayUnmutePlayer.assert_not_called()
 
     def test_failed_mute_after_native_insertion_and_failed_restore_are_recoverable(self):
         guest = self.add(202)

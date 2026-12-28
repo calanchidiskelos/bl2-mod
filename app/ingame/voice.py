@@ -2,6 +2,8 @@
 from copy import copy
 from time import monotonic
 
+from .session_tools import connections_ready
+
 
 _INTERVAL = 2.
 _WAIT = "Chat vocale · attendo una sessione host valida."
@@ -69,13 +71,22 @@ def _member(pc,world):
     return _addr(pc),_addr(pri),_uid(pri.UniqueId)
 
 
+def _ready(pc,world):
+    # A completed voice handshake alone does not mean the character is in
+    # the world yet. Do not require a nonzero ping, a particular team or level.
+    pri,pawn = pc.PlayerReplicationInfo,pc.Pawn
+    player = getattr(pc,"Player",None)
+    return (pc.bHasVoiceHandshakeCompleted is True and not pc.bReturningToMenu
+            and not getattr(pc,"bIsInHolding",False) and pri.bSaveGameLoaded and not pri.bIsSaving
+            and pawn is not None and not pawn.bDeleteMe and pawn.WorldInfo==world
+            and pawn.Controller==pc and player is not None and getattr(player,"Actor",pc)==pc)
+
+
 def _roster(pc):
     world = pc.WorldInfo
     game,gri = world.Game,world.GRI
-    if (world.NetMode not in (0,2) or game.Class.Name!="WillowCoopGameInfo"
-            or getattr(pc,"bReturningToMenu",False) or len(world.PreparingLevelNames)
-            or game.TravelCountdownTime or not 1<=len(gri.PRIArray)<=6
-            or game.NumPlayers!=len(gri.PRIArray) or (world.NetMode==0 and game.NumPlayers!=1)):
+    if (game.Class.Name!="WillowCoopGameInfo" or not 1<=len(gri.PRIArray)<=6
+            or pc.bReturningToMenu or not connections_ready(world,world.GRI.PRIArray) or (world.NetMode==0 and game.NumPlayers!=1)):
         raise ValueError
     host = _member(pc,world)
     members = {}
@@ -102,6 +113,7 @@ class Voice:
         self._enabled = False
         self._session = None
         self._owned = set()
+        self._unlinked = set()
         self._status = None
 
     def _change(self,status):
@@ -109,10 +121,25 @@ class Voice:
             self._status = status
             return status
 
-    def _filtered(self,members):
+    def _ready_ids(self,world,members):
+        # BL2 can supply a QWord before SHiFT fills in the remaining bytes.
+        # Accept a QWord-only player after two consistent polls. Keep only the
+        # current roster's immutable keys, never a controller or a native ID.
+        unlinked,ready = set(),set()
+        for key,pc in members.values():
+            if not _ready(pc,world):
+                continue
+            if not any(key[2][2]):
+                unlinked.add(key)
+                if key not in self._unlinked:
+                    continue
+            ready.add(key[2])
+        self._unlinked = unlinked
+        return ready
+
+    def _filtered(self,members,ready):
         # The steady-state check crosses the SDK boundary once per list,
         # not once per direction. Revalidate live objects before any write.
-        ready = {key[2] for key,pc in members.values() if pc.bHasVoiceHandshakeCompleted}
         result = set()
         for key,pc in members.values():
             if key[2] not in ready:
@@ -135,8 +162,10 @@ class Voice:
         pair = key,uid
         if not enable and pair not in self._owned:
             return True
-        if (_member(pc,world)!=key or _member(source,world)!=other
-                or not pc.bHasVoiceHandshakeCompleted or not source.bHasVoiceHandshakeCompleted):
+        if (not connections_ready(world,world.GRI.PRIArray) or _member(pc,world)!=key or _member(source,world)!=other
+                or pc.PlayerReplicationInfo not in world.GRI.PRIArray
+                or source.PlayerReplicationInfo not in world.GRI.PRIArray
+                or not _ready(pc,world) or not _ready(source,world)):
             return False
         gameplay = _contains(pc.GameplayVoiceMuteList,uid)
         filtered = _contains(pc.VoicePacketFilter,uid)
@@ -167,7 +196,7 @@ class Voice:
             self._owned.discard(pair)
         return True
 
-    def _departed(self,world,members):
+    def _departed(self,world,members,ready):
         # The owner can outlive its peer. Take the native value directly
         # from our gameplay entry, not a stale PRI or a newly built net ID.
         for pair in tuple(self._owned):
@@ -175,7 +204,7 @@ class Voice:
             if uid in members:
                 continue
             pc = members[key[2]][1]
-            if (_member(pc,world)!=key or not pc.bHasVoiceHandshakeCompleted
+            if (key[2] not in ready or not connections_ready(world,world.GRI.PRIArray) or _member(pc,world)!=key or not _ready(pc,world)
                     or any(_overlap(active,uid) for active in members)):
                 continue
             item = _entry(pc.GameplayVoiceMuteList,uid)
@@ -196,21 +225,28 @@ class Voice:
         self._next,self._enabled = now+_INTERVAL,enabled
         if not enabled and not self._owned:
             self._session = None
+            self._unlinked.clear()
             return self._change(_OFF)
         try:
             pc = get_pc()
             session,members = _roster(pc)
             if self._session!=session:
                 self._owned.clear()
+                self._unlinked.clear()
                 self._session = session
             # Never call into a departed controller.
             active = {key for key,_ in members.values()}
             self._owned = {pair for pair in self._owned if pair[0] in active}
-            filtered = self._filtered(members) if enabled and len(members)>1 else set()
+            ready = self._ready_ids(pc.WorldInfo,members)
+            filtered = self._filtered(members,ready) if enabled and len(members)>1 else set()
             ok = True
             for receiver in members.values():
                 for sender in members.values():
-                    if receiver[0]==sender[0] or (receiver[0],sender[0][2]) in filtered:
+                    pair = receiver[0],sender[0][2]
+                    if receiver[0]==sender[0] or pair in filtered or (not enabled and pair not in self._owned):
+                        continue
+                    if receiver[0][2] not in ready or sender[0][2] not in ready:
+                        ok = False
                         continue
                     try:
                         if not self._pair(pc.WorldInfo,receiver,sender,enabled):
@@ -218,10 +254,11 @@ class Voice:
                     except Exception:
                         ok = False
             if not enabled:
-                self._departed(pc.WorldInfo,members)
+                self._departed(pc.WorldInfo,members,ready)
                 if not ok or self._owned:
                     return self._change(_RESTORE)
                 self._session = None
+                self._unlinked.clear()
                 return self._change(_OFF)
             if not ok:
                 return self._change(_PARTIAL)
@@ -229,4 +266,5 @@ class Voice:
                 return self._change(_ALONE)
             return self._change(f"Chat vocale · filtro verificato sull’host per {len(members)} giocatori.")
         except Exception:
+            self._unlinked.clear()
             return self._change(_WAIT if enabled else _RESTORE)

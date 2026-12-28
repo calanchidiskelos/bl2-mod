@@ -2,6 +2,14 @@
 
 Menu interno sperimentale per **Borderlands 2 su Steam, Windows, build 9218157**. Sul PC che ospita la partita usa **BL2 Mod Server 0.8.46**. Per l’installazione standard sul PC di gioco resta disponibile la **0.8.11**. Le due versioni hanno strumenti di aggiornamento separati.
 
+## Esperimento 0.10.1 · Ingressi e uscite dalla lobby
+
+Due arresti in partita hanno segnalato `sockets.cpp(665)` e `connectionExists(id)` in `bifrost.dll`. La libreria si aspettava una connessione che non trovava più. Altri arresti con lo stesso codice Windows `0xC0000409` sono avvenuti durante la chiusura dopo un errore differente. Il solo codice non distingue i due casi.
+
+La 0.10.1 rimanda l'aggiornamento dei posti e le chiamate di silenziamento quando BL2 segnala ingressi, viaggi o conteggi discordanti. Per la voce attende anche che l'ospite abbia caricato il personaggio. Se manca l'identificativo SHiFT, verifica che l'identità provvisoria resti uguale per due controlli consecutivi. Il filtro vocale può quindi entrare in funzione con un breve ritardo. I controlli riducono le chiamate durante le transizioni. La validità interna della connessione in Bifrost resta da verificare in partita.
+
+I rapporti locali in `Server\Arresti` distinguono l'ultima lettura della lobby dal campione di prestazioni precedente. Riportano solo dati disponibili e verificati, come versione, stato della scena, numero di ospiti e stati sintetici dei filtri. Il Monitor non legge né salva immagini della memoria. Per il collaudo, controlla che un ospite possa entrare, caricare il personaggio, uscire e rientrare con lo stesso processo BL2. Verifica che nel registro il filtro vocale sia confermato dopo il caricamento e che i posti tornino disponibili dopo l'uscita.
+
 ## Esperimento 0.10.0 · Host con scena 3D sospesa
 
 Questo ramo prova a ridurre il lavoro grafico sul PC che ospita la partita. La base di ripristino è il tag `server-v0.9.11`. L'host resta un personaggio di BL2, con la stessa lobby di cinque posti. Per avviare il gioco, il menu e l'interfaccia servono ancora Steam, una sessione grafica e Direct3D 9.

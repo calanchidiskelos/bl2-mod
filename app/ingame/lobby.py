@@ -8,6 +8,7 @@ from time import monotonic
 
 import party_size
 from deathtrap import PatchError
+from .session_tools import connections_ready
 
 
 _HOST = "Carica una mappa da host. Per la prova si consiglia Solo invito o LAN."
@@ -389,18 +390,23 @@ class Lobby:
         if (not self.active or not self.separate_host or self.closing or not self.changes
                 or not 1<=len(members)<self.limit or _identity(pc)!=self.identity):
             return False
-        world = pc.WorldInfo
-        game = world.Game
-        if (world.NetMode!=2 or game.TravelCountdownTime or getattr(game,"TravelPostCountdownTime",0)
-                or len(world.PreparingLevelNames)
-                or pc.bReturningToMenu or pc.IsLoadingMoviePlaying() or pc.IsPaused()
-                or pc.PlayerReplicationInfo.bGFxMenuOpen or game.NumPlayers!=len(members)
-                or not self._owns_split(pc) or any(p.bIsSaving for p in members)
-                or any(p.Team!=game.Teams[0] for p in members if p!=pc.PlayerReplicationInfo)):
+        def ready():
+            world = pc.WorldInfo
+            game = world.Game
+            return (world.NetMode==2 and not pc.bReturningToMenu
+                    and not pc.IsLoadingMoviePlaying() and not pc.IsPaused()
+                    and not pc.PlayerReplicationInfo.bGFxMenuOpen and self._owns_split(pc)
+                    and _members(pc)==tuple(members)
+                    and all(p.bSaveGameLoaded and not p.bIsSaving for p in members)
+                    and all(p.Team==game.Teams[0] for p in members if p!=pc.PlayerReplicationInfo)
+                    and getattr(game,"EffectiveNumPlayers",len(members))==len(members)
+                    and connections_ready(world,members))
+        if not ready():
             return False
         objects = self._objects(pc)
+        # The native settings lookup may have admitted a new connection.
         if (any(op.address not in objects or getattr(objects[op.address],op.field)!=op.target
-                for op in self.changes) or _members(pc)!=tuple(members) or _identity(pc)!=self.identity):
+                for op in self.changes) or _identity(pc)!=self.identity or not ready()):
             return False
         pc.SetNeedsUpdateOnlineGameSettings()
         return True
@@ -454,6 +460,10 @@ class Lobby:
             players = _members(pc)
             if len(players)<self.limit:
                 self.known = self.known.intersection(map(_addr,players))
+            # During a join, PRIArray and NumPlayers can change in either order.
+            # A provisional capacity must not latch a shutdown of the host split.
+            if self.separate_host and not connections_ready(world,players):
+                return
             if self.closing:
                 if len(players)<=4 and world.Game.NumPlayers<=4:
                     previous = self.status
@@ -463,6 +473,8 @@ class Lobby:
             objects = self._objects(pc)
             if any(op.address not in objects or getattr(objects[op.address],op.field)!=op.target
                    for op in self.changes):
+                if self.separate_host and (_members(pc)!=players or not connections_ready(world,players)):
+                    return
                 if len(players)<5 and world.Game.NumPlayers<=4:
                     self._restore(pc,objects)
                     return _RESET

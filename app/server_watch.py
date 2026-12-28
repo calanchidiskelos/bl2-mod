@@ -298,6 +298,22 @@ def _notify(callback, *args):
     raise _Refused("Controllo della sessione non riuscito. Nessun riavvio automatico.")
 
 
+def _network_detail(message):
+    """Only fixed transitions and counts. Never retain the raw message."""
+    if message in ("Lobby | Verifica del quinto posto in attesa.",
+                   "Lobby | Squadra degli ospiti non confermata."):
+        return "in verifica"
+    match = re.fullmatch(r"Lobby \| Host separato\. Ospiti nella squadra principale ([0-4])/4\.",message)
+    if match:
+        return "ospiti "+match[1]
+    if message=="Chat vocale · filtro pronto, in attesa di ospiti.":
+        return "solo host"
+    if message=="Chat vocale · filtro non confermato per tutti. Riprovo.":
+        return "in attesa"
+    if re.fullmatch(r"Chat vocale · filtro verificato sull’host per [2-6] giocatori\.",message):
+        return "verificato"
+
+
 def _recent_events(exe, stamp, uptime):
     """Keep only fixed categories from the last few seconds of this launch."""
     import save_backup
@@ -318,12 +334,15 @@ def _recent_events(exe, stamp, uptime):
         age = (stamp-recorded).total_seconds()
         if 0 <= age <= min(uptime, _RECENT):
             events.append(dict(secondi_prima=round(age, 1), livello=match[2], categoria=category))
+            detail = _network_detail(match[3])
+            if detail:
+                events[-1]["stato"] = detail
             if len(events)==8:
                 break
     return events[::-1]
 
 
-def _last_sample(root, pid, started, now):
+def _last_sample(root, pid, started, now, *, observation=None):
     """Check the still-bound session before on_ended releases the token."""
     import server_link
     import server_performance
@@ -337,6 +356,19 @@ def _last_sample(root, pid, started, now):
     if (state.get("token")!=token or type(beat) not in (float, int)
             or not started<=beat<=now or now-beat>_RECENT):
         return
+    # A join can happen after the last ten-second performance window. Preserve
+    # the heartbeat separately, even when a transition cleared that window.
+    if observation is not None:
+        observation["secondi_prima"] = round(now-beat,1)
+        version = session.get("version")
+        if type(version) is str and re.fullmatch(r"[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}",version):
+            observation["versione"] = version
+        if state.get("scene") in ("normal","paused","external","error"):
+            observation["scena"] = state["scene"]
+        packet = server_link.seats(state.get("seats"))
+        if packet:
+            observation["squadre_confermate"] = bool(packet[1])
+            observation["ospiti"] = sum(bool(tag) for tag in packet[3::2])
     row = server_performance._validated(state.get("metrics"), beat)
     if not row or row["end"]<started or now-row["end"]>_RECENT:
         return
@@ -373,10 +405,13 @@ def _save_crash(exe, pid, code, started):
         record["eventi"] = _recent_events(exe, stamp, now-started)
     except (OSError, ValueError):
         record["eventi"] = None
+    observation = {}
     try:
-        record["campione"] = _last_sample(root, pid, started, now)
+        record["campione"] = _last_sample(root, pid, started, now, observation=observation)
     except (OSError, ValueError):
         record["campione"] = None
+    if observation:
+        record["ultima_lettura"] = observation
     name = f"arresto-{serial%_REPORTS+1:02}.json"
     server_link._put(folder, name, **record)
     return name

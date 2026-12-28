@@ -3,6 +3,21 @@ from collections import Counter, deque
 from time import monotonic, monotonic_ns
 
 
+def connections_ready(world,players):
+    """Check the listen server's visible connection counts without retaining peers."""
+    game = world.Game
+    if (world.NetMode not in (0,2) or game.NumPlayers!=len(players)
+            or game.TravelCountdownTime
+            or getattr(game,"TravelPostCountdownTime",0) or len(world.PreparingLevelNames)
+            or any(getattr(game,name,0) for name in (
+                "NumTravellingPlayers","NumPendingPlayers","NumSpectators","NumBots"))):
+        return False
+    # Some builds do not expose the driver's connection list. When available,
+    # the local controller is the sole player without a client connection.
+    connections = getattr(getattr(world,"NetDriver",None),"ClientConnections",None)
+    return connections is None or len(connections)==len(players)-1
+
+
 def active_guests(host, world, members):
     """Pace only our extra slots. Never change matchmaking or native scaling."""
     if host is None or host.Team.TeamIndex!=2 or world.NetMode!=2:

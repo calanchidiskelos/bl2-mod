@@ -512,6 +512,107 @@ class SeparateHostTests(unittest.TestCase):
         self.game.ChangeTeam.assert_called_once_with(self.pc,2,True)
         self.check_teams()
 
+    def test_partial_join_cannot_latch_a_spurious_lobby_shutdown(self):
+        self.enable(1)
+        self.world.NetMode = 2
+        self.game.ChangeTeam.reset_mock()
+        self.pc.SetNeedsUpdateOnlineGameSettings.reset_mock()
+        self.game.GameInterface.GetGameSettings.reset_mock()
+        # The guest's PRI can appear ahead of NumPlayers. A provisional
+        # four-seat view in this poll is not an instruction to close.
+        self.others.append(self.member())
+        with patch.object(self.game,"NumPlayers",1), patch.object(self.settings,"NumPrivateConnections",4):
+            self.tick()
+            self.assertFalse(self.lobby.closing)
+            self.game.GameInterface.GetGameSettings.assert_not_called()
+        self.tick()
+        self.check_teams()
+        self.assert_limit(5)
+        self.game.ChangeTeam.assert_not_called()
+        self.pc.SetNeedsUpdateOnlineGameSettings.assert_not_called()
+
+    def test_actual_capacity_change_still_restores_after_pending_join(self):
+        self.enable(1)
+        self.world.NetMode = 2
+        self.game.ChangeTeam.reset_mock()
+        self.pc.SetNeedsUpdateOnlineGameSettings.reset_mock()
+        self.settings.NumPrivateConnections = 4
+        with patch.object(self.game,"NumPendingPlayers",1,create=True):
+            self.tick()
+            self.assertTrue(self.lobby.active)
+            self.assertFalse(self.lobby.closing)
+            self.game.ChangeTeam.assert_not_called()
+        self.assertEqual(self.tick(),lobby._RESET)
+        self.assert_limit(4)
+        self.game.ChangeTeam.assert_called_once_with(self.pc,0,True)
+        self.pc.SetNeedsUpdateOnlineGameSettings.assert_called_once_with()
+
+    def test_no_vacancy_refresh_while_join_or_travel_in_progress(self):
+        self.enable(2)
+        self.pc.IsLoadingMoviePlaying = self.pc.IsPaused = lambda:False
+        self.pc.SetNeedsUpdateOnlineGameSettings.reset_mock()
+        self.game.GameInterface.GetGameSettings.reset_mock()
+        self.world.NetDriver = Actor("NetDriver",ClientConnections=[object()])
+        members = lobby._members(self.pc)
+        for obj,field,value in (
+                (self.game,"NumTravellingPlayers",1),(self.game,"NumPendingPlayers",1),
+                (self.game,"NumSpectators",1),(self.game,"NumBots",1),
+                (self.world.NetDriver,"ClientConnections",[]),
+                (self.world.NetDriver,"ClientConnections",[object(),object()]),
+                (self.game,"EffectiveNumPlayers",3),(members[1],"bSaveGameLoaded",False)):
+            with self.subTest(field=field,value=value),patch.object(obj,field,value,create=True):
+                self.assertFalse(self.lobby.refresh_vacancies(self.pc,members))
+        self.pc.SetNeedsUpdateOnlineGameSettings.assert_not_called()
+        self.game.GameInterface.GetGameSettings.assert_not_called()
+        self.assertTrue(self.lobby.refresh_vacancies(self.pc,members))
+        self.pc.SetNeedsUpdateOnlineGameSettings.assert_called_once_with()
+
+    def test_refresh_rechecks_for_new_connection_after_settings_lookup(self):
+        self.enable(1)
+        self.world.NetMode = 2
+        self.pc.IsLoadingMoviePlaying = self.pc.IsPaused = lambda:False
+        self.pc.SetNeedsUpdateOnlineGameSettings.reset_mock()
+        self.world.NetDriver = Actor("NetDriver",ClientConnections=[])
+        def joining():
+            self.world.NetDriver.ClientConnections.append(object())
+            return self.settings
+        self.pc.GetOnlineGameSettingsViaDatastore.side_effect = joining
+        self.assertFalse(self.lobby.refresh_vacancies(self.pc,lobby._members(self.pc)))
+        self.pc.SetNeedsUpdateOnlineGameSettings.assert_not_called()
+
+    def test_connection_opened_by_settings_read_defers_capacity_rollback(self):
+        self.enable(1)
+        self.world.NetMode = 2
+        self.game.ChangeTeam.reset_mock()
+        self.pc.SetNeedsUpdateOnlineGameSettings.reset_mock()
+        self.world.NetDriver = Actor("NetDriver",ClientConnections=[])
+        def joining():
+            self.world.NetDriver.ClientConnections.append(object())
+            self.settings.NumPrivateConnections = 4
+            return self.settings
+        self.pc.GetOnlineGameSettingsViaDatastore.side_effect = joining
+        self.tick()
+        self.assertTrue(self.lobby.active)
+        self.assertFalse(self.lobby.closing)
+        self.pc.GetOnlineGameSettingsViaDatastore.side_effect = None
+        self.others.append(self.member())
+        self.settings.NumPrivateConnections = 5
+        self.tick()
+        self.check_teams()
+        self.assert_limit(5)
+        self.game.ChangeTeam.assert_not_called()
+        self.pc.SetNeedsUpdateOnlineGameSettings.assert_not_called()
+
+    def test_pending_connection_does_not_mask_lost_host_authority(self):
+        self.enable(2)
+        self.game.ChangeTeam.reset_mock()
+        self.game.NumPendingPlayers = 1
+        self.world.NetMode = 3
+        self.assertEqual(self.tick(),lobby._UNSURE)
+        self.assertFalse(self.lobby.active)
+        self.assertFalse(party_size.valid_host_size(*self.key,5))
+        self.game.ChangeTeam.assert_not_called()
+
     def test_public_listen_server_rechecks_startup_readiness_before_first_guest(self):
         self.others = []
         self.gri.PRIArray = self.gri.PRIArray[:1]
