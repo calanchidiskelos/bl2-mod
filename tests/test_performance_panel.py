@@ -26,7 +26,7 @@ class PanelTests(unittest.TestCase):
                 super().__init__(**kw)
 
             configure = dict.update
-            pack = grid = place = lift = rowconfigure = columnconfigure = Mock()
+            pack = grid = place = place_forget = lift = rowconfigure = columnconfigure = Mock()
 
         for name in ("Frame", "Label", "Button"):
             self.enterContext(patch.object(panel.tk, name, Widget))
@@ -37,8 +37,52 @@ class PanelTests(unittest.TestCase):
         ui._layout()
         ui._history = Mock()
         self.assertEqual([tab["text"] for tab in ui.tabs], ["Andamento", "Rete e mod", "Scatti", "Registro",
-                                                          "Partita", "Nemici e bottino", "Sessione"])
+                                                          "Partita", "Nemici e bottino", "Sessione", "Gruppi ×2"])
         return ui
+
+    def test_density_tab_separates_group_counts_from_enemies_and_scales_exclusions(self):
+        ui = self.dashboard()
+        ui.tabs[7]["command"]()
+        self.assertEqual(ui.tabs[7]["bg"], panel.GOLD)
+        for _, bar in ui.den_bars:
+            bar.place, bar.place_forget = Mock(), Mock()
+        report = dict(dens=[20, 2, 0, 4, 1, 8, 3, 1], hostiles=65, fighting=2, pending_groups=5,
+                      scan_ms=11.25, ai_spawns=10, ai_spawn_peak=3)
+        ui.update({}, report, (), "")
+        self.assertEqual(ui.den_total["text"], "20")
+        self.assertEqual(ui.den_scan["text"], "Scansione parziale")
+        self.assertEqual(ui.den_scan["fg"], panel.GOLD)
+        self.assertEqual({k:w["text"] for k,w in ui.den_activity.items()},
+                         dict(hostiles="65", fighting="2", pending_groups="5", scan_ms="11,25 ms",
+                              ai_spawns="10", ai_spawn_peak="3"))
+        self.assertEqual(len(ui.den_bars), 6)
+        with patch.object(ui, "_render_density", side_effect=AssertionError):
+            ui.update({}, dict(report, session={"label":"Online"}), (), "")
+        for (value, bar), count in zip(ui.den_bars, report["dens"][1:-1]):
+            self.assertEqual(value["text"], str(count))
+            if count:
+                bar.place.assert_called_once_with(relheight=1, relwidth=count/8)
+            else:
+                bar.place.assert_not_called()
+                bar.place_forget.assert_called_once_with()
+
+    def test_density_tab_shows_zero_only_for_reported_values_and_clears_outdated_bars(self):
+        ui = self.dashboard()
+        ui.update({}, dict(dens=[65535]*7+[1]), (), "")
+        ui.update({}, dict(dens=[0]*8), (), "")
+        self.assertEqual(ui.den_total["text"], "0")
+        self.assertEqual(ui.den_scan["text"], "Scansione completa")
+        self.assertTrue(all(w["text"]=="0" for w,_ in ui.den_bars))
+        for missing in ({}, {"dens":[1]*7}):
+            ui.update({}, dict(missing, hostiles=2), (record(),), "")
+            self.assertEqual(ui.den_total["text"], "—")
+            self.assertEqual(ui.den_scan["fg"], panel.DIM)
+            self.assertTrue(all(w["text"]=="—" for w,_ in ui.den_bars))
+            self.assertEqual(ui.den_activity["hostiles"]["text"], "2")
+            self.assertEqual(ui.den_activity["scan_ms"]["text"], "—")
+
+    def test_density_suffix_does_not_affect_legacy_chart_or_slow_frame_detection(self):
+        self.assertEqual(panel._point(record(dens=[65535]*7+[1])), panel._point(record()))
 
     def test_session_shows_occupied_unmeasured_empty_and_unknown_slots_without_game_samples(self):
         ui = self.dashboard()

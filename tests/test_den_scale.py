@@ -55,6 +55,27 @@ class Fixture:
         self.arrays.setdefault(self.pop + 0x40, []).append(factory)
         return obj
 
+    def table_for(self,bal,kind="StandardEnemyGunsAndGear"):
+        schema = self.meta[self.schema["AIPawnBalanceDefinition"]]
+        if "DefaultItemPoolIncludedLists" not in schema:
+            field = self.make("ArrayProperty")
+            inner = self.make("ObjectProperty")
+            self.memory[inner+0x44] = 4
+            self.memory[field+0x80] = inner
+            self.memory[field+0x60] = 0xB8
+            schema["DefaultItemPoolIncludedLists"] = field
+        table = self.make("ItemPoolListDefinition","GD_Itempools.ListDefs."+kind)
+        self.arrays[bal+0xB8] = [table]
+        return table
+
+    def second_playthrough(self,bal,*kinds):
+        self.arrays[bal+0x44] = [0,0]
+        address = 0x900000+bal+0x44+80+0x1C
+        actions = self.arrays[address] = [self.make(kind) for kind in kinds]
+        for action in actions:
+            self.memory[action+0x28] = bal
+        return actions
+
     def layout(self):
         def schema(name, **props):
             owner = self.make("Class", "WillowGame."+name)
@@ -584,12 +605,12 @@ class DenTests(unittest.TestCase):
     def test_close_alerted_den_counts_its_own_guests_and_keeps_x2(self):
         self.start_monitored()
         s = self.s
-        self.assertEqual(self.mod.combat_metrics(),dict(active_enemies=3,fighting=1))
+        self.assertEqual(self.mod.combat_metrics(),dict(active_enemies=3,fighting=1,dens=[1,0,0,0,0,0,0,0]))
         self.advance(1.5)
         self.assertEqual(ds._limits(s,s.den),(16,1,3,3))
         self.advance(.2)
         self.assertEqual(ds._limits(s,s.den),(16,2,4,4))
-        self.assertEqual(self.mod.combat_metrics(),dict(active_enemies=3,fighting=1))
+        self.assertEqual(self.mod.combat_metrics(),dict(active_enemies=3,fighting=1,dens=[1,0,0,0,0,0,0,0]))
         self.clock.return_value = 10.
         self.assertEqual(self.mod.combat_metrics(),{})
         self.mod.stop()
@@ -614,7 +635,7 @@ class DenTests(unittest.TestCase):
         self.start_monitored()
         s = self.s
         self.advance(3.5)
-        self.assertEqual(self.mod.combat_metrics(),dict(active_enemies=3))
+        self.assertEqual(self.mod.combat_metrics(),dict(active_enemies=3,dens=[1,0,0,0,0,0,0,0]))
         for sample in (None,(self.clock.return_value,s.authority(),2,()),
                        (self.clock.return_value,(1,2,3),2,((120.,100.,10.,True),))):
             self.mod.set_combat(sample)
@@ -623,7 +644,7 @@ class DenTests(unittest.TestCase):
         self.combat()
         self.advance(2.)
         self.assertEqual(ds._limits(s,s.den),(16,1,3,3))
-        self.assertEqual(self.mod.combat_metrics(),dict(active_enemies=3,fighting=0))
+        self.assertEqual(self.mod.combat_metrics(),dict(active_enemies=3,fighting=0,dens=[1,0,0,0,0,0,0,0]))
 
     def test_pressure_releases_only_vacant_bonus_slots_and_never_changes_budget(self):
         self.start_monitored()
@@ -1027,6 +1048,161 @@ class DenTests(unittest.TestCase):
         self.mod.start(self.steam,3,True)
         self.assertFalse(s.writes)
 
+    def test_den_diagnostics_deduplicate_and_expire_even_with_no_adoptions(self):
+        s = self.s
+        self.mod = ds.DenScale(fixed=True)
+        self.scan.return_value = [s.den,s.den]
+        for code,source,change in (
+            (1,s.memory,{s.den+0x194:0}),
+            (2,s.names,{s.den:"DLC_RaidBoss_P.TheWorld:PersistentLevel.PopulationOpportunityDen_1"}),
+            (3,s.memory,{s.den+0x1B0:s.actor}),
+            (3,s.arrays,{s.point+0x1B8:[s.actor]}),
+            (4,s.memory,{s.den+0x21C:1}),
+            (5,s.names,{s.bal:"GD_Population_Rakk.Balance.PawnBalance_RakkOther"}),
+            (6,s.arrays,{s.den+0x198:[0]}),
+        ):
+            with self.subTest(code=code),patch.dict(source,change):
+                self.mod.start(self.steam,2,True)
+                expected = [int(i==code) for i in range(8)]
+                self.assertEqual(self.mod.combat_metrics(),dict(dens=expected))
+                self.mod.combat_metrics()["dens"][0] = 77
+                self.assertEqual(self.mod.combat_metrics()["dens"],expected)
+                self.clock.return_value += 6.
+                self.assertEqual(self.mod.combat_metrics(),{})
+                self.mod.stop()
+                self.assertFalse(s.writes)
+        self.mod.start(self.steam,2,True)
+        self.assertEqual(self.mod.combat_metrics()["dens"],[1,0,0,0,0,0,0,0])
+        s.memory[s.den+0x194] = 0
+        self.advance()
+        self.assertEqual(self.mod.combat_metrics()["dens"],[0,1,0,0,0,0,0,0])
+        self.assertEqual(ds._limits(s,s.den),s.original)
+        s.memory[s.den+0x194] = 1
+        self.advance(20.)
+        self.assertEqual(self.mod.combat_metrics()["dens"],[1,0,0,0,0,0,0,0])
+
+    def test_partial_scan_flag_and_duplicate_exclusions_across_pages(self):
+        s = self.s
+        self.mod = ds.DenScale(fixed=True)
+        s._class_hints = {}
+        s.memory[s.den+0x194] = 0
+        self.scan.side_effect = lambda *a,**k:(s.den,s.den)
+        with patch.object(ds,"_BLOCK",s.count//2+1),patch.object(ds,"_DISCOVERY_BLOCKS",(1,1,1)):
+            self.mod.start(self.steam,2,True)
+            self.assertEqual(self.mod.combat_metrics()["dens"],[0,1,0,0,0,0,0,1])
+            self.advance()
+            self.assertEqual(self.mod.combat_metrics()["dens"],[0,1,0,0,0,0,0,0])
+            self.assertFalse(s.writes)
+            self.mod.stop()
+            self.assertEqual(self.mod.combat_metrics(),{})
+
+    def test_new_streaming_areas_require_stock_tables_and_matching_family(self):
+        s = self.s
+        s.names[s.den] = "Aster_Forest_P.TheWorld:PersistentLevel.PopulationOpportunityDen_22"
+        s.names[s.pop] = "GD_Aster_Population_Rakk.Population.PopDef_Rakk"
+        table = s.table_for(s.bal)
+        self.mod.start(self.steam,2,True)
+        self.assertFalse(s.writes)
+        self.mod.stop()
+        self.mod = ds.DenScale(fixed=True)
+        for source,change in (
+            (s.names,{s.pop:"GD_Aster_Population_Loader.Population.PopDef_LoaderEXP"}),
+            (s.names,{s.pop:"GD_Aster_Population_Rakk.Population.PopDef_RakkMission"}),
+            (s.names,{table:"GD_Itempools.ListDefs.Reward"}),
+            (s.arrays,{s.bal+0xB8:[table,table]}),
+            (s.memory,{s.point+0x238:s.actor}),
+            (s.memory,{s.team+0x3C:1}),
+        ):
+            with self.subTest(change=change),patch.dict(source,change):
+                self.mod.start(self.steam,2,True)
+                self.mod.stop()
+                self.assertFalse(s.writes)
+        self.mod.start(self.steam,2,True)
+        self.assertEqual(ds._limits(s,s.den),(16,1,3,1))
+        s.memory[s.den+0x1B0] = s.actor
+        self.advance()
+        self.assertFalse(self.mod.active)
+        self.assertEqual(ds._limits(s,s.den),s.original)
+
+    def test_outwash_hyperion_mix_requires_all_variants_and_checked_native_action(self):
+        s = self.s
+        s.names[s.den] = "Outwash_Dam.TheWorld:PersistentLevel.PopulationOpportunityDen_6"
+        s.names[s.pop] = "GD_Population_Hyperion.Population.PopDef_HyperionMix_Grass"
+        s.names[s.bal] = "GD_Population_Loader.Balance.PawnBalance_LoaderGUN"
+        s.table_for(s.bal)
+        for family,name in (("Loader","LoaderEXP"),("Loader","LoaderSGT"),("Engineer","Engineer"),
+                            ("Probe","ProbeRepair"),("Loader","LoaderBadass"),("Loader","LoaderSuperBadass"),
+                            ("Probe","ProbeRepairBadass")):
+            bal = s.variant(family,name)
+            s.memory[bal+0x54] = int(name.endswith("Badass"))
+            table = ("SuperBadassEnemyGunsAndGear" if name.endswith("SuperBadass") else
+                     "BadassEnemyGunsAndGear" if name.endswith("Badass") else
+                     "StandardEnemyHealthCashAmmoOnly" if family=="Probe" else "StandardEnemyGunsAndGear")
+            s.table_for(bal,table)
+        action, = s.second_playthrough(bal,"Behavior_ChangeScale")
+        self.mod = ds.DenScale(fixed=True)
+        for source,change in (
+            (s.kinds,{action:"Behavior_SpawnItems"}),
+            (s.memory,{action+0x28:s.bal}),
+            (s.names,{s.bal:"GD_Population_Skag.Balance.PawnBalance_SkagPup"}),
+            (s.names,{bal:"GD_Population_Probe.Balance.Unique.PawnBalance_ProbeRepairBadass"}),
+        ):
+            with self.subTest(change=change),patch.dict(source,change):
+                self.mod.start(self.steam,2,True)
+                self.mod.stop()
+                self.assertFalse(s.writes)
+        self.start_monitored()
+        self.assertEqual(ds._limits(s,s.den),(16,1,3,3))
+        self.advance(1.7)
+        self.assertEqual(ds._limits(s,s.den),(16,2,4,4))
+        self.mod.stop()
+        self.assertEqual(ds._limits(s,s.den),(8,1,3,3))
+
+    def test_thresher_fire_badass_inside_native_mix_only(self):
+        s = self.s
+        s.names[s.den] = "Outwash_P.TheWorld:PersistentLevel.PopulationOpportunityDen_5"
+        s.names[s.pop] = "GD_Population_Thresher.Population.PopDef_ThresherMix_Regular"
+        s.names[s.bal] = "GD_Population_Thresher.Balance.PawnBalance_ThresherSmall"
+        s.table_for(s.bal)
+        s.second_playthrough(s.bal,"Behavior_ChangeInstanceDataSwitch")
+        bad = s.variant("Thresher","ThresherBadassFire")
+        s.memory[bad+0x54] = 1
+        s.table_for(bad,"BadassEnemyGunsAndGear")
+        self.mod = ds.DenScale(fixed=True)
+        with patch.dict(s.arrays,{s.den+0x198:[0]}):
+            self.mod.start(self.steam,2,True)
+            self.assertFalse(s.writes)
+            self.mod.stop()
+        self.mod.start(self.steam,2,True)
+        self.assertEqual(ds._limits(s,s.den),(16,1,3,1))
+        self.mod.stop()
+        s.writes.clear()
+        s.arrays[s.pop+0x40].pop(0)
+        self.mod.start(self.steam,2,True)
+        self.assertFalse(s.writes)
+
+    def test_stalker_mix_protects_unique_and_chubby_and_checks_action_order(self):
+        s = self.s
+        s.names[s.den] = "Outwash_Combat.TheWorld:PersistentLevel.PopulationOpportunityDen_9"
+        s.names[s.pop] = "GD_Population_Stalker.Population.PopDef_StalkerMix_Needle"
+        s.names[s.bal] = "GD_Population_Stalker.Balance.PawnBalance_StalkerNeedle"
+        s.table_for(s.bal)
+        first,second = s.second_playthrough(s.bal,"Behavior_ChangeInstanceDataSwitch","Behavior_SetAIFlag")
+        other = s.variant("Stalker","StalkerSlagged")
+        s.table_for(other)
+        self.mod = ds.DenScale(fixed=True)
+        for source,change in (
+            (s.names,{other:"GD_Population_Stalker.Balance.Unique.PawnBalance_StalkerRabid"}),
+            (s.names,{other:"GD_Population_Stalker.Balance.PawnBalance_StalkerChubby"}),
+            (s.kinds,{first:s.kinds[second],second:s.kinds[first]}),
+        ):
+            with self.subTest(change=change),patch.dict(source,change):
+                self.mod.start(self.steam,2,True)
+                self.mod.stop()
+                self.assertFalse(s.writes)
+        self.mod.start(self.steam,2,True)
+        self.assertEqual(ds._limits(s,s.den),(16,1,3,1))
+
     def test_variety_allows_only_native_choices_of_same_family(self):
         s = self.s
         s.names[s.den] = "Ice_Combat.TheWorld:PersistentLevel.PopulationOpportunityDen_1"
@@ -1087,14 +1263,7 @@ class DenTests(unittest.TestCase):
         s.names[s.bal] = "GD_Population_Loader.Balance.PawnBalance_LoaderGUN"
         champion = s.variant("Loader","LoaderSuperBadass")
         s.memory[champion+0x54] = 1
-        lists = s.make("ArrayProperty")
-        inner = s.make("ObjectProperty")
-        s.memory[inner+0x44] = 4
-        s.memory[lists+0x80] = inner
-        s.memory[lists+0x60] = 0xB8
-        s.meta[s.schema["AIPawnBalanceDefinition"]]["DefaultItemPoolIncludedLists"] = lists
-        table = s.make("ItemPoolListDefinition","GD_Itempools.ListDefs.SuperBadassEnemyGunsAndGear")
-        s.arrays[champion+0xB8] = [table]
+        table = s.table_for(champion,"SuperBadassEnemyGunsAndGear")
         self.mod.start(self.steam,2,True)
         self.assertFalse(s.writes)
         self.mod.stop()

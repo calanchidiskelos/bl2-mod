@@ -632,6 +632,12 @@ class Bridge:
                 value = totals.pop(source,None)
                 if type(value) is int:
                     report[target] = value
+            # This vector describes the scan, not cumulative equipment totals.
+            # Keep it outside the compact stats_v1 fallback on large lobbies.
+            dens = totals.pop("dens",None)
+            if (type(dens) in (tuple,list) and len(dens)==8 and
+                    all(type(n) is int and 0<=n<=65535 for n in dens) and dens[-1]<=1):
+                report["dens"] = list(dens)
             report["stats"] = totals
             report["missing"] = list(getattr(self.server.last,"farm_missing",()))
         self.server.client.metrics = report

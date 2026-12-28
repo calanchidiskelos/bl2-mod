@@ -6,7 +6,7 @@ import re
 import tkinter as tk
 from tkinter.scrolledtext import ScrolledText
 
-from server_performance import _SECTIONS
+from server_performance import _DEN_REASONS, _SECTIONS, _density
 
 
 BG, CARD, SOFT = "#10151d", "#192331", "#29394c"
@@ -57,6 +57,9 @@ _SERVICES = {"teleport": "Teleport", "lobby": "Lobby", "damage": "Danni", "trave
 _FAULTS = {1: ("In pausa", GOLD), 2: ("In pausa", GOLD), 3: ("Sospeso", RED), 4: ("Verifica", RED)}
 _MODULES = {"enemies": "nemici", "loot": "bottino", "chance": "rilascio standard", "collect": "raccolta"}
 _QUALITY = {"Regolare": GREEN, "Variabile": GOLD, "Ping alto": RED, "In misura": BLUE}
+_DEN_ACTIVITY = (("pending_groups", "Gruppi in attesa di rinforzi"), ("scan_ms", "Tempo massimo di ricerca"),
+                 ("hostiles", "Nemici attivi nei gruppi gestiti"), ("fighting", "Ospiti in combattimento"),
+                 ("ai_spawns", "Comparse IA nell’intervallo"), ("ai_spawn_peak", "Picco IA per fotogramma"))
 
 
 def _number(value, digits=0, unit=""):
@@ -302,10 +305,10 @@ class Panel:
                             fg=color, bg=parent["bg"],
                             font=("Segoe UI", -px(size), "bold" if bold else "normal"))
 
-        def button(parent, text, command):
+        def button(parent, text, command, pad=16):
             return tk.Button(parent, text=text, command=command, font=("Segoe UI", -px(15), "bold"),
                              bg=SOFT, fg=TEXT, activebackground="#ffe1a1", activeforeground=BG,
-                             cursor="hand2", relief="flat", bd=0, padx=px(16), pady=px(7))
+                             cursor="hand2", relief="flat", bd=0, padx=px(pad), pady=px(7))
 
         def cells(parent, titles, fill=False):
             for index, title in enumerate(titles):
@@ -354,14 +357,14 @@ class Panel:
 
         self.pages, self.tabs = [], []
         for i, title in enumerate(("Andamento", "Rete e mod", "Scatti", "Registro", "Partita",
-                                   "Nemici e bottino", "Sessione")):
+                                   "Nemici e bottino", "Sessione", "Gruppi ×2")):
             page = tk.Frame(body, bg=BG)
             page.place(relwidth=1, relheight=1)
             self.pages.append(page)
-            tab = button(nav, title, lambda n=i: self._show_page(n))
+            tab = button(nav, title, lambda n=i: self._show_page(n), pad=12)
             tab.pack(side="left", padx=(0, px(6)))
             self.tabs.append(tab)
-        overview, details, incidents, history, match, combat, session = self.pages
+        overview, details, incidents, history, match, combat, session, density = self.pages
         self._show_page(0)
         self.reason = label(overview, color=GOLD, bold=True)
         self.reason.configure(wraplength=px(930), height=2)
@@ -451,6 +454,48 @@ class Panel:
         self.parsed = {}
         self._match_layout(match, combat, px, label, cells)
         self._session_layout(session, px, label)
+        self._density_layout(density, px, label, cells)
+
+    def _density_layout(self, page, px, label, cells):
+        label(page, "Il ×2 aumenta i limiti dei gruppi compatibili. BL2 decide quando far comparire i nemici. "
+              "Il trattino indica un dato assente.", 14).pack(side="bottom", fill="x", pady=(px(6), 0))
+        grid = tk.Frame(page, bg=BG)
+        grid.pack(fill="both", expand=True)
+        left, right = tuple(cells(grid, ("", ""), True))
+        label(left, "Gruppi gestiti dal ×2", 17, TEXT, True).pack(fill="x")
+        summary = tk.Frame(left, bg=CARD)
+        summary.pack(fill="x", pady=(px(3), px(6)))
+        self.den_total = label(summary, size=27, color=TEXT, bold=True)
+        self.den_total.pack(side="left")
+        self.den_scan = label(summary, size=15, bold=True)
+        self.den_scan.pack(side="right")
+        tk.Frame(left, bg=SOFT, height=px(1)).pack(fill="x", pady=px(6))
+        label(left, "Attività negli ultimi 10 s", 16, TEXT, True).pack(fill="x")
+        activity = tk.Frame(left, bg=CARD)
+        activity.pack(fill="both", expand=True, pady=(px(3), 0))
+        activity.columnconfigure(0, weight=1)
+        self.den_activity = {}
+        for i, (key, name) in enumerate(_DEN_ACTIVITY):
+            activity.rowconfigure(i, weight=1)
+            label(activity, name, 14).grid(row=i, column=0, sticky="w")
+            value = label(activity, size=14, color=TEXT, bold=True)
+            value.grid(row=i, column=1, sticky="e")
+            self.den_activity[key] = value
+
+        label(right, "Motivi di esclusione", 17, TEXT, True).pack(fill="x")
+        label(right, "Le barre confrontano i conteggi con il valore più alto.", 14).pack(fill="x")
+        bars = tk.Frame(right, bg=CARD)
+        bars.pack(fill="both", expand=True, pady=(px(5), 0))
+        bars.columnconfigure(1, weight=1)
+        self.den_bars = []
+        for i, reason in enumerate(_DEN_REASONS):
+            bars.rowconfigure(i, weight=1)
+            label(bars, reason, 14).grid(row=i, column=0, sticky="w")
+            track = tk.Frame(bars, bg=SOFT, height=px(6))
+            track.grid(row=i, column=1, sticky="ew", padx=px(15))
+            value = label(bars, size=14, color=TEXT, bold=True)
+            value.grid(row=i, column=2, sticky="e")
+            self.den_bars.append((value, tk.Frame(track, bg=BLUE)))
 
     def _session_layout(self, page, px, make_label):
         def label(*args, **kwargs):
@@ -644,11 +689,34 @@ class Panel:
             self._set(text, message)
         self.session_snapshot = view
 
+    def _render_density(self, report):
+        data = _density(report.get("dens"))
+        if data is None:
+            groups, counts = None, (None,)*len(_DEN_REASONS)
+            text, color = "Scansione non disponibile", DIM
+        else:
+            groups, *counts, pending = data
+            text, color = ("Scansione parziale", GOLD) if pending else ("Scansione completa", GREEN)
+        self._set(self.den_total, _number(groups))
+        if self.den_scan["text"] != text:
+            self.den_scan.configure(text=text, fg=color)
+        largest = max(counts) if data is not None else 0
+        for (value, bar), count in zip(self.den_bars, counts):
+            self._set(value, _number(count))
+            if count:
+                bar.place(relheight=1, relwidth=count/largest)
+            else:
+                bar.place_forget()  # Tk draws a one-pixel bar even at zero width.
+        for key, widget in self.den_activity.items():
+            value = report.get(key)
+            self._set(widget, _number(value, 2, " ms") if key=="scan_ms" else _number(value))
+
     def _render_match(self, report):
         # Validated reports are immutable between game samples. Avoid touching
         # the new widgets on each one-second CPU and memory poll.
         if report == self.match_snapshot:
             return
+        self._render_density(report)
         stats = report.get("stats", {})
         for key, widget in self.match_counts.items():
             self._set(widget, _number((report if key == "playing" else stats).get(key)))

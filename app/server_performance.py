@@ -22,10 +22,19 @@ _SECTIONS = ("teleport","lobby e viaggio","missioni e raduno","dialoghi",
 _SERVICES = ("teleport","lobby","damage","travel","quest","gate","dialog","loot",
              "revive","voice","rank","bonus")
 _TOTALS = server_link.STAT_FIELDS
+_DEN_REASONS = ("Gruppo disabilitato", "Area esclusa", "Script o missione", "Gruppo speciale",
+                "Varianti non riconosciute", "Dati non verificati")
 
 
 def _number(value,limit):
     return type(value) in (float,int) and 0<=value<=limit and math.isfinite(value)
+
+
+def _density(value):
+    """One live group count, six exclusion counters and a pending-scan bit."""
+    if (type(value) is list and len(value)==8 and
+            all(type(n) is int and 0<=n<=65535 for n in value) and value[-1]<=1):
+        return value[:]
 
 
 def _validated(data,now):
@@ -80,6 +89,9 @@ def _validated(data,now):
         clean["fighting"] = data["fighting"]
     if type(data.get("hostiles")) is int and 0<=data["hostiles"]<=256:
         clean["hostiles"] = data["hostiles"]
+    dens = _density(data.get("dens"))
+    if dens is not None:
+        clean["dens"] = dens
     for key in ("errors","recoveries"):
         if type(data.get(key)) is int and 0<=data[key]<2**31:
             clean[key] = data[key]
@@ -151,6 +163,11 @@ def _line(row):
         detail += " · ping/variazione per posto in ms " + " | ".join(peers)
     if "fighting" in row or "hostiles" in row:
         detail += f" · ospiti in lotta {val('fighting')} · nemici attivi {val('hostiles')}"
+    if "dens" in row:
+        groups, *counts, pending = row["dens"]
+        scan = "parziale" if pending else "completa"
+        detail += f" · gruppi ×2 gestiti {groups} · scansione {scan} · esclusioni "
+        detail += ", ".join(f"{name.lower()} {n}" for name,n in zip(_DEN_REASONS,counts))
     return (f"{row['time']} · {row['zone']} · {players} · IA {val('ai')} · "
             f"{val('fps')} FPS · max {val('peak_ms')} ms alle {row['peak_time']} · "
             f"oltre 100 ms {val('slow')} · controlli {val('mod_ms')} ms · bottino {val('drop_ms')} ms · "

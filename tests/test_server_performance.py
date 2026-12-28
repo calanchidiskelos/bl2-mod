@@ -57,6 +57,32 @@ class PerformanceTests(unittest.TestCase):
         zero = perf._validated(dict(data,playing=0,fighting=0,hostiles=0),100)
         self.assertEqual((zero["hostiles"],zero["fighting"]),(0,0))
 
+    def test_density_is_optional_and_rejects_the_entire_vector_on_an_invalid_counter(self):
+        expected = perf._validated(self.sample, 100.)
+        for invalid in (None, "private", {"names": ["guest"]}, (), (0,)*8, [0]*7, [0]*9, [0]*7+[2]):
+            self.assertEqual(perf._validated(dict(self.sample, dens=invalid), 100.), expected)
+        for pos in range(8):
+            for value in (None, "guest", -1, True, False, 1., 65536):
+                invalid = [0]*8
+                invalid[pos] = value
+                with self.subTest(pos=pos, value=value):
+                    self.assertEqual(perf._validated(dict(self.sample, dens=invalid), 100.), expected)
+
+    def test_density_preserves_partial_readings_measured_zero_and_absence_in_history(self):
+        data = [7, 1, 2, 3, 4, 5, 6, 1]
+        _, row, history, _ = self.monitor.poll(11, dict(self.sample, dens=data))
+        data[0] = 0
+        self.assertEqual(row["dens"][0], 7)
+        self.assertIn("gruppi ×2 gestiti 7 · scansione parziale", history[-1])
+        self.assertIn("gruppo disabilitato 1, area esclusa 2, script o missione 3, gruppo speciale 4, "
+                      "varianti non riconosciute 5, dati non verificati 6", history[-1])
+        self.monitor.poll(12, dict(self.sample, dens=[0]*8))
+        self.assertIn("gruppi ×2 gestiti 0 · scansione completa", history[-1])
+        self.assertIn("dati non verificati 0", history[-1])
+        self.monitor.poll(13, self.sample)
+        self.assertNotIn("gruppi ×2", history[-1])
+        self.assertEqual(perf.Monitor().history, history)
+
     def test_large_counters_and_multibyte_status_preserve_complete_snapshot(self):
         sample = dict(self.sample,zone="x"*80,end=10000000.12345679,peak_at=9999998.12345679,
                       seconds=11.999,peak_ms=1499.9,slow=120,fps=9999.9,mod_ms=59999.99,
@@ -65,7 +91,7 @@ class PerformanceTests(unittest.TestCase):
                       section_ms=59999.99,ai_spawns=10000,ai_spawn_peak=10000,ai_spawn_slow=10000,
                       p95_ms=1499.5,p99_ms=1499.5,over33=364,over50=240,pressure=2,pause_ms=86400000,
                       deaths=100000,pending_loot=10000,pending_groups=100000,scan_ms=119999.99,
-                      pings=[[1020,1020]]*4,playing=4,fighting=4,hostiles=256,
+                      pings=[[1020,1020]]*4,playing=4,fighting=4,hostiles=256,dens=[65535]*7+[1],
                       sections=dict.fromkeys(perf._SECTIONS,59999.99),
                       stats={key:2**31-1-i for i,key in enumerate(perf._TOTALS)},
                       costs=dict.fromkeys(perf._SERVICES,59999.99),
@@ -73,17 +99,21 @@ class PerformanceTests(unittest.TestCase):
                       faults=dict.fromkeys(perf._SERVICES,4),errors=2**31-1,recoveries=2**31-1)
         client = perf.server_link.Client(self.folder)
         client.metrics,client.network,client.token = sample,"Solo amici online","a"*32
+        limit = 2**31-1
+        client.presence = (limit,1,limit,limit,1020,limit-1,1020,limit-2,1020,limit-3,1020)
         client.publish("\U0001f642"*360,"a"*64)
         blob = (self.folder/"state.json").read_bytes()
         self.assertLessEqual(len(blob),4096)
         self.assertIn("stats_v1",json.loads(blob)["metrics"])
         state = perf.server_link._get(self.folder,"state.json")
         self.assertEqual(state["metrics"],sample)
+        self.assertEqual(tuple(state["seats"]),client.presence)
         self.clock.return_value = sample["end"]
         _,row,history,_ = self.monitor.poll(11,state["metrics"])
         self.assertEqual(row["stats"],sample["stats"])
         self.assertLessEqual(len((history[-1]+"\n").encode("utf-8")),perf._LINE_LIMIT)
         self.assertIn("ospiti in lotta 4 · nemici attivi 256",history[-1])
+        self.assertIn("gruppi ×2 gestiti 65535 · scansione parziale",history[-1])
 
     def test_one_anonymous_record_per_window_and_session(self):
         self.clock.return_value = 95

@@ -939,26 +939,35 @@ class _GearHistory:
         self.last = kind
 
 
-def _boss_pool(sdk,name,blocked,history=None,stage=0):
+def _boss_table(sdk,name,blocked):
     # A generic pool can also contain links used by mission rewards. In
     # that case select only a verified free branch, never edit the tree.
     pool = _pool(sdk,name,blocked)
     if (pool is None or pool.bAutoReadyItems or pool.bShopsHaveInfiniteQuantity
             or len(pool.BalancedItems)!=5):
         return
-    free = []
+    children = []
     for row,expected in zip(pool.BalancedItems,_boss_children(name)):
         child = row.ItmPoolDefinition
         if (row.InvBalanceDefinition is not None or child is None
                 or child.Class.Name!="ItemPoolDefinition" or child._path_name()!=expected):
             return
-        if (_address(child) not in blocked and not child.bAutoReadyItems
-                and not child.bShopsHaveInfiniteQuantity):
-            free.append(child)
+        children.append(child)
+    return pool,children
+
+
+def _boss_pool(sdk,name,blocked,history=None,stage=0):
+    table = _boss_table(sdk,name,blocked)
+    if not table:
+        return
+    pool,children = table
+    if isinstance(history,gear_rewards.History):
+        return history.prefer(pool,children,blocked,stage)
+    free = [child for child in children if _address(child) not in blocked
+            and not child.bAutoReadyItems and not child.bShopsHaveInfiniteQuantity]
     if len(free)==5:
         return pool if history is None else history.prefer(pool,free,blocked,stage)
-    if (free and name==_VERY_RARE and not isinstance(history,gear_rewards.History)
-            and pool.BalancedItems[0].ItmPoolDefinition not in free):
+    if free and name==_VERY_RARE and children[0] not in free:
         # On story maps the ordinary purple weapon branch can be reserved.
         alien = _pool(sdk,stock._BASE+"WeaponPools.Pool_Weapons_All_05_VeryRare_Alien",blocked)
         if alien is not None and not alien.bAutoReadyItems and not alien.bShopsHaveInfiniteQuantity:
@@ -1135,18 +1144,38 @@ class _RewardQueue:
         self.queue.append(ticket)
         self.waiting += len(plan)
 
+    def _select(self,sdk,pc,name,stage,blocked):
+        """Check alternate selectors before BL2 rolls once. No inventory retries."""
+        preference = None if name=="legendary" else self.rewards.request(stage)
+        if not preference:
+            special = gear_rewards.special_pool(sdk,name,stage,blocked,pc,self.rewards)
+            if special is not None or name=="legendary":
+                return special,None
+        tiers = (_VERY_RARE,_RARE) if name=="purple" else (_RARE,)
+        tables = {}
+        # With a long launcher drought and no weapons at all, try a normal
+        # weapon if every safe launcher branch is absent or reserved.
+        goals = [preference] if preference else []
+        if preference=="launcher" and self.rewards.no_weapon>=2:
+            goals.append("weapon")
+        for goal in (*goals,""):
+            for tier in tiers:
+                if tier not in tables:
+                    tables[tier] = _boss_table(sdk,tier,blocked)
+                if tables[tier]:
+                    pool = self.rewards.prefer(*tables[tier],blocked,stage,request=goal)
+                    if pool is not None:
+                        return pool,tier
+                if tier==_VERY_RARE and goal:
+                    alien = gear_rewards.special_pool(sdk,name,stage,blocked,pc,self.rewards,request=goal)
+                    if alien is not None:
+                        return alien,None
+        return None,None
+
     def _award(self,ticket,pc,sdk,history):
         draw,slot = ticket.draw,ticket.slot
         blocked = draw.rules[3]
-        name = ticket.plan[slot]
-        pool = gear_rewards.special_pool(sdk,name,draw.stage,blocked,pc,self.rewards)
-        tier = None
-        if pool is None and name!="legendary":
-            tier = _VERY_RARE if name=="purple" else _RARE
-            pool = _boss_pool(sdk,tier,blocked,self.rewards,draw.stage)
-            if pool is None and tier==_VERY_RARE:
-                tier = _RARE
-                pool = _boss_pool(sdk,tier,blocked,self.rewards,draw.stage)
+        pool,tier = self._select(sdk,pc,ticket.plan[slot],draw.stage,blocked)
         if pool is None:
             return "roll_missing"
         if not _address(pool) or _address(pool) in blocked:

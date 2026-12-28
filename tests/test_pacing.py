@@ -214,6 +214,33 @@ class FrameIntegrationTests(unittest.TestCase):
         self.assertEqual(following["sections"]["telemetria"],2.)
         self.assertEqual(following["frame_mod_ms"],2.)
 
+    def test_group_summary_survives_without_fighters_and_rejects_invalid_snapshots(self):
+        class Stats:
+            def stats(inner):
+                return dict(kills=4,dens=inner.groups)
+            def scan_metrics(inner,since):
+                return dict(pending_groups=0)
+            def worker_peak(inner,since):
+                return 12.
+        self.bridge.runtime = Stats()
+        self.bridge._pc = lambda:None
+        self.server.client = Obj()
+        self.bridge.guard = Obj(snapshot=lambda:dict(errors=0))
+        valid = [0,10,5,8,0,3,1,1]
+        with patch.dict(sys.modules,{"_bridge_test.server_mode":server_mode}):
+            for groups,expected in ((valid,valid),(tuple(valid),valid),([0]*8,[0]*8),
+                                    (None,None),([0]*7,None),([0]*7+[2],None),
+                                    ([False]*8,None),([-1]*8,None),([65536]*8,None)):
+                self.bridge.runtime.groups = groups
+                self.bridge._performance(dict(end=12.,seconds=10.))
+                data = self.server.client.metrics
+                self.assertEqual(data["stats"],{"kills":4})
+                if expected is not None:
+                    self.assertEqual(data["dens"],expected)
+                    self.assertIsNot(data["dens"],groups)
+                else:
+                    self.assertNotIn("dens",data)
+
     def test_nested_calls_count_only_outer_death_and_separate_hook_cost_from_game_time(self):
         def hook(*args):
             self.clock += 2*MS

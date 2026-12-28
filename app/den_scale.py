@@ -27,7 +27,16 @@ _AREA = re.compile(
 )
 _SPECIAL = re.compile("boss|mission|quest|tutorial|script|named|unique|champion|badass|friendly|neutral", re.I)
 _RAKK = re.compile(r"southernshelf_p\.theworld:persistentlevel\.populationopportunityden_\d+", re.I)
-# Only the stock bandit mix can combine these ordinary families and Badasses.
+# On the server consider ordinary streaming levels from any map or DLC.
+# A package name alone never qualifies a group. New areas must also match
+# the exact population family and ordinary stock tables of every option.
+_LEVEL = re.compile(r"([a-z][a-z0-9_]{0,78}_[a-z0-9]{1,40})"
+                    r"\.theworld:persistentlevel\.populationopportunityden_\d+",re.I|re.ASCII)
+_PROTECTED = re.compile(r"boss|mission|quest|tutorial|script|named|unique|friendly|neutral|"
+                        r"raid|arena|cinematic|cutscene|challenge|plot|story|event|menu|testmap",re.I)
+_POPULATION = re.compile(r"GD_(?:[a-z0-9]+_)?Population_([a-z0-9]+)\.Population\.PopDef_\1[a-z0-9_]*",
+                         re.I|re.ASCII)
+# Only stock mixes can combine these ordinary families and Badasses.
 # An unknown variant, included population or named character rejects the den.
 _BANDIT = re.compile(r"GD_Population_Bandit\.Population\.PopDef_BanditMix(?:_[a-z0-9]+)*",re.I)
 _BANDITS = {
@@ -50,6 +59,34 @@ _CHAMPIONS = {
     f"GD_Population_{family}.Balance.PawnBalance_{family}{kind}Badass".casefold():family
     for family in set(_MIXES.values()) for kind in ("","Super")
 }
+_HYPERION = re.compile(r"GD_Population_Hyperion\.Population\.PopDef_HyperionMix(?:_[a-z0-9]+)*",re.I)
+_MIXES.update({
+    "gd_population_thresher.population.popdef_threshermix_regular":"Thresher",
+    **{"gd_population_stalker.population.popdef_stalkermix_"+kind:"Stalker"
+       for kind in ("needle","ambush","spring")}
+})
+_EXTRA = {
+    f"GD_Population_{family}.Balance.PawnBalance_{family}{kind}".casefold():family
+    for family,variants in {
+        "Loader":("EXP","HOT","SGT"),
+        "Probe":("Repair","RepairBadass"),
+        "Thresher":("Small","Feeler","WormHole","Slagged","Turf","BadassFire"),
+        "Stalker":("Slagged","Spring","Badass"),
+    }.items() for kind in variants
+}
+_SECOND_PLAYTHROUGH = {
+    "gd_population_thresher.balance.pawnbalance_threshersmall":("Behavior_ChangeInstanceDataSwitch",),
+    "gd_population_probe.balance.pawnbalance_proberepairbadass":("Behavior_ChangeScale",),
+    "gd_population_stalker.balance.pawnbalance_stalkerbadass":("Behavior_ChangeInstanceDataSwitch",),
+    **{"gd_population_stalker.balance.pawnbalance_stalker"+kind:
+       ("Behavior_ChangeInstanceDataSwitch","Behavior_SetAIFlag")
+       for kind in ("needle","ambush","spring")}
+}
+_STANDARD = frozenset("gd_itempools.listdefs.standardenemy"+suffix
+                      for suffix in ("gunsandgear","healthcashammoonly","nogunsorgear"))
+# Numeric categories only. Nothing identifying a player, actor or level
+# crosses from the worker into the public diagnostic sample.
+_DISABLED, _AREA_OUT, _SCRIPT, _PROTECTED_GROUP, _VARIANT, _UNKNOWN = range(1,7)
 _CONTACT_RANGE = 4500.
 _MAX_HEIGHT = 1400.
 _LIMITS = (0x250, 0x1F4, 0x1F8, 0x270)
@@ -69,6 +106,17 @@ _INCOMPLETE = "Ripristino dei gruppi non confermato. Riavvia BL2 prima di contin
 def _check(value, reason=_STALE):
     if not value:
         raise PatchError(reason)
+
+
+class _Excluded(PatchError):
+    def __init__(self,reason):
+        super().__init__(_STALE)
+        self.reason = reason
+
+
+def _require(value,reason):
+    if not value:
+        raise _Excluded(reason)
 
 
 class _Fields:
@@ -136,8 +184,9 @@ class _Fields:
         field = self._prop(cls, name, "ArrayProperty")
         header = obj + self.at(cls, name, "ArrayProperty")
         ptr, count, cap = s._unpack("III", header)
-        _check(count <= cap <= 4096 and count <= limit and
+        _check(count <= cap <= 4096 and
                (not count or ptr >= 0x10000 and ptr % 4 == 0))
+        _require(count<=limit,_SCRIPT if limit==0 else _UNKNOWN)
         if not count:
             return ()
         inner = s._uint(field + 0x80)
@@ -155,53 +204,77 @@ def _hostile(f, team, player):
     """Require bilateral enemy opinions. Reject any conflicting override."""
     s = f.s
     cls = "PawnAllegiance"
-    _check(team != player and _kind(s, team) == _kind(s, player) == cls)
+    _require(team != player,_PROTECTED_GROUP)
+    _check(_kind(s, team) == _kind(s, player) == cls)
     for own, other in ((team, player), (player, team)):
-        _check(not f.flag(own, cls, "bForceAllOtherOpinions"))
+        _require(not f.flag(own, cls, "bForceAllOtherOpinions"),_PROTECTED_GROUP)
         matched = False
         for key, a, b in (("MyOpinions", own, other), ("OtherOpinions", other, own)):
             for row, kind in f.rows(a, cls, key, 256, "OpinionData"):
                 if s._uint(row + f.at(kind, "Allegiance")) == b:
-                    _check(s._read(row + f.at(kind, "Opinion", "ByteProperty"), 1) == b"\0")
+                    _require(s._read(row + f.at(kind, "Opinion", "ByteProperty"), 1) == b"\0",_PROTECTED_GROUP)
                     matched = True
         if not matched:
-            _check(s._read(own + f.at(cls, "DefaultOpinion", "ByteProperty"), 1) == b"\0")
+            _require(s._read(own + f.at(cls, "DefaultOpinion", "ByteProperty"), 1) == b"\0",_PROTECTED_GROUP)
 
 
-def _ordinary(f, factory, player, den_team, bandit=False, champions=False):
+def _stock_table(f,bal,name,champion):
+    s = f.s
+    lists = f.rows(bal,"AIPawnBalanceDefinition","DefaultItemPoolIncludedLists",64)
+    _require(len(lists)==1 and _kind(s,lists[0])=="ItemPoolListDefinition",_PROTECTED_GROUP)
+    path = objects.path(s,lists[0]).casefold()
+    if champion:
+        kinds = (("SuperBadassEnemyGunsAndGear",) if name.endswith("superbadass")
+                 else ("BadassEnemyGunsAndGear","BadassEnemyWeightedShotgun"))
+        _require(path in {("GD_Itempools.ListDefs."+kind).casefold() for kind in kinds},_PROTECTED_GROUP)
+    else:
+        _require(path in _STANDARD,_PROTECTED_GROUP)
+
+
+def _ordinary(f, factory, player, den_team, bandit=False, champions=False, *, server=False,strict=False):
     s = f.s
     cls = "PopulationFactoryBalancedAIPawn"
-    _check(_kind(s, factory) == cls and not f.flag(factory, "PopulationFactory", "bIsCriticalActor")
-           and not f.flag(factory, cls, "bUseInstigatorLevel"))
+    _require(_kind(s, factory) == cls,_VARIANT)
+    _require(not f.flag(factory, "PopulationFactory", "bIsCriticalActor")
+             and not f.flag(factory, cls, "bUseInstigatorLevel"),_SCRIPT)
     f.rows(factory, "PopulationFactory", "OnActorSpawn", 0)
     f.rows(factory, "PopulationFactoryWillowAIPawn", "FlagsToSet", 0)
     bal = s._uint(factory + f.at(cls, "PawnBalanceDefinition"))
     bc = "AIPawnBalanceDefinition"
     _check(_kind(s, bal) == bc)
     name = objects.path(s, bal).casefold()
+    _require(not _PROTECTED.search(name) and "chubby" not in name,_PROTECTED_GROUP)
     valid = _BANDITS if bandit else _COMMON
+    champion = name.endswith(("badass","badassfire"))
+    if server and not bandit and name in _EXTRA:
+        _require(not champion or champions,_PROTECTED_GROUP)
+        valid = _EXTRA
+        strict = True
     if name not in valid and champions and name in _CHAMPIONS:
         # The named balance alone is insufficient. Require a stock enemy
         # drop list (and matching tier), with no dedicated or mission list.
         if bandit:
-            _check(_CHAMPIONS[name] in ("Nomad","Psycho","Marauder"))
-        lists = f.rows(bal,bc,"DefaultItemPoolIncludedLists",1)
-        _check(len(lists)==1 and _kind(s,lists[0])=="ItemPoolListDefinition")
-        kinds = (("SuperBadassEnemyGunsAndGear",) if name.endswith("superbadass")
-                 else ("BadassEnemyGunsAndGear","BadassEnemyWeightedShotgun"))
-        _check(objects.path(s,lists[0]).casefold() in
-               {("GD_Itempools.ListDefs."+kind).casefold() for kind in kinds})
+            _require(_CHAMPIONS[name] in ("Nomad","Psycho","Marauder"),_VARIANT)
         valid = _CHAMPIONS
-    _check(name in valid and f.flag(bal, bc, "Champion") == name.endswith("badass")
-           and not f.flag(bal, bc, "bUnlockOnDeathAchievementForAllPlayers")
-           and not s._uint(bal + f.at(bc, "CanSpawnIf"))
-           and not s._uint(bal + f.at(bc, "BalanceModifier")))
+        strict = True
+    _require(name in valid,_VARIANT)
+    _require(f.flag(bal,bc,"Champion")==champion and
+             not f.flag(bal,bc,"bUnlockOnDeathAchievementForAllPlayers"),_PROTECTED_GROUP)
+    _require(not s._uint(bal+f.at(bc,"CanSpawnIf")) and
+             not s._uint(bal+f.at(bc,"BalanceModifier")),_SCRIPT)
+    expected = _SECOND_PLAYTHROUGH.get(name) if server else None
+    if strict or expected:
+        _stock_table(f,bal,name,champion)
+    if name=="gd_population_rakk.balance.pawnbalance_rakk":
+        expected = ("Behavior_ChangeScale",)
+    elif bandit and name=="gd_population_psycho.balance.pawnbalance_psychoburning":
+        expected = ("Behavior_ChangeInstanceDataSwitch",)
     for i, (row, cls) in enumerate(f.rows(bal, bc, "PlayThroughs", 8, "AIPawnPlaythroughData")):
-        for action in f.rows(row, cls, "OnSpawnCustomizations", 1):
-            allowed = {"gd_population_rakk.balance.pawnbalance_rakk":"Behavior_ChangeScale"}
-            if bandit:
-                allowed["gd_population_psycho.balance.pawnbalance_psychoburning"] = "Behavior_ChangeInstanceDataSwitch"
-            _check(i == 1 and _kind(s, action) == allowed.get(name) and s._uint(action + 0x28) == bal)
+        actions = f.rows(row,cls,"OnSpawnCustomizations",8)
+        if actions:
+            _require(i==1 and expected and len(actions)==len(expected)
+                     and all(_kind(s,a)==kind and s._uint(a+0x28)==bal
+                             for a,kind in zip(actions,expected)),_SCRIPT)
         if bandit and i == 0 and name.endswith(("_psycho","_psychosuicide","_psychoburning","_marauderpsycho","_psychobadass")):
             data,n,cap = s._unpack("III",row+f.at(cls,"TransformedNames","ArrayProperty"))
             _check(0 <= n <= 1 and n <= cap <= 16 and (not n or data >= 0x10000))
@@ -218,7 +291,7 @@ def _ordinary(f, factory, player, den_team, bandit=False, champions=False):
     _check(_kind(s, pawn) == "WillowAIPawn")
     team = s._uint(pawn + f.at("Pawn", "Allegiance"))
     if team and den_team and team != den_team:
-        _check(bandit)
+        _require(bandit,_PROTECTED_GROUP)
         _hostile(f, den_team, player)
     _hostile(f, team or den_team, player)
     return bal, valid[name]
@@ -254,55 +327,70 @@ def _group(f, den, player, randomize, *, enabled=True, champions=False, members=
     _, pawn, world = player
     _check(_kind(s, den) == _DEN and s._uint(den + 0x34) == f.types[_DEN]
            and s._uint(den + 0xE0) == world and not s._uint(den + 0xB8) & 16)
-    path = objects.path(s, den)
-    _check(_AREA.fullmatch(path) or _RAKK.fullmatch(path))
     base = "PopulationOpportunity"
-    _check(f.flag(den, base, "IsEnabled") == enabled and not f.flag(den, base, "bNoRespawning")
-           and not s._uint(den + f.at(base, "SequenceActionLink"))
-           and not s._uint(den + f.at(base, "Aspect"))
-           and not s._uint(den + f.at(_DEN, "ParentEncounter"))
-           and not s._uint(den + f.at(_DEN, "OverrideAllegiance"))
-           and not any(f.flag(den, _DEN, key) for key in ("bIsCriticalActor", "bNeutral", "bKeepLeader"))
-           and not s._uint(den + f.counter("NumTotalExternalActors"))
-           and not s._uint(den + f.counter("NumActiveExternalActors")))
+    _require(f.flag(den,base,"IsEnabled")==enabled,_DISABLED)
+    path = objects.path(s, den)
+    extended = not (_AREA.fullmatch(path) or _RAKK.fullmatch(path))
+    if extended:
+        area = _LEVEL.fullmatch(path)
+        _require(champions and area and not _PROTECTED.search(area[1]) and not _SPECIAL.search(area[1]),_AREA_OUT)
+    _require(not s._uint(den + f.at(base, "SequenceActionLink"))
+             and not s._uint(den + f.at(base, "Aspect"))
+             and not s._uint(den + f.at(_DEN, "ParentEncounter")),_SCRIPT)
+    _require(not f.flag(den, base, "bNoRespawning")
+             and not s._uint(den + f.at(_DEN, "OverrideAllegiance"))
+             and not any(f.flag(den, _DEN, key) for key in ("bIsCriticalActor", "bNeutral", "bKeepLeader"))
+             and not s._uint(den + f.counter("NumTotalExternalActors"))
+             and not s._uint(den + f.counter("NumActiveExternalActors")),_PROTECTED_GROUP)
     f.rows(den, base, "Aspects", 0)
     points = f.rows(den, base, "SpawnPoints")
     _check(points)
     for point in points:
         cls = _kind(s, point)
-        _check(cls in ("PopulationPoint", "WillowPopulationPoint") and s._uint(point + 0xE0) == world
-               and not f.flag(point, "PopulationPoint", "bDisableAfterUse")
-               and not (cls == "WillowPopulationPoint" and s._uint(point + f.at(cls, "AssociatedChallenge"))))
+        _check(cls in ("PopulationPoint", "WillowPopulationPoint") and s._uint(point + 0xE0) == world)
+        _require(not f.flag(point, "PopulationPoint", "bDisableAfterUse") and not (
+                 cls=="WillowPopulationPoint" and s._uint(point+f.at(cls,"AssociatedChallenge"))),_SCRIPT)
         f.rows(point, "PopulationPoint", "OnSpawnCustomizations", 0)
     pop = s._uint(den + f.at(_DEN, "PopulationDef"))
     _check(_kind(s, pop) in ("PopulationDefinition", "WillowPopulationDefinition"))
     pop_name = objects.path(s, pop)
-    _check(pop_name.casefold().startswith("gd_population_") and not _SPECIAL.search(pop_name))
+    _require(not _SPECIAL.search(pop_name) and not _PROTECTED.search(pop_name),_PROTECTED_GROUP)
+    family = _POPULATION.fullmatch(pop_name)
+    _require(pop_name.casefold().startswith("gd_population_") or (champions and family),_VARIANT)
     if _RAKK.fullmatch(path):
-        _check(pop_name.casefold() == "gd_population_rakk.population.popdef_rakk")
+        _require(pop_name.casefold()=="gd_population_rakk.population.popdef_rakk",_VARIANT)
     team = s._uint(pawn + f.at("Pawn", "Allegiance"))
     den_team = s._uint(den + f.at(_DEN, "Allegiance"))
     rows = f.rows(pop, "PopulationDefinition", "ActorArchetypeList", 32, "PopulationActor")
     bandit = randomize and bool(_BANDIT.fullmatch(pop_name))
+    hyperion = champions and randomize and bool(_HYPERION.fullmatch(pop_name))
     mix = _MIXES.get(pop_name.casefold()) if champions and randomize else None
-    allow = champions and (bandit or bool(mix))
-    balances = tuple(_ordinary(f, s._uint(row + f.at(cls, "SpawnFactory")), team, den_team,bandit,allow)
+    allow = champions and (bandit or hyperion or bool(mix))
+    strict = extended or hyperion or not pop_name.casefold().startswith("gd_population_")
+    balances = tuple(_ordinary(f,s._uint(row+f.at(cls,"SpawnFactory")),team,den_team,bandit,allow,
+                               server=champions,strict=strict)
                      for row, cls in rows)
-    if bandit or mix:
-        _check((not bandit or len(balances)>=2)
-               and (not mix or all(family==mix for _,family in balances))
-               and any(not f.flag(bal,"AIPawnBalanceDefinition","Champion") for bal,_ in balances))
+    families = {kind for _,kind in balances}
+    if hyperion:
+        _require("Loader" in families and len(families)>=2 and
+                 families<= {"Loader","Engineer","Probe"},_VARIANT)
+    if bandit or mix or hyperion:
+        _require((not bandit or len(balances)>=2) and (not mix or families=={mix}),_VARIANT)
+        _require(any(not f.flag(bal,"AIPawnBalanceDefinition","Champion") for bal,_ in balances),
+                 _PROTECTED_GROUP)
     else:
-        _check(len({family for _, family in balances}) == 1 and (randomize or len(set(balances)) == 1))
+        _require(len(families)==1 and (randomize or len(set(balances))==1),_VARIANT)
+        if strict or (champions and families.intersection(("Thresher","Probe","Stalker","Loader"))):
+            _require(family and family[1].casefold()==balances[0][1].casefold(),_VARIANT)
     if _RAKK.fullmatch(path):
         _check(balances[0][1] == "Rakk")
     known = {bal for bal, _ in balances}
     for member in f.rows(den, _DEN, "SpawnedDenMembers", _MEMBER_LIMIT):
         if member:
-            _check(_kind(s, member) == "WillowAIPawn" and s._uint(member + 0xE0) == world
-                   and s._uint(member + 0x680) in known
-                   and not s._uint(member + f.at("WillowAIPawn", "MissionDirectives"))
-                   and not s._uint(member + f.at("WillowPawn", "MissionObjectiveToUpdateOnDeath")))
+            _check(_kind(s, member) == "WillowAIPawn" and s._uint(member + 0xE0) == world)
+            _require(not s._uint(member + f.at("WillowAIPawn", "MissionDirectives"))
+                     and not s._uint(member + f.at("WillowPawn", "MissionObjectiveToUpdateOnDeath")),_SCRIPT)
+            _require(s._uint(member+0x680) in known,_VARIANT)
             _hostile(f, s._uint(member + f.at("Pawn", "Allegiance")), team)
             if members is not None and len(members)<4:
                 members.append(member)
@@ -319,9 +407,9 @@ def _baseline(f, group):
     total, normal, threatened, active = caps
     spawned = s._uint(den + f.counter("NumTotalActors"))
     live_count = s._uint(den + f.counter("NumActiveActors"))
-    _check(2 <= total <= 128 and max(normal, threatened) <= _MEMBER_LIMIT
-           and max(normal, threatened) > 0 and active in (normal, threatened)
-           and live_count <= spawned < total)
+    _check(max(normal, threatened) <= _MEMBER_LIMIT and active in (normal, threatened)
+           and live_count <= spawned)
+    _require(2<=total<=128 and max(normal,threatened)>0 and spawned<total,_PROTECTED_GROUP)
     return caps
 
 
@@ -489,6 +577,8 @@ class DenScale:
     def _reset(self):
         self._owner = self._folder = self._player = None
         self._records = {}
+        self._reasons = {}
+        self._excluded = [0]*7
         self._scan_at = 0.
         self._scan_until = None
         self._discovery_load = 0
@@ -530,10 +620,24 @@ class DenScale:
         sample = self._combat_counts
         if not sample or not 0<=monotonic()-sample[0]<=5.:
             return {}
-        result = {"active_enemies":sample[1]}
+        result = {"dens":list(sample[3])}
+        if sample[1] is not None:
+            result["active_enemies"] = sample[1]
         if sample[2] is not None:
             result["fighting"] = sample[2]
         return result
+
+    def _classify(self,slot,reason):
+        # Reclassify a single physical den (not its points or variants).
+        # Only worker-local slot numbers survive between discovery pages.
+        if not self._fixed:
+            return
+        previous = self._reasons.pop(slot,None)
+        if previous:
+            self._excluded[previous] -= 1
+        if reason:
+            self._reasons[slot] = reason
+            self._excluded[reason] += 1
 
     def set_pressure(self, level):
         """Pace extra slots only, without changing the encounter total."""
@@ -657,15 +761,28 @@ class DenScale:
                 pending.append(record)
         if discover:
             started = monotonic()
+            if self._scan_until is None:
+                self._reasons.clear()
+                self._excluded = [0]*7
+            visited = set()
             for den in self._discover(s, started):
-                if den in self._records:
+                if den in self._records or den in visited:
                     continue
+                visited.add(den)
                 try:
                     group = _group(f, den, self._player, self._randomize,champions=self._fixed)
                     if group.index in removed:
+                        self._classify(group.index,_UNKNOWN)
                         continue  # Do not adopt a recycled slot in the same pass.
                     pending.append(_Record(group, _baseline(f, group)))
-                except PatchError:
+                except PatchError as exc:
+                    if self._fixed:
+                        try:
+                            slot = s._uint(den+0x20)
+                            if slot<s.count and s._object(slot)==den:
+                                self._classify(slot,getattr(exc,"reason",_UNKNOWN))
+                        except live._ERRORS:
+                            pass  # No stable physical slot to count.
                     continue  # Ignore the entire group if even one option is ambiguous.
             scan_ms = round(max(0., monotonic()-started)*1000, 2)
         _check(live.authority(s) == self._player)
@@ -706,6 +823,7 @@ class DenScale:
                                 continue
                             enabled = f.flag(den,"PopulationOpportunity","IsEnabled")
                             if not enabled and den not in self._records:
+                                self._classify(record.group.index,_DISABLED)
                                 continue
                             members = [] if self._adaptive else None
                             _check(record.group == _group(f, den, self._player, self._randomize,
@@ -713,6 +831,7 @@ class DenScale:
                             if den not in self._records:
                                 _check(_baseline(f,record.group) == record.original)
                                 self._records[den] = record
+                                self._classify(record.group.index,None)
                             _check(self._records[den] is record)
                             if not enabled:
                                 _check(live.authority(s) == self._player)
@@ -721,6 +840,7 @@ class DenScale:
                                 _check(record.group.same(f) and _limits(s,den) ==
                                        (*record.original[:3],record.active_base), _INCOMPLETE)
                                 del self._records[den]
+                                self._classify(record.group.index,_DISABLED)
                                 continue
                             if self._adaptive:
                                 record.verify(s)
@@ -729,14 +849,15 @@ class DenScale:
                                 self._last_slot = record.active_since
                         _check(live.authority(s) == self._player)
                 self._metrics = (sum(r.waiting_since is not None for r in self._records.values()), scan_ms)
-                self._combat_counts = None
+                total = fighting = None
                 if self._adaptive and self._records:
                     total = sum(r.living for r in self._records.values())
-                    fighting = None
                     if self._fighters(size) is not None:
                         fighting = len(set().union(*(r.contacts for r in self._records.values()
                                                      if r.living and r.contacts)))
-                    self._combat_counts = monotonic(),total,fighting
+                if self._fixed:
+                    counts = (len(self._records),*self._excluded[1:],int(self._scan_until is not None))
+                    self._combat_counts = monotonic(),total,fighting,counts
                 if not self._records:
                     return f"×{multiplier} · In attesa di gruppi comuni compatibili. Nessuna modifica."
                 base = sum(r.original[0] for r in self._records.values())

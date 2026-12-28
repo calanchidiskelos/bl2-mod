@@ -5,6 +5,7 @@ from unittest.mock import patch
 import weakref
 
 import test_enemy_drops as fixture
+from test_gear_rewards import stock_row, weapon_table
 from ingame import enemy_drops as d, gear_rewards as rewards, supply_needs as needs
 from ingame import container_loot
 
@@ -55,6 +56,41 @@ class HostDrops(unittest.TestCase):
         self.assertEqual(self.roll.call_args.args[0].path,d._RARE)
         self.assertEqual(self.drops.stats()["gear_blue"],1)
         self.assertEqual(len(pawn.ItemPoolList),1)
+
+    def test_three_slots_mix_two_accessories_and_a_free_etech_weapon_without_rerolls(self):
+        pawn = self.boss(2200.)
+        self.world.CommittedPersistentLevel.path = "Outwash_P.TheWorld:PersistentLevel"
+        self.pc.GetCurrentPlaythrough = lambda:1
+        selector = self.pool(d._VERY_RARE)
+        children = [r.ItmPoolDefinition for r in selector.BalancedItems]
+        children[1].bAutoReadyItems = children[3].bAutoReadyItems = True
+        selector.BalancedItems = [stock_row(i,child) for i,child in enumerate(children)]
+        alien = self.pools[rewards._ETECH] = weapon_table("05_VeryRare_Alien")
+        pistol,launcher = (alien.BalancedItems[i].ItmPoolDefinition for i in (0,5))
+        self.rules = (*self.rules[:3],frozenset((children[0].addr,pistol.ident)))
+        self.kill(pawn)
+        relic,grenade,weapon = (self.boss_weapon() for _ in range(3))
+        for obj,kind,path,rank in (
+                (relic,"WillowArtifact","GD_Artifacts.A_Item.A_AggressionB_Rare",3),
+                (grenade,"WillowGrenadeMod","GD_GrenadeMods.A_Item.GM_Singularity_4_VeryRare",4)):
+            obj.Class.Name,obj.RarityLevel = kind,rank
+            obj.DefinitionData.BalanceDefinition = fixture.Object("ItemBalanceDefinition",path)
+        weapon.DefinitionData.BalanceDefinition = launcher.BalancedItems[0].InvBalanceDefinition
+        self.roll.side_effect = [(True,[relic]),(True,[grenade]),(True,[weapon])]
+        choices = iter((4,2,"launcher"))
+        def choose(options):
+            selected = next(choices)
+            self.assertIn(selected,options)
+            return selected
+        with patch.object(rewards,"choice",side_effect=choose):
+            for pending in (2,1,0):
+                self.assertEqual(self.step()[0],pending)
+        self.assertEqual([call.args[0] for call in self.roll.call_args_list],
+                         [children[4],children[2],launcher])
+        self.assertEqual(len(self.pickups),3)
+        stats = self.drops.stats()
+        self.assertEqual((stats["roll_ok"],stats["gear_purple"],stats["gear_launchers"]),(3,2,1))
+        self.assertEqual([stats["rarity_"+k] for k in ("blue","purple","etech","unknown")],[1,1,1,0])
 
     def test_weak_and_medium_do_not_get_a_second_gear_roll_from_old_policy(self):
         low = self.boss(149.)

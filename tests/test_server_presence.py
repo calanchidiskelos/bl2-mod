@@ -321,7 +321,8 @@ class HeartbeatTests(unittest.TestCase):
         self.clock.return_value = 10000000.12345679
         self.client.presence = _FULL
         self.client.network = _FRIENDS
-        self.client.metrics = dict(stats=dict.fromkeys(link.STAT_FIELDS, _MAX), padding="x"*1500)
+        self.client.metrics = dict(stats=dict.fromkeys(link.STAT_FIELDS, _MAX), padding="x"*1500,
+                                   dens=[65535]*7+[1])
         message, candidate = "\U0001f642"*360, "b"*64
         self.client.publish(message, candidate)
         blob = self.state.read_bytes()

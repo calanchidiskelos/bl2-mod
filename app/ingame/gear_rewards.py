@@ -17,7 +17,15 @@ _FAMILIES = ("pistol","rifle","smg","shotgun","sniper","launcher")
 _WEAPONS = (("Pistols",100.),("AssaultRifles",80.),("SMG",80.),("Shotguns",80.),
             ("SniperRifles",55.),("Launchers",20.))
 _WEAPON_ROOT = "gd_itempools.weaponpools.pool_weapons_all_"
+# The five enemy selector rows on the supported build use named weighting
+# initializers, not constant probabilities. Do not treat arbitrary formulas
+# or a nonzero scale on a disabled selector as permission to route a roll.
+_GEAR_ROWS = ((0.,"1_common",1.), (0.,"1_common",.45), (0.,"2_uncommon",3.5),
+              (1.,"2_uncommon",2.5), (1.,"2_uncommon",2.))
 _RARITIES = ("white","green","blue","purple","etech","orange","pearl","seraph","unknown")
+_COLORS = {"common":"white","uncommon":"green","rare":"blue","veryrare":"purple",
+           "legendary":"orange","pearlescent":"pearl","alien":"etech","e-tech":"etech"}
+_CATALOG_KINDS = dict(zip(_KINDS,("weapon","shield","grenade","classmod","relic")))
 _CATALOG = {entry.path.casefold():entry for entry in loot_catalog.SPECIALS}
 _ORANGE_KINDS = {row.path:row.kind for row in loot_catalog.POOLS
                  if row.tier=="legendary" and row.source=="base"}
@@ -189,6 +197,18 @@ def _active(row):
             and _valid(p.BaseValueScaleConstant))
 
 
+def _gear_row(row,index):
+    if _active(row):
+        return True
+    base,weight,scale = _GEAR_ROWS[index]
+    p = row.Probability
+    init = p.InitializationDefinition
+    return (row.bDropOnDeath is True and p.BaseValueAttribute is None and init is not None
+            and init.Class.Name=="AttributeInitializationDefinition"
+            and _path(init)=="gd_balance.weighting.weight_"+weight
+            and p.BaseValueConstant==base and abs(p.BaseValueScaleConstant-scale)<1e-6)
+
+
 def _allowed(pool,blocked):
     return (pool is not None and pool.Class.Name=="ItemPoolDefinition" and pool._get_address()
             and pool._get_address() not in blocked and pool.bAutoReadyItems is False
@@ -198,18 +218,46 @@ def _allowed(pool,blocked):
 def _families(weapons,blocked):
     """Same six known weapon rows as gear_pools. No unverified rerouting."""
     path = _path(weapons)
-    if (not path.startswith(_WEAPON_ROOT) or path[len(_WEAPON_ROOT):] not in
-            ("04_rare","05_veryrare","06_legendary") or len(weapons.BalancedItems)!=6):
+    if (not _allowed(weapons,blocked) or not path.startswith(_WEAPON_ROOT)
+            or path[len(_WEAPON_ROOT):] not in ("04_rare","05_veryrare","06_legendary","05_veryrare_alien")
+            or len(weapons.BalancedItems)!=6):
         return
     options = {}
     for row,(suffix,weight),family in zip(weapons.BalancedItems,_WEAPONS,_FAMILIES):
         child = row.ItmPoolDefinition
         if (row.InvBalanceDefinition is not None or not _active(row)
-                or row.Probability.BaseValueConstant!=weight or not _allowed(child,blocked)
+                or row.Probability.BaseValueConstant!=weight or not _allowed(child,())
                 or _path(child)!=path.replace("_all_","_"+suffix.casefold()+"_")):
             return
-        options[family] = child
+        if child._get_address() not in blocked:
+            options[family] = child
     return options
+
+
+def _launcher(pool,blocked):
+    """A directed launcher roll must end in an ordinary, resident BL2 balance."""
+    if not _allowed(pool,blocked):
+        return
+    tier = _path(pool).partition(".pool_weapons_launchers_")[2]
+    suffix = {"04_rare":"3_rare","05_veryrare":"4_veryrare",
+              "05_veryrare_alien":"5_alien"}.get(tier)
+    if not suffix:
+        return
+    makers = {"bandit","tediore","vladof","maliwan"}
+    if suffix!="5_alien":
+        makers.add("torgue")
+    allowed = {"gd_weap_launchers.a_weapons.rl_"+maker+"_"+suffix for maker in makers}
+    if len(pool.BalancedItems)!=len(allowed):
+        return
+    for row in pool.BalancedItems:
+        balance = row.InvBalanceDefinition
+        path = _path(balance)
+        if (row.ItmPoolDefinition is not None or not _gear_row(row,0) or balance is None
+                or balance.Class.Name!="WeaponBalanceDefinition" or not balance._get_address()
+                or balance._get_address() in blocked or path not in allowed):
+            return
+        allowed.remove(path)
+    return pool
 
 
 class Details(NamedTuple):
@@ -234,26 +282,32 @@ def _family(path):
 
 
 def _rarity(item,path):
-    # Raw numeric ranks vary between item classes. Only trust explicit
-    # rarity names, known final weapon balances and unambiguous tier suffixes.
-    names = {"common":"white","uncommon":"green","rare":"blue","veryrare":"purple",
-             "legendary":"orange","pearlescent":"pearl","alien":"etech","e-tech":"etech"}
+    # Inspect the final inventory, never the tier requested from the pool.
+    # A VeryRare selector can produce a Rare relic, for example.
     value = getattr(item,"RarityLevel",None)
     label = getattr(value,"name",value)
     if type(label) is str:
         name = label.casefold().removeprefix("rarity_")
         if name in _RARITIES:
             return name
-        if name in names:
-            return names[name]
+        if name in _COLORS:
+            return _COLORS[name]
+    kind = item.Class.Name
     special = _CATALOG.get(path)
-    if special and special.kind=="weapon" and item.Class.Name=="WillowWeapon":
-        tier = names.get(special.tier,special.tier)
+    if special and special.kind==_CATALOG_KINDS.get(kind):
+        tier = _COLORS.get(special.tier,special.tier)
         return tier if tier in _RARITIES else "unknown"
-    if item.Class.Name=="WillowWeapon" and path.startswith("gd_weap_"):
-        if path.endswith("_veryrare_alien"):
+    suffix = path.rsplit("_",1)[-1]
+    if kind=="WillowWeapon" and path.startswith("gd_weap_"):
+        if path.endswith(("_veryrare_alien","_5_alien")) or ".a_weapons_alien." in path:
             return "etech"
-        return names.get(path.rsplit("_",1)[-1],"unknown")
+        return _COLORS.get(suffix,"unknown")
+    prefix = {"WillowGrenadeMod":"gd_grenademods.a_item.gm_",
+              "WillowArtifact":"gd_artifacts.a_item.a_",
+              "WillowShield":"gd_shields.a_item.",
+              "WillowClassMod":"gd_classmods.a_item."}.get(kind)
+    if prefix and path.startswith(prefix) and suffix in ("common","uncommon","rare","veryrare","legendary"):
+        return _COLORS[suffix]
     return "unknown"
 
 
@@ -263,6 +317,7 @@ class History:
         self.totals = dict.fromkeys(("rarity_"+key for key in _RARITIES),0)
         self.totals.update(dict.fromkeys(("weapon_"+key for key in (*_FAMILIES,"other")),0))
         self.dry = self.misses = self.run = 0
+        self.no_weapon = self.no_launcher = 0
         self.last = None
         self._recent = {}
         self._previous = Details()
@@ -292,25 +347,37 @@ class History:
             self.dry = 0
         self.run = self.run+1 if self.last==kind else 1
         self.last = kind
+        self.no_launcher = min(self.no_launcher+1,10)
         if kind!="WillowWeapon":
+            self.no_weapon = min(self.no_weapon+1,2)
             return
+        self.no_weapon = 0
         family = "launcher" if launcher else metadata.family
         self.totals["weapon_"+family] += 1
         self.misses = 0 if family=="launcher" else min(self.misses+1,10)
+        if family=="launcher":
+            self.no_launcher = 0
         previous = self._previous
         self._repeat = bool((metadata.maker and previous.maker==metadata.maker)
                             or (metadata.element and previous.element==metadata.element))
         self._previous = metadata
         self._recent[family] = metadata
 
-    def _prefer_weapon(self,weapons,blocked):
-        if self.misses<5 and not self._repeat:
+    def request(self,stage):
+        """One preference per slot, based only on confirmed equipment drops."""
+        if type(stage) is not int or not 12<=stage<=100:
             return
+        if self.no_launcher>=10 or self.misses>=10 or self.misses>=5 and random()<(self.misses-4)/6:
+            return "launcher"
+        if self.no_weapon>=2:
+            return "weapon"
+
+    def _prefer_weapon(self,weapons,blocked,request):
         options = _families(weapons,blocked)
         if not options:
             return
-        if self.misses>=10 or self.misses>=5 and random()<(self.misses-4)/6:
-            return options["launcher"]
+        if request=="launcher":
+            return _launcher(options.get("launcher"),blocked)
         if self._repeat:
             old = self._previous
             # Use the last observed maker/element per family as a soft hint.
@@ -321,28 +388,53 @@ class History:
                                     or old.element and old.element==self._recent[family].element))]
             if choices:
                 return choice(choices)
+        if request=="weapon":
+            # Prefer the native weights unless a family is reserved.
+            return weapons if len(options)==6 else choice(tuple(options.values()))
 
-    def prefer(self,pool,children,blocked,stage):
-        # The caller already matched the exact five stock child paths.
+    def prefer(self,pool,children,blocked,stage,*,request=None):
+        # The caller already matched the exact five child paths. Keep indices
+        # aligned even when a mission reserves some of the five branches.
+        directed = bool(request)
+        fallback = None
         try:
-            if (type(stage) is not int or not 12<=stage<=100 or len(children)!=5
-                    or len(pool.BalancedItems)!=5 or not _allowed(pool,blocked)):
-                return pool
-            if self.run<2 and self.misses<5 and not self._repeat:
-                return pool
-            rows = pool.BalancedItems
-            if _active(rows[0]) and _allowed(children[0],blocked):
-                pick = self._prefer_weapon(children[0],blocked)
+            if (len(children)!=5 or len(pool.BalancedItems)!=5 or not _allowed(pool,blocked)):
+                return
+            free = [i for i,child in enumerate(children) if _allowed(child,blocked)]
+            if not free:
+                return
+            high = type(stage) is int and 12<=stage<=100
+            # A free weapon selector can still point to a reserved family.
+            # In that case neither the parent nor the whole weapon branch
+            # can be used as a fallback. Keep the five original row indices.
+            restricted = None
+            if not directed and blocked and 0 in free:
+                options = _families(children[0],blocked)
+                if not options or len(options)<len(_WEAPONS):
+                    restricted = tuple(p for family,p in (options or {}).items() if high or family!="launcher")
+                    if not restricted:
+                        free.remove(0)
+            if len(free)==5 and not directed and restricted is None:
+                fallback = pool
+            if request is None:
+                request = self.request(stage)
+            if high and (request or self._repeat) and 0 in free and _gear_row(pool.BalancedItems[0],0):
+                pick = self._prefer_weapon(children[0],blocked,request)
                 if pick is not None:
                     return pick
+            if directed:
+                return
+            if fallback is not None and (not high or self.run<2):
+                return fallback
+            choices = [i for i in free if _gear_row(pool.BalancedItems[i],i)]
             if self.run>=2:
-                choices = [child for kind,child,row in zip(_KINDS,children,rows)
-                           if kind!=self.last and _allowed(child,blocked) and _active(row)]
-                if choices:
-                    return choice(choices)
+                choices = [i for i in choices if _KINDS[i]!=self.last] or choices
+            if choices:
+                selected = choice(choices)
+                return choice(restricted) if selected==0 and restricted else children[selected]
         except _ERRORS:
             pass
-        return pool
+        return fallback
 
 
 def _expansion_balance(path,entry,stage,play,zone):
@@ -394,10 +486,15 @@ def _checked(pool,root,stage,play,zone,blocked,budget,depth=0):
         if not path or any(key in path for key in ("mission","quest","objective","reward","_plot")):
             return False
         if root==_ETECH:
-            if (balance.Class.Name!="WeaponBalanceDefinition" or _family(path)=="other"
+            family = _family(path)
+            if (balance.Class.Name!="WeaponBalanceDefinition" or family=="other" or not _gear_row(row,0)
                     or not path.startswith("gd_weap_")
-                    or not (path.endswith("_veryrare_alien") or ".a_weapons_alien." in path)):
+                    or not (path.endswith(("_veryrare_alien","_5_alien")) or ".a_weapons_alien." in path)):
                 return False
+            if depth:
+                expected = root.replace("_All_","_"+_WEAPONS[_FAMILIES.index(family)][0]+"_")
+                if _path(pool)!=expected.casefold():
+                    return False
             continue
         entry = _CATALOG.get(path)
         if not _matches(entry,balance.Class.Name,root):
@@ -408,11 +505,11 @@ def _checked(pool,root,stage,play,zone,blocked,budget,depth=0):
     return True
 
 
-def special_pool(sdk,tier,stage,blocked,pc,history):
+def special_pool(sdk,tier,stage,blocked,pc,history,*,request=None):
     """Prefer an E-tech alternative or a validated special selector if present."""
     if type(stage) is not int or not 1<=stage<=100 or tier not in ("purple","legendary"):
         return
-    if tier=="purple" and (stage<12 or history.misses>=5 or random()>=.12):
+    if tier=="purple" and (stage<12 or not request and (history.misses>=5 or random()>=.12)):
         return
     try:
         zone = _map(pc)
@@ -436,8 +533,24 @@ def special_pool(sdk,tier,stage,blocked,pc,history):
     for name in names:
         try:
             pool = sdk.find_object("WillowGame.ItemPoolDefinition",name)
-            if (_path(pool)==name.casefold() and
-                    _checked(pool,name,stage,play,zone,blocked,budget)):
+            if _path(pool)!=name.casefold():
+                continue
+            if name==_ETECH and request:
+                if request=="launcher":
+                    return history._prefer_weapon(pool,blocked,request)
+                options = _families(pool,blocked)
+                if not options:
+                    return
+                if len(options)<len(_WEAPONS):
+                    # Validate only the chosen family on the normal path.
+                    # Other candidates are inspected solely on a failed check.
+                    first = choice(tuple(options))
+                    for family in (first,*(k for k in options if k!=first)):
+                        candidate = options[family]
+                        if _checked(candidate,name,stage,play,zone,blocked,budget,1):
+                            return candidate
+                    return
+            if _checked(pool,name,stage,play,zone,blocked,budget):
                 return pool
         except _ERRORS:
             continue

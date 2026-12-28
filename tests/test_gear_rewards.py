@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"app"))
-from ingame import gear_rewards as g
+from ingame import enemy_drops as d, gear_rewards as g
 import loot_catalog
 
 
@@ -181,18 +181,46 @@ def row(child=None,balance=None,weight=1.):
 
 
 def item(path,name="WillowWeapon",**attrs):
-    data = Row(BalanceDefinition=Asset("WeaponBalanceDefinition",path),
+    cls = "WeaponBalanceDefinition" if name=="WillowWeapon" else "ItemBalanceDefinition"
+    data = Row(BalanceDefinition=Asset(cls,path),
                Manufacturer=Asset("ManufacturerDefinition","Known.Torgue"),
                ElementalPartDefinition=Asset("WeaponPartDefinition","Known.Shock"))
     return Asset(name,DefinitionData=data,**attrs)
 
 
+def stock_row(index,child=None,balance=None):
+    base,weight,scale = ((0.,"1_Common",1.),(0.,"1_Common",.44999998807907104),
+                         (0.,"2_Uncommon",3.5),(1.,"2_Uncommon",2.5),(1.,"2_Uncommon",2.))[index]
+    entry = row(child,balance,base)
+    entry.Probability.InitializationDefinition = Asset(
+        "AttributeInitializationDefinition","GD_Balance.Weighting.Weight_"+weight)
+    entry.Probability.BaseValueScaleConstant = scale
+    return entry
+
+
+def weapon_table(tier):
+    path = "GD_Itempools.WeaponPools.Pool_Weapons_All_"+tier
+    table = pool(path)
+    suffix = {"04_Rare":"3_Rare","05_VeryRare":"4_VeryRare","05_VeryRare_Alien":"5_Alien"}[tier]
+    for name,prefix,weight in (("Pistols","Pistol",100.),("AssaultRifles","AssaultRifle",80.),
+                               ("SMG","SMG",80.),("Shotguns","Shotgun",80.),
+                               ("SniperRifles","SniperRifles",55.),("Launchers","Launchers",20.)):
+        child = pool(path.replace("_All_","_"+name+"_"))
+        table.BalancedItems.append(row(child,weight=weight))
+        names = ["Bandit","Tediore","Vladof","Maliwan"]
+        if suffix!="5_Alien":
+            names.append("Torgue")
+        models = ("RL_"+maker for maker in names) if name=="Launchers" else ("Standard",)
+        for model in models:
+            bal = Asset("WeaponBalanceDefinition",f"GD_Weap_{prefix}.A_Weapons.{model}_{suffix}")
+            child.BalancedItems.append(stock_row(0,balance=bal))
+    return table
+
+
 class HistoryTests(unittest.TestCase):
     def setUp(self):
         self.history = g.History()
-        path = "GD_Itempools.WeaponPools.Pool_Weapons_All_04_Rare"
-        self.weapons = pool(path,*(row(pool(path.replace("_All_","_"+family+"_")),weight=value)
-                                   for family,value in g._WEAPONS))
+        self.weapons = weapon_table("04_Rare")
         self.launchers = self.weapons.BalancedItems[-1].ItmPoolDefinition
         self.children = [self.weapons]+[pool("Stock"+str(i)) for i in range(4)]
         self.parent = pool("Stock",*(row(child) for child in self.children))
@@ -222,6 +250,24 @@ class HistoryTests(unittest.TestCase):
             observed = self.history.describe(item("Unknown",RarityLevel=Row(name=value)))
             self.assertEqual(observed.rarity,expect)
 
+    def test_final_grenade_and_relic_balance_override_any_requested_pool_tier(self):
+        for kind,path,rank,color in (
+            ("WillowArtifact","GD_Artifacts.A_Item.A_AggressionB_Rare",3,"blue"),
+            ("WillowArtifact","GD_Artifacts.A_Item.A_AllegianceC_Rare",3,"blue"),
+            ("WillowGrenadeMod","GD_GrenadeMods.A_Item.GM_Singularity_4_VeryRare",4,"purple"),
+            ("WillowGrenadeMod","GD_GrenadeMods.A_Item.GM_Transfusion_4_VeryRare",4,"purple"),
+            ("WillowWeapon","GD_Weap_Launchers.A_Weapons.RL_Tediore_5_Alien",5,"etech"),
+            ("WillowGrenadeMod","GD_Artifacts.A_Item.A_AggressionB_Rare",3,"unknown"),
+            ("WillowArtifact","GD_Artifacts.A_Item.A_Unknown",3,"unknown"),
+            ("WillowGrenadeMod","Quest.Grenades.Item_4_VeryRare",4,"unknown")):
+            with self.subTest(path=path,kind=kind):
+                self.assertEqual(self.history.describe(item(path,kind,RarityLevel=rank)).rarity,color)
+        for kind,name,color in (("WillowArtifact","Sheriff's Badge","blue"),
+                               ("WillowGrenadeMod","Fastball","orange"),
+                               ("WillowShield","The Sham","orange")):
+            path = next(entry.path for entry in loot_catalog.SPECIALS if entry.name==name)
+            self.assertEqual(self.history.describe(item(path,kind)).rarity,color)
+
     def test_progressive_launcher_weight_counts_weapons_exclusively(self):
         for _ in range(4):
             self.history.record("WillowWeapon",False,g.Details("blue","smg"))
@@ -242,7 +288,9 @@ class HistoryTests(unittest.TestCase):
 
     def test_never_promotes_blocked_unknown_or_disabled_pool(self):
         self.history.misses = 10
-        self.assertIs(self.prefer(blocked=(self.launchers.ident,)),self.parent)
+        # Even a free parent could pick the blocked launcher family.
+        pick = self.prefer(blocked=(self.launchers.ident,))
+        self.assertNotIn(pick,(self.parent,self.weapons,self.launchers))
         with patch.object(self.launchers,"path","QuestItem"):
             self.assertIs(self.prefer(),self.parent)
         with patch.object(self.launchers,"bAutoReadyItems",True):
@@ -260,6 +308,130 @@ class HistoryTests(unittest.TestCase):
         self.history.record("WillowShield",False,g.Details())
         self.history.record("WillowShield",False,g.Details())
         self.assertIsNot(self.prefer(),self.children[1])
+
+
+class ReservedBranchTests(unittest.TestCase):
+    def setUp(self):
+        self.pc = player(world("Outwash_P"),35)
+        self.tables = {}
+        self.sdk = Row(find_object=lambda cls,path:self.tables.get(path))
+        self.queue = d._RewardQueue()
+        self.history = self.queue.rewards
+        self.enterContext(patch.object(g,"random",return_value=.99))
+        self.blue = weapon_table("04_Rare")
+        self.purple = weapon_table("05_VeryRare")
+        self.alien = weapon_table("05_VeryRare_Alien")
+        self.tables[self.alien.path] = self.alien
+        self.launcher = self.alien.BalancedItems[5].ItmPoolDefinition
+        for tier,weapons in ((d._RARE,self.blue),(d._VERY_RARE,self.purple)):
+            table = self.tables[tier] = pool(tier)
+            for index,path in enumerate(d._boss_children(tier)):
+                child = weapons if not index else pool(path)
+                child.bAutoReadyItems = index in (1,3)
+                entry = stock_row(index,child)
+                if index==1:
+                    entry.bDropOnDeath = False
+                table.BalancedItems.append(entry)
+        self.blocked = {self.purple.ident,self.blue.BalancedItems[5].ItmPoolDefinition.ident,
+                        self.alien.BalancedItems[0].ItmPoolDefinition.ident}
+
+    def select(self,tier="purple",stage=35):
+        return self.queue._select(self.sdk,self.pc,tier,stage,self.blocked)
+
+    def accessories(self,count):
+        for i in range(count):
+            kind = "WillowGrenadeMod" if i%2 else "WillowArtifact"
+            self.history.record(kind,False,g.Details("purple"))
+
+    def test_third_bonus_after_accessories_uses_a_free_etech_family(self):
+        self.accessories(2)
+        self.assertEqual(self.history.misses,0)
+        free = [r.ItmPoolDefinition for r in self.alien.BalancedItems[1:]]
+        for _ in range(12):
+            picked,tier = self.select()
+            self.assertIn(picked,free)
+            self.assertIsNone(tier)
+        self.assertEqual(self.history.no_weapon,2)
+        self.history.record("WillowWeapon",False,g.Details("etech","rifle"))
+        self.assertEqual(self.history.no_weapon,0)
+        self.assertEqual(self.history.no_launcher,3)
+
+    def test_tenth_miss_targets_only_an_unreserved_fully_checked_launcher(self):
+        self.accessories(10)
+        self.assertEqual(self.select(),(self.launcher,None))
+        self.assertEqual(self.history.misses,0)
+        self.history.record("WillowWeapon",True,g.Details("etech","launcher"))
+        self.assertEqual((self.history.no_launcher,self.history.misses,self.history.no_weapon),(0,0,0))
+
+    def test_rejects_unsafe_launcher_rows_and_never_targets_restricted_root(self):
+        self.accessories(10)
+        leaf = self.launcher.BalancedItems[0]
+        for obj,field,value in ((leaf.InvBalanceDefinition,"path","GD_Quest.Mission.RL_5_Alien"),
+                                (leaf,"bDropOnDeath",False),
+                                (leaf.Probability,"BaseValueScaleConstant",0.),
+                                (leaf.Probability.InitializationDefinition,"path","Arbitrary"),
+                                (self.launcher,"bAutoReadyItems",True)):
+            with self.subTest(field=field),patch.object(obj,field,value):
+                self.assertNotIn(self.select()[0],(self.alien,self.launcher,self.blue,self.purple))
+        self.blocked.add(self.launcher.ident)
+        self.assertNotIn(self.select()[0],(self.alien,self.launcher,self.blue,self.purple))
+
+    def test_reserved_etech_root_falls_back_to_blue_without_protected_launcher(self):
+        self.accessories(2)
+        self.blocked.add(self.alien.ident)
+        for _ in range(8):
+            picked,tier = self.select()
+            self.assertEqual(tier,d._RARE)
+            self.assertIn(picked,[r.ItmPoolDefinition for r in self.blue.BalancedItems[:5]])
+        self.blocked.add(self.blue.ident)
+        picked,tier = self.select()
+        self.assertEqual(tier,d._VERY_RARE)
+        self.assertIn(picked,[self.tables[tier].BalancedItems[i].ItmPoolDefinition for i in (2,4)])
+
+    def test_low_stage_unknown_weight_disabled_and_exhausted_pools(self):
+        self.accessories(10)
+        table = self.tables[d._VERY_RARE]
+        self.assertIn(self.select(stage=11)[0],[table.BalancedItems[i].ItmPoolDefinition for i in (2,4)])
+        self.blocked.add(self.alien.ident)
+        self.tables[d._RARE].BalancedItems[0].Probability.InitializationDefinition.path = "Changed"
+        table.BalancedItems[4].Probability.BaseValueScaleConstant = 0.
+        self.assertIs(self.select()[0],table.BalancedItems[2].ItmPoolDefinition)
+        self.blocked.add(table.BalancedItems[2].ItmPoolDefinition.ident)
+        self.blocked.add(self.tables[d._RARE].ident)
+        self.assertIsNone(self.select()[0])
+
+    def test_all_blue_families_reserved_no_promotion_even_after_ten_misses(self):
+        self.blocked.update(r.ItmPoolDefinition.ident for r in self.blue.BalancedItems)
+        self.blocked.update(r.ItmPoolDefinition.ident for r in self.tables[d._RARE].BalancedItems[1:])
+        for count in (0,2,8):
+            self.accessories(count)
+            self.assertEqual(self.select("blue"),(None,None))
+        self.assertEqual(self.select(),(self.launcher,None))
+
+    def test_only_free_launcher_family_never_forced_early(self):
+        self.accessories(10)
+        self.blocked.remove(self.blue.BalancedItems[-1].ItmPoolDefinition.ident)
+        self.blocked.update(r.ItmPoolDefinition.ident for r in self.blue.BalancedItems[:5])
+        self.blocked.update(r.ItmPoolDefinition.ident for r in self.tables[d._RARE].BalancedItems[1:])
+        self.assertEqual(self.select("blue",11),(None,None))
+        self.assertEqual(self.select("blue",12),(self.blue.BalancedItems[-1].ItmPoolDefinition,d._RARE))
+
+    def test_partial_etech_does_not_route_through_foreign_or_disabled_leaf(self):
+        self.accessories(2)
+        self.blocked.add(self.blue.ident)
+        for entry in self.alien.BalancedItems[1:]:
+            leaf = entry.ItmPoolDefinition.BalancedItems[0]
+            leaf.Probability.InitializationDefinition.path = "GD_Quest.Reward"
+        chosen,tier = self.select()
+        self.assertEqual(tier,d._VERY_RARE)
+        self.assertIn(chosen,[self.tables[tier].BalancedItems[i].ItmPoolDefinition for i in (2,4)])
+
+    def test_variety_on_reduced_selector_does_not_disable_other_safety_checks(self):
+        self.history.record("WillowArtifact",False,g.Details("blue"))
+        self.history.record("WillowArtifact",False,g.Details("blue"))
+        self.blocked.update((self.blue.ident,self.alien.ident))
+        self.assertIs(self.select()[0],self.tables[d._VERY_RARE].BalancedItems[2].ItmPoolDefinition)
+        self.assertIsNone(self.select("legendary")[0])
 
 
 class SpecialPoolTests(unittest.TestCase):
