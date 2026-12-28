@@ -473,6 +473,8 @@ def _run(win, exe, stop, log, on_started, on_ended, *, window=None, on_crash=Non
             if stop.is_set():
                 break
             if graphics:
+                if (window==(960,540) and graphics[0].endswith("MonitorSafe.ini")):
+                    window = (1024,576)
                 request = _launch(steam, window=window, graphics=graphics)
             else:
                 request = _launch(steam) if window is None else _launch(steam, window=window)
@@ -498,6 +500,12 @@ def _run(win, exe, stop, log, on_started, on_ended, *, window=None, on_crash=Non
             if retries and uptime>=3600:
                 retries = 0
             if graphics and uptime<90:
+                if window==(960,540):
+                    window = (1024,576)
+                    try:
+                        server_graphics.recover()
+                    except Exception:
+                        log("Profilo di ripristino non memorizzato.")
                 light = False
                 log("Arresto in avvio. Riprovo con il profilo grafico precedente.")
             _require(retries < len(_BACKOFF), "Raggiunto il limite di riavvii. Controlla BL2.")

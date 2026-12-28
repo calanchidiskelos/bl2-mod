@@ -166,6 +166,20 @@ class PerformanceTests(unittest.TestCase):
         self.assertNotIn("gruppi ×2", history[-1])
         self.assertEqual(perf.Monitor().history, history)
 
+    def test_muzzle_counts_are_optional_strict_anonymous_totals(self):
+        for value in (None,{},(),[1],[1,0,0],[1.0,0],[1,True],[False,0],[-1,0],[5,-1],
+                      [3,4],[2**31,1],[1,"private"]):
+            self.assertNotIn("muzzle",perf._validated(dict(self.sample,muzzle=value),100.))
+        self.assertNotIn("muzzle",perf._validated(self.sample,100.))
+        values = [0,0]
+        row = perf._validated(dict(self.sample,muzzle=values),100.)
+        values[0] = 100
+        self.assertEqual(row["muzzle"],[0,0])
+        _,row,history,_ = self.monitor.poll(11,dict(self.sample,muzzle=[11,1]))
+        self.assertEqual(row["muzzle"],[11,1])
+        self.assertIn("Origine spari dall’avvio · campioni 11 · blocchi 1",history[-1])
+        self.assertNotIn("Origine spari",self.monitor.poll(12,self.sample)[2][-1])
+
     def test_large_counters_and_multibyte_status_preserve_complete_snapshot(self):
         limit = 2**31-1
         peak = [100000,25000,25000,25000,25000,limit,limit,limit,1020,25000]
@@ -179,7 +193,7 @@ class PerformanceTests(unittest.TestCase):
                       pings=[[1020,1020]]*4,playing=4,fighting=4,hostiles=256,dens=[65535]*7+[1],
                       sections=dict.fromkeys(perf._SECTIONS,59999.99),
                       stats={key:2**31-1-i for i,key in enumerate(perf._TOTALS)},
-                      hits=[1]+[peak]*4,
+                      hits=[1]+[peak]*4,muzzle=[limit,limit],
                       costs=dict.fromkeys(perf._SERVICES,59999.99),
                       missing=["loot","enemies","chance","collect"],
                       faults=dict.fromkeys(perf._SERVICES,4),errors=2**31-1,recoveries=2**31-1)
@@ -198,6 +212,7 @@ class PerformanceTests(unittest.TestCase):
         self.clock.return_value = sample["end"]
         _,row,history,_ = self.monitor.poll(11,state["metrics"])
         self.assertEqual(row["stats"],sample["stats"])
+        self.assertEqual(row["muzzle"],sample["muzzle"])
         self.assertLessEqual(len((history[-1]+"\n").encode("utf-8")),perf._LINE_LIMIT)
         self.assertIn("ospiti in lotta 4 · nemici attivi 256",history[-1])
         self.assertIn("gruppi ×2 gestiti 65535 · scansione parziale",history[-1])

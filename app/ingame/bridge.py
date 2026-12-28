@@ -697,6 +697,9 @@ class Bridge:
                 report["dens"] = list(dens)
             report["stats"] = totals
             report["missing"] = list(getattr(self.server.last,"farm_missing",()))
+        graphics = getattr(self.server,"graphics",None)
+        if graphics is not None:
+            report["muzzle"] = [graphics.guard.shots,graphics.guard.stalls]
         self.server.client.metrics = report
         # Time spent here falls inside the *next* render interval.
         self._frames.section(start,"telemetria")

@@ -62,7 +62,7 @@ class GraphicsTests(unittest.TestCase):
     def test_native_60_fps_and_low_settings_in_private_profile_only(self):
         profile = graphics._profile(_INI.encode()).decode()
         for setting in ("  FramerateLocking = 3  ; keep comment", "UseVsync=False",
-                        "DynamicShadows=False", "LightEnvironmentShadows=False",
+                        "DynamicShadows=False", "LightEnvironmentShadows=False","DynamicLights=False",
                         "TextureQuality=2", "ViewDistance=0", "PhysXLevel=0",
                         "DetailMode=0", "MaxAnisotropy=0", "DynamicDecals=False",
                         "FXAA=False", "Bloom=False", "LensFlares=False",
@@ -73,10 +73,35 @@ class GraphicsTests(unittest.TestCase):
         self.assertEqual(profile.count("\n"), _INI.count("\n"))
         for keep in ("NetworkDevice=KeepNetwork", "AudioDevice=KeepAudio",
                      "PopulationAdjustment=-40", "bMuteAudioWhenNotInFocus=False",
-                     "TEXTUREGROUP_UI=(LODBias=0)", "DynamicLights=True",
+                     "TEXTUREGROUP_UI=(LODBias=0)",
                      "ShadowSplit=0.10\nShadowSplit=0.90", "MaxSmoothedFrameRate=62",
                      "[SystemSettingsMobile]\nDynamicShadows=True", "[IniVersion]\n0=123.00"):
             self.assertIn(keep, profile)
+
+    def test_reversible_optional_settings_only_in_the_pc_section(self):
+        post = "DefaultPostProcessName=WillowEngineMaterials.WillowScenePostProcess"
+        sample = _INI.replace("[Engine.Engine]","[Engine.Engine]\n"+post)
+        sample = sample.replace("FXAA=True","FXAA=True\nSpeedTreeFronds=True\nSpeedTreeLeaves=True\n"
+            "ScreenPercentage=100.000000\nUpscaleScreenPercentage=True\nSkeletalMeshLODBias=0\n"
+            "StaticDecals=True\nDropParticleDistortion=False\nFogVolumes=True\nMaxMultiSamples=4")
+        sample = sample.replace("[SystemSettingsMobile]","[SystemSettingsMobile]\nSpeedTreeLeaves=True")
+        result = graphics._profile(sample.encode()).decode()
+        for line in ("DynamicLights=False","ScreenPercentage=50.000000","SpeedTreeLeaves=False",
+                     "SpeedTreeFronds=False","StaticDecals=False","DropParticleDistortion=True",
+                     "FogVolumes=False","MaxMultiSamples=1","SkeletalMeshLODBias=0",
+                     "DefaultPostProcessName=WillowEngineMaterials.RyanScenePostProcess",
+                     "[SystemSettingsMobile]\nSpeedTreeLeaves=True"):
+            self.assertIn(line,result)
+        self.assertEqual(graphics._profile(result.encode()),result.encode())
+        previous = graphics._profile(sample.encode(),minimum=False).decode()
+        for line in ("DynamicLights=True","ScreenPercentage=100.000000","SpeedTreeFronds=True",post):
+            self.assertIn(line,previous)
+        for edit in ("UpscaleScreenPercentage=unavailable","", "UpscaleScreenPercentage=True\n"
+                     "UpscaleScreenPercentage=True"):
+            self.assertIn(b"ScreenPercentage=100.000000",graphics._profile(
+                sample.replace("UpscaleScreenPercentage=True",edit).encode()))
+        for edit in (post+"\n"+post,"DefaultPostProcessName=Custom"):
+            self.assertNotIn(b"RyanScene",graphics._profile(sample.replace(post,edit).encode()))
 
     def test_encoding_newlines_and_reapplication_are_lossless(self):
         for codec, bom in (("latin-1", b""), ("utf-8", codecs.BOM_UTF8),
@@ -135,6 +160,15 @@ class GraphicsLaunchTests(unittest.TestCase):
         self.assertEqual(self.engine.read_bytes(), current)
         self.assertEqual(len(list(self.target.parent.iterdir())), 2)
         self.assertNotIn(str(self.local), "".join(self.log))
+
+    def test_recovery_survives_monitor_restart_and_preserves_personal_settings(self):
+        self.assertTrue(graphics.launch_args(self.log.append))
+        graphics.recover()
+        safe = self.target.with_name("MonitorSafe.ini")
+        self.assertEqual(graphics.launch_args(self.log.append),("-ENGINEINI="+str(safe),))
+        self.assertIn(b"DynamicLights=True",safe.read_bytes())
+        self.assertIn(b"DynamicLights=False",self.target.read_bytes())
+        self.assertEqual(self.engine.read_bytes(),_INI.encode())
 
     def test_missing_source_or_unsuitable_path_falls_back_with_no_side_effects(self):
         self.safe.return_value = False

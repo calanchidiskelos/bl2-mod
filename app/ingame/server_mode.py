@@ -7,6 +7,7 @@ from . import container_loot, hosting, lobby, server_frontend
 from .menu import _FARM
 from .session_tools import active_guests
 from .host_scene import HostScene
+from .minimal_render import MinimalRender
 
 
 _PLAN = mod_features.server_plan(_FARM)
@@ -304,6 +305,7 @@ class Session:
         self.backup_failed = False
         self.exiting = None
         self.scene = HostScene()
+        self.graphics = MinimalRender()
 
     def _connected(self, *, force=False):
         """None suspends this poll until the same monitor can be verified again."""
@@ -896,11 +898,17 @@ class Session:
             suspend = (getattr(self.client,"suspend_scene",False) is True
                        and idle and not self.problem and not self.exiting and packet and packet[1]
                        and self.client.network in ("Pubblica online","Solo amici online"))
-            if packet and any(packet[3::2]):
+            guests = bool(packet and any(packet[3::2]))
+            if guests:
                 # Keep the scene on across the last guest leaving and rejoining.
                 self.client.scene = self.scene.joining()
-            else:
-                self.client.scene = self.scene.update(pc,suspend)
+            self.graphics.update(pc,now,bool(suspend and not guests and now>=self.scene.resume_after),
+                                 guests and not self.exiting and not self.problem)
+            self.client.graphics = self.graphics.report()
+            if self.graphics.failed:
+                self.client.scene = self.scene.restore()
+            elif not guests:
+                self.client.scene = self.scene.update(pc,suspend and not self.graphics.hold)
             self._expire_metrics(now)
             self.client.publish(status)
         return True

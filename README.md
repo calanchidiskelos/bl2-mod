@@ -1,6 +1,14 @@
-# BL2 Mod Server 0.8.46
+# BL2 Mod Server 0.10.3 · ramo sperimentale
 
-Menu interno sperimentale per **Borderlands 2 su Steam, Windows, build 9218157**. Sul PC che ospita la partita usa **BL2 Mod Server 0.8.46**. Per l’installazione standard sul PC di gioco resta disponibile la **0.8.11**. Le due versioni hanno strumenti di aggiornamento separati.
+Menu interno sperimentale per **Borderlands 2 su Steam, Windows, build 9218157**. Il profilo del Monitor riguarda il PC host. In cooperativa gli ospiti possono entrare senza installare il Monitor.
+
+## Esperimento 0.10.3 · Rendering minimo
+
+Il Monitor richiede una finestra 960×540 a 60 FPS, senza modificare il file personale di BL2. Il profilo privato riduce illuminazione dinamica, effetti, decalcomanie e vegetazione. Quando trova il post-processo standard del gioco usa `RyanScenePostProcess`. PhysX rimane al livello minimo. Nessuna modifica a fisica di gioco, tick di armi e personaggi o DLC in Steam.
+
+La scala richiesta nel profilo è 50% quando sono presenti entrambe le opzioni di scala. Con l'host da solo e nascosto, la prova prosegue per gradi solo con riscontro del motore. Una lettura assente lascia la scala non verificata. Vedi [criteri di verifica e ripristino](vps/TRIAL.md).
+
+In **Prestazioni** il Monitor affianca alla CPU l'utilizzo del motore GPU 3D più attivo di BL2, se disponibile. Il registro riporta il picco per intervallo. La scheda **Danni** conta i cambi osservati del tempo di sparo dell'arma principale degli ospiti e i blocchi confermati del punto di sparo. Il campionamento può raggruppare più colpi e non conta i proiettili o i danni effettivi.
 
 ## Esperimento 0.10.2 · Scena sospesa solo con l'host da solo
 

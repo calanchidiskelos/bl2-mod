@@ -6,7 +6,7 @@ import re
 import tkinter as tk
 from tkinter.scrolledtext import ScrolledText
 
-from server_performance import _DEN_REASONS, _SECTIONS, _density
+from server_performance import _DEN_REASONS, _SECTIONS, _density, _muzzle
 
 
 BG, CARD, SOFT = "#10151d", "#192331", "#29394c"
@@ -507,7 +507,9 @@ class Panel:
         table = tk.Frame(page, bg=CARD, padx=px(13), pady=px(10))
         table.pack(fill="both", expand=True)
         label(table, "Danni degli ospiti all’IA  ·  Ultimi 10 s", 17, TEXT, True).grid(
-            row=0, column=0, columnspan=len(_HIT_COLUMNS)+1, sticky="w", pady=(0, px(8)))
+            row=0, column=0, columnspan=5, sticky="w", pady=(0, px(8)))
+        self.muzzle_notice = label(table, size=14)
+        self.muzzle_notice.grid(row=0, column=5, columnspan=len(_HIT_COLUMNS)-4, sticky="e", pady=(0, px(8)))
         label(table, "Ospite", 14).grid(row=1, column=0, sticky="w")
         self.hit_rows = []
         for i in range(4):
@@ -724,8 +726,9 @@ class Panel:
             self._set(widget, ticking if ticks else rendered)
         self._set(self.status, status or "In attesa di dati dal monitor.")
         self._set(self.system, "CPU totale  " + _number(load.get("cpu"), 1, "%")
-                  + "     ·     CPU BL2  " + _number(load.get("game_cpu"), 1, "%")
-                  + "  (100% per core)     ·     RAM disponibile  " + _number(load.get("free_mb"), 0, " MiB"))
+                  + "   ·   CPU BL2  " + _number(load.get("game_cpu"), 1, "%")
+                  + "  (100% per core)   ·   GPU 3D BL2  " + _number(load.get("gpu"), 1, "%")
+                  + "   ·   RAM disponibile  " + _number(load.get("free_mb"), 0, " MiB"))
         zone, stamp = report.get("zone") or "—", report.get("time") or "—"
         if len(zone) > 48:
             zone = zone[:47]+"…"
@@ -820,6 +823,9 @@ class Panel:
             return
         self._render_density(report)
         self._render_hits(report.get("hits"))
+        muzzle = _muzzle(report.get("muzzle"))
+        self._set(self.muzzle_notice, f"Origine spari dall’avvio  ·  Campioni {muzzle[0]}  ·  Blocchi {muzzle[1]}"
+                  if muzzle else "")
         stats = report.get("stats", {})
         for key, widget in self.match_counts.items():
             self._set(widget, _number((report if key == "playing" else stats).get(key)))

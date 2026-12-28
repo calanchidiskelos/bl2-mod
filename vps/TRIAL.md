@@ -24,3 +24,13 @@ Un ospite ha potuto entrare nella partita pubblica con la scena sospesa. Il Moni
 3. Con l'host fermo e senza ospiti, togli la spunta. Attendi **Rendering ordinario** e misura il processo di BL2. Ripeti con la spunta attiva senza cambiare mappa.
 4. Verifica la frequenza in **Prestazioni**, il numero di giocatori, gli errori e la continuità dei campioni. Se il grafico passa a tick/s, registra separatamente quella serie.
 5. In caso di anomalie togli la spunta per riattivare il rendering. Per tornare alla 0.9.11 attendi che l'host sia solo, salva ed esci, chiudi il Monitor e ripristina il pacchetto verificato della versione precedente insieme ai relativi file della mod. Conserva i salvataggi più recenti.
+
+## Prova 0.10.3 · Dettagli minimi sull'host Windows
+
+1. Confrontare le prestazioni a 60 FPS sulla stessa mappa con scena attiva, carico e ospiti comparabili. Separare la misura con scena sospesa a lobby vuota. La percentuale GPU è quella del motore 3D più occupato del processo BL2. Un trattino indica dati mancanti.
+2. Il profilo privato parte da `ScreenPercentage=50` se l'INI lo consente. A partita verificata, con sospensione abilitata, Monitor attivo, host da solo e finestra nascosta, la mod legge `SCALE DUMP`. Solo una risposta univoca a 50 consente di provare 25, 20 e 10 a intervalli di almeno sei secondi. Ogni modifica richiede conferma. La lettura del parametro non misura la risoluzione interna effettiva di Direct3D.
+3. Per i comandi `SHOW` la mod richiede lo stato esplicito delle quattro categorie e delle mesh scheletriche. Verifica ogni variazione singolarmente e lascia inalterate le categorie già spente. Con risposte assenti o ambigue evita gli interruttori. Un ospite interrompe la calibrazione.
+4. Provare il lanciarazzi da due posizioni distanti. Il controllo richiede due spari osservati con la stessa arma, almeno 160 unità di spostamento e una successiva conferma che sia il fotogramma sia le coordinate della bocca dell'arma sono rimasti fermi. Non scrive su armi o proiettili.
+5. Al primo blocco confermato o errore di applicazione la mod sospende gli esperimenti, mantiene attiva la scena e tenta di annullare i cambiamenti verificabili. Il Monitor seleziona il profilo 0.10.2 al prossimo avvio senza chiudere la partita. Il file `%LOCALAPPDATA%\BL2ModHost\graphics-recovery-0103.json` conserva la scelta. Per una nuova prova, a BL2 e Monitor chiusi, rinominare il solo file di ripristino. Un arresto nei primi 90 secondi mantiene il riavvio di emergenza senza override.
+
+Questa prova richiede ancora Steam, Direct3D e l'adattatore di gioco su Windows. Una VPS senza GPU richiede misure dedicate con rendering software.

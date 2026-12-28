@@ -78,7 +78,7 @@ def _run(job, previous, stop, link, events):
         elif job == "watch" and info["state"] == "current" and not stop.is_set():
             exe = Path(info["path"]) / "Binaries/Win32/Borderlands2.exe"
             update = server_handoff.Update(link,VERSION,stop,log)
-            server_watch.watch(exe, stop, log, on_started=started, on_ended=ended, window=(1024, 576),
+            server_watch.watch(exe, stop, log, on_started=started, on_ended=ended, window=(960, 540),
                                light=True, on_crash=lambda code: events.put(("crash",code)),on_poll=update.poll)
             if update.finished:
                 events.put(("updated",None))
@@ -240,6 +240,28 @@ class Server:
             if not self.scene_error:
                 self.write("Comando scena 3D non confermato. Riprovo al controllo successivo.")
             self.scene_error = True
+
+    def _graphics_status(self):
+        packet = server_link.graphics_state(getattr(self.link,"graphics",None))
+        if not self.pid or not packet or (self.pid,packet)==getattr(self,"_last_graphics",None):
+            return
+        self._last_graphics = self.pid,packet
+        scale,mask,recovery = packet
+        if recovery==1:
+            self.write("Anomalia grafica o punto di sparo fermo. Sospensione disattivata.")
+            try:
+                import server_graphics
+                server_graphics.recover()
+                self.write("Profilo 0.10.2 al prossimo avvio. La partita resta aperta.")
+            except Exception:
+                self.write("Ripristino del profilo al prossimo avvio non confermato.")
+        elif recovery==2:
+            self.write("Profilo grafico di ripristino 0.10.2.")
+        else:
+            note = f"Scala 3D confermata al {scale}%." if scale else "Scala 3D non verificabile da BL2."
+            flags = [name for i,name in enumerate(("nebbia","vegetazione","mesh statiche","particelle"))
+                     if mask & (1<<i)]
+            self.write(note+(" Disattivati con controllo di stato · "+", ".join(flags) if flags else ""))
 
     def write(self, text):
         self.log.configure(state="normal")
@@ -404,6 +426,7 @@ class Server:
         scene = getattr(self.link,"scene","") if self.pid and bound else ""
         if hasattr(self,"suspend_scene"):
             self._sync_scene()
+            self._graphics_status()
         if not refresh and (bound, message, candidate, network, scene) == (
                 self.bound, self.message, self.candidate, self.network, getattr(self,"scene_status","")):
             return

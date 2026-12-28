@@ -8,6 +8,7 @@ import time
 import save_backup
 import server_link
 from server_load import LoadMeter
+from server_gpu import GpuMeter
 
 
 _LOG = "prestazioni.log"
@@ -34,6 +35,13 @@ def _density(value):
     """One live group count, six exclusion counters and a pending-scan bit."""
     if (type(value) is list and len(value)==8 and
             all(type(n) is int and 0<=n<=65535 for n in value) and value[-1]<=1):
+        return value[:]
+
+
+def _muzzle(value):
+    """Cumulative sampled fire changes and confirmed cache stalls, not rounds."""
+    if (type(value) is list and len(value)==2 and all(type(n) is int for n in value)
+            and 0<=value[1]<=value[0]<2**31):
         return value[:]
 
 
@@ -113,6 +121,9 @@ def _validated(data,now):
     hits = _hits(data.get("hits"),clean.get("players"))
     if hits is not None:
         clean["hits"] = hits
+    muzzle = _muzzle(data.get("muzzle"))
+    if muzzle is not None:
+        clean["muzzle"] = muzzle
     if (type(data.get("playing")) is int and 0<=data["playing"]<=4
             and data["playing"]<clean.get("players",0)):
         clean["playing"] = data["playing"]
@@ -174,6 +185,7 @@ def _line(row):
     players = "1 giocatore" if row.get("players")==1 else f"{val('players')} giocatori"
     unit,rate = ("tick","tick/s") if row.get("clock")=="tick" else ("fotogramma","FPS")
     detail = ""
+    gpu = f"GPU 3D BL2 max {row['gpu']}% · " if row.get("gpu") is not None else ""
     if "frame_mod_ms" in row:
         detail = (f" · Nel {unit} più lento · controlli {row['frame_mod_ms']} ms"
                   f" · bottino {row['frame_drop_ms']} ms")
@@ -202,6 +214,9 @@ def _line(row):
         scan = "parziale" if pending else "completa"
         detail += f" · gruppi ×2 gestiti {groups} · scansione {scan} · esclusioni "
         detail += ", ".join(f"{name.lower()} {n}" for name,n in zip(_DEN_REASONS,counts))
+    if "muzzle" in row:
+        changes,stalls = row["muzzle"]
+        detail += f" · Origine spari dall’avvio · campioni {changes} · blocchi {stalls}"
     if "hits" in row:
         if not row["hits"]["active"]:
             detail += " · Danni IA non disponibili"
@@ -219,7 +234,7 @@ def _line(row):
             f"{val('fps')} {rate} · max {val('peak_ms')} ms alle {row['peak_time']} · "
             f"oltre 100 ms {val('slow')} · controlli {val('mod_ms')} ms · bottino {val('drop_ms')} ms · "
             f"background {val('worker_ms')} ms · ping {val('ping_ms')} ms · "
-            f"CPU max {val('cpu')}% · BL2 max {val('game_cpu')}% · RAM min {val('free_mb')} MiB · "
+            f"CPU max {val('cpu')}% · BL2 max {val('game_cpu')}% · {gpu}RAM min {val('free_mb')} MiB · "
             f"{row['reason']}{detail}")
 
 
@@ -254,6 +269,7 @@ class Monitor:
     def __init__(self):
         self.pid = self.end = None
         self.meter = LoadMeter()
+        self.gpu = None
         self.samples = deque(maxlen=30)
         self.history = deque(maxlen=100)
         self._peaks = deque(maxlen=24)
@@ -282,10 +298,19 @@ class Monitor:
             self.samples.clear()
             self._peaks.clear()
             self.pid,self.end,self.report = pid,None,{}
+        load = self.meter.sample(pid) if pid else {}
+        session = self.meter.process_key if pid else None
+        if self.gpu and self.gpu.session!=session:
+            self.gpu.stop.set()
+            self.gpu = None
         if not pid:
             return {},{},self.history,"Avvia l’host per misurare una partita. Lo storico resta disponibile."
+        if self.gpu is None and session:
+            self.gpu = GpuMeter(session)
+        gpu_samples = self.gpu.samples if self.gpu else ()
         now = time.monotonic()
-        load = self.meter.sample(pid)
+        if gpu_samples and now-gpu_samples[-1][0]<=2.5:
+            load["gpu"] = gpu_samples[-1][1]
         self.samples.append((now,load))
         row = _validated(metrics,now)
         if row and (self.end is None or row["end"]>self.end):
@@ -296,6 +321,8 @@ class Monitor:
             window = [v for t,v in self.samples if self.end-row["seconds"]<=t<=self.end]
             for key,op in (("cpu",max),("game_cpu",max),("free_mb",min)):
                 row[key] = op((v[key] for v in window if v.get(key) is not None),default=None)
+            row["gpu"] = max((v for t,v in gpu_samples if v is not None
+                              and self.end-row["seconds"]<=t<=self.end),default=None)
             # A recurrence is a clue, never an attribution to a particular
             # engine operation. Never match peaks across different clocks.
             source = (row["zone"],row.get("clock","render"))
@@ -317,8 +344,8 @@ class Monitor:
                 self.error = True
         if self.end is not None and now-self.end>20:
             self.report = {}
-        status = ("CPU e RAM in diretta · Gioco in intervalli di 10 s · I segnali possono avere più cause."
-                  if self.report else "In attesa di 10 s in mappa con F8 chiuso. CPU e RAM in diretta.")
+        status = ("Risorse in diretta · Gioco in intervalli di 10 s · I segnali possono avere più cause."
+                  if self.report else "In attesa di 10 s in mappa con F8 chiuso. Risorse in diretta.")
         if self.error:
             status += " Registro su disco non disponibile."
         return load,self.report,self.history,status

@@ -73,6 +73,12 @@ class LoadMeter:
         self._win = _optional(_Windows)
         self._previous = None
 
+    @property
+    def process_key(self):
+        """Local identity only. A recycled PID starts a new GPU query."""
+        if self._previous and self._previous[3]:
+            return self._previous[0], self._previous[3][0]
+
     def sample(self, pid: int) -> dict:
         values = dict(cpu=None, game_cpu=None, free_mb=None)
         if self._win is None:

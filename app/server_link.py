@@ -150,6 +150,12 @@ def seats(packet):
     return tuple(packet)
 
 
+def graphics_state(packet):
+    if (type(packet) in (list,tuple) and len(packet)==3 and all(type(v) is int for v in packet)
+            and packet[0] in (0,10,20,25,50,100) and 0<=packet[1]<16 and 0<=packet[2]<=2):
+        return tuple(packet)
+
+
 class Control:
     def __init__(self):
         self.lock = RLock()
@@ -159,6 +165,7 @@ class Control:
         self.presence = None
         self.network = ""
         self.scene = ""
+        self.graphics = None
         self._renew_at = None
 
     def start(self, pid, *, version="", home=""):
@@ -177,6 +184,7 @@ class Control:
                 raise
             self.folder, self.token, self.shown = folder, token, ""
             self.pid, self._renew_at, self.scene = pid, None, ""
+            self.graphics = None
             self.network = ""
             self.presence = None
             self.started_at = monotonic()
@@ -186,6 +194,7 @@ class Control:
         with self.lock:
             token, self.token, self.shown = self.token, "", ""
             self._renew_at, self.scene = None, ""
+            self.graphics = None
             self.network = ""
             self.presence = None
             if token:
@@ -264,6 +273,7 @@ class Control:
             self.presence = None
             info = self._active()
             self.scene = info.get("scene") if info.get("scene") in _SCENES else ""
+            self.graphics = graphics_state(info.get("graphics"))
             self.network = info.get("network") if info.get("network") in _ONLINE else ""
             msg = info.get("message", "")
             if type(msg) is str and msg and len(msg) <= 360 and msg.isprintable():
@@ -309,6 +319,7 @@ class Client:
         self._verified = None
         self._exit_request = self.exit_ack = None
         self.scene, self._scene_until = "", None
+        self.graphics = None
         self._consumed = 0.
 
     def alive(self):
@@ -376,6 +387,8 @@ class Client:
         extra = {}
         if self.scene in _SCENES:
             extra["scene"] = self.scene
+        if graphics_state(self.graphics):
+            extra["graphics"] = self.graphics
         if self.exit_ack:
             extra["exit_ack"] = self.exit_ack
         if self.network in _ONLINE:
@@ -425,7 +438,7 @@ class Client:
         try:
             if self._signal is not None and (not self.connected() or monotonic()-now>=7.):
                 return
-            key = text, candidate, extra.get("exit_ack"), extra.get("scene")
+            key = text, candidate, extra.get("exit_ack"), extra.get("scene"), extra.get("graphics")
             period = .5 if key[2] and key[2][1]=="menu" else 3.
             if not self._write_conflicts and key == self.last and now - self.written < period:
                 return
@@ -443,6 +456,8 @@ class Client:
                         envelope["exit_ack"] = extra["exit_ack"]
                     if "scene" in extra:
                         envelope["scene"] = extra["scene"]
+                    if "graphics" in extra:
+                        envelope["graphics"] = extra["graphics"]
                     base = len(_state_bytes(envelope))
                     budget = min(_METRICS_LIMIT,_STATE_LIMIT-base-16)
                     # Preserve named JSON on ordinary reports. Four damage

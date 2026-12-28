@@ -73,6 +73,16 @@ class PanelTests(unittest.TestCase):
             self.assertIn(message, ui.hit_notice["text"])
             self.assertEqual(ui.hit_rows[0]["streak"]["fg"], panel.GOLD if item["streak"]>=3 else panel.TEXT)
 
+    def test_damage_tab_separates_cumulative_muzzle_samples_from_interval_damage(self):
+        ui = self.dashboard()
+        ui.update({},dict(muzzle=[13,1]),(),"")
+        self.assertEqual(ui.muzzle_notice["text"],"Origine spari dall’avvio  ·  Campioni 13  ·  Blocchi 1")
+        ui.update({},dict(muzzle=[0,0]),(),"")
+        self.assertIn("Campioni 0",ui.muzzle_notice["text"])
+        for report in (dict(muzzle=[1,2]),{}):
+            ui.update({},report,(),"")
+            self.assertEqual(ui.muzzle_notice["text"],"")
+
     def test_damage_tab_distinguishes_idle_guests_missing_observer_and_stale_report(self):
         ui = self.dashboard()
         empty = dict.fromkeys((k for k, _, _ in panel._HIT_COLUMNS), 0)
