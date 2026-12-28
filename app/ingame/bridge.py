@@ -618,7 +618,12 @@ class Bridge:
         self.runtime._active_guests = (report["end"],playing) if type(playing) is int else None
         if hasattr(type(self.runtime),"stats"):
             report.update(self.guard.snapshot())
-            report["stats"] = self.runtime.stats()
+            totals = self.runtime.stats()
+            for source,target in (("active_enemies","hostiles"),("fighting","fighting")):
+                value = totals.pop(source,None)
+                if type(value) is int:
+                    report[target] = value
+            report["stats"] = totals
             report["missing"] = list(getattr(self.server.last,"farm_missing",()))
         self.server.client.metrics = report
         # Time spent here falls inside the *next* render interval.
@@ -926,6 +931,8 @@ class Bridge:
         call = self.guard.call
         call("teleport",self.runtime.service_guests,self._pc)
         mark = self._frames.section(started,"teleport")
+        if self.server is not None and hasattr(type(self.runtime),"sample_combat"):
+            self.runtime.sample_combat(self._pc)
         lobby_note = call("lobby",self.runtime.service_lobby,self._pc)
         damage_note = call("damage",self.fifth_damage.update,self._pc,self.sdk,self.runtime.lobby)
         if damage_note:

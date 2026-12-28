@@ -2,13 +2,42 @@
 
 Menu interno sperimentale per **Borderlands 2 su Steam, Windows, build 9218157**. Sul PC che ospita la partita usa **BL2 Mod Server 0.8.46**. Per l’installazione standard sul PC di gioco resta disponibile la **0.8.11**. Le due versioni hanno strumenti di aggiornamento separati.
 
-## SDK BL2 Mod · anteprima 0.9.4
+## SDK BL2 Mod · anteprima 0.9.5
 
-Il Monitor 0.9.4 richiede **cinque posti totali**, con quattro ospiti nella squadra principale e l’host in una squadra separata. La versione stabile servita dall’Updater resta la 0.8.46. Le indicazioni sul profilo a cinque posti e sul driver si riferiscono all’anteprima.
+Il Monitor 0.9.5 richiede **cinque posti totali**, con quattro ospiti nella squadra principale e l’host in una squadra separata. La versione stabile servita dall’Updater resta la 0.8.46. Le indicazioni sul profilo a cinque posti e sul driver si riferiscono all’anteprima.
 
 Il [driver nativo](native/SDK.md) gestisce le registrazioni delle mod e la consegna ai gestori. UnrealSDK fornisce ancora le chiamate sincrone del motore, la console interna e gli oggetti di gioco. Per abilitare il driver sul server, estrai la [console 0.3.0](native/README.md) in `%LOCALAPPDATA%\Programs\BL2 Mod\Indipendente\0.3.0` prima di avviare il gioco. Il server controlla l’hash della DLL a 32 bit. Se manca o non è valida, conserva il collegamento precedente. Cerca **Driver nativo 1 attivo** nel registro di gioco per verificare il caricamento.
 
 **Verifica.cmd** controlla le registrazioni fuori dalla partita. **Collegamento.cmd** confronta il profilo attivo con quello a cinque posti e controlla i nomi delle funzioni dichiarate dal gioco in sola lettura. La presenza di una funzione non certifica la consegna dell’evento. I moduli attivi della console senza UnrealSDK richiedono una sessione separata con al massimo quattro partecipanti.
+
+### Novità della 0.9.5
+
+Queste regole hanno la precedenza sulle descrizioni delle versioni precedenti per il profilo Server del Monitor. Restano cinque posti, nemici ×2 e risorse compatibili ×2. Il bottino originale di BL2 resta a terra, compresi gli oggetti di missione. La mod non moltiplica questi ultimi.
+
+**Rinforzi.** I gruppi compatibili ricevono posti extra in modo graduale quando gli ospiti vicini combattono. Con carico alto o dati scaduti le nuove aperture si fermano. L’host separato non attiva i rinforzi. La variante Badass o Super Badass richiede una composizione compatibile già disponibile nel gruppo. Il gioco conserva le proprie ondate e i nemici già presenti.
+
+**Ricompense dei nemici.** La resistenza usa la salute massima e lo scudo massimo, con un contributo dello scudo limitato alla salute. Per ogni livello sopra il livello mediano degli ospiti il valore aumenta del 5%, fino al 15%. I tiri aggiuntivi dipendono dal rapporto con la salute di riferimento al livello del nemico.
+
+| Resistenza | Tiri per equipaggiamento bonus | Possibilità base di un tiro leggendario extra |
+| --- | --- | --- |
+| Sotto 1,5× | Solo risorse | — |
+| Da 1,5× a meno di 2× | 30% per un blu | — |
+| Da 2× a meno di 3× | Un blu | 0% |
+| Da 3× a meno di 5× | Un viola | 0% |
+| Da 5× a meno di 10× | Due viola | 0% |
+| Da 10× a meno di 20× | Due viola | 15% |
+| Da 20× | Tre viola | 30% |
+| Boss raid riconosciuto | Tre viola | 50% |
+
+Dopo 15 uccisioni resistenti senza un leggendario bonus confermato la probabilità aumenta di un punto per uccisione idonea, fino a 15 punti in più. Dopo cinque armi bonus senza lanciarazzi aumenta la preferenza per questa famiglia. A dieci ha priorità se la tabella delle armi lo consente. La mod cerca anche di variare categoria, produttore ed elemento. BL2 sceglie le parti effettive.
+
+I tiri dipendono dalle tabelle già caricate e convalidate. Sono possibili alternative di rarità inferiore e tiri senza esito. E-tech, perlacee e serafiche dipendono dai contenuti disponibili. Per le perlacee e le serafiche servono la terza modalità e almeno il livello 50, con livello 61 per alcune perlacee. Le serafiche richiedono anche il DLC e la zona corrispondenti. Nessun caricamento forzato di pacchetti.
+
+**Risorse della squadra.** Il primo bonus può dare priorità a salute sotto il 30%, razzi esauriti e altre munizioni sotto il 25%, in quest’ordine. Con munizioni piene per tutti gli ospiti verificati la probabilità di tentare l’eridio nel primo bonus sale dal 5% al 15%. Con salute piena diminuiscono le cure. La lettura degli ospiti avviene a rotazione e si sospende sotto carico elevato.
+
+**Fluidità e diagnosi.** I tiri di equipaggiamento extra vengono distribuiti su più fotogrammi. La coda contiene al massimo 48 tiri, scade dopo quattro secondi e scarta gli extra non più validi al cambio di gruppo o mappa. In **Prestazioni → Nemici e bottino** si vedono combattimenti, uccisioni, rarità, famiglie, tempi e tiri mancati. Un oggetto di rarità incerta resta nella categoria sconosciuta.
+
+In caso di arresto anomalo riconosciuto il Monitor conserva fino a 12 rapporti locali in `%LOCALAPPDATA%\BL2 Mod\Server\Arresti`. I rapporti includono codici e contatori recenti, senza nomi, chat o immagini della memoria. Il codice di uscita da solo non identifica il modulo responsabile. Per verificare un evento che cita `bifrost.dll` confrontare data e ora con il registro Applicazione di Windows.
 
 ### Novità della 0.9.4
 
@@ -24,7 +53,7 @@ Lo stato **OK** indica che il controllo periodico ha risposto senza eccezioni. C
 
 ### Prestazioni in cooperativa
 
-Nell’anteprima 0.9.4 apri **Prestazioni** per confrontare gli ultimi campioni. Il grafico mostra FPS, massimi e P99. Il P99 è la durata entro cui si è concluso il 99% dei fotogrammi, arrotondata al mezzo millisecondo superiore. **Rete e mod** mostra il ping per posto anonimo e la differenza assoluta rispetto al campione precedente. Il trattino indica una misura assente. La variazione tra due letture non misura la perdita di pacchetti. I nomi degli ospiti e gli indirizzi restano fuori dal registro.
+Nell’anteprima 0.9.5 apri **Prestazioni** per confrontare gli ultimi campioni. Il grafico mostra FPS, massimi e P99. Il P99 è la durata entro cui si è concluso il 99% dei fotogrammi, arrotondata al mezzo millisecondo superiore. **Rete e mod** mostra il ping per posto anonimo e la differenza assoluta rispetto al campione precedente. Il trattino indica una misura assente. La variazione tra due letture non misura la perdita di pacchetti. I nomi degli ospiti e gli indirizzi restano fuori dal registro.
 
 Il server valuta il carico ogni secondo. Sotto 58 FPS o con almeno tre fotogrammi oltre 33 ms in un secondo riduce il lavoro differibile. Sotto 50 FPS o con almeno tre fotogrammi oltre 50 ms applica il livello più prudente. Attende due rilevazioni consecutive prima di salire e cinque per scendere di un livello. Le verifiche di accesso, le rianimazioni e i viaggi continuano. Il Monitor registra anche le pause da 1,5 secondi nella stessa mappa durante il campionamento, separandole dalle misure dei normali fotogrammi.
 
@@ -184,7 +213,7 @@ In **Strage di banditi**, se attivi il raduno dopo un ingresso rifiutato, BL2 Mo
 | 4 | ×2 | 2 |
 | 5 | ×2 | 2 |
 
-Il profilo Server 0.9.4 conta anche l’host. I moltiplicatori di nemici e bottino compatibili restano entrambi a ×2, indipendentemente dal numero di ospiti. Il gioco può già variare i valori di partenza. Se raddoppiano sia i nemici sia le risorse per ciascuno, si possono ottenere quattro volte le risorse complessive. Il totale comprende il rilascio normale. Il bonus di rarità per salute resta separato. Gli oggetti di missione sono esclusi.
+Il profilo Server 0.9.5 conta anche l’host. I moltiplicatori di nemici e bottino compatibili restano entrambi a ×2, indipendentemente dal numero di ospiti. Il gioco può già variare i valori di partenza. Se raddoppiano sia i nemici sia le risorse per ciascuno, si possono ottenere quattro volte le risorse complessive. Il totale comprende il rilascio normale. Il bonus di rarità per salute resta separato. Gli oggetti di missione sono esclusi.
 
 La mod applica il moltiplicatore agli incontri comuni riconosciuti, anche misti con Badass. Esclude boss, unici e incontri di missione riconosciuti. Il gioco può limitare i nemici simultanei, gli spazi delle casse e le rarità disponibili al livello corrente. Aumentare sia i nemici sia le estrazioni può generare molto bottino e ridurre le prestazioni.
 
@@ -194,13 +223,13 @@ Durante un cambio mappa, **IN ATTESA** indica che BL2 Mod aspetta la nuova zona 
 
 **Risorse dei nemici.** BL2 esegue i propri tiri di bottino. La mod può regolare alcuni pesi di base e aggiungere un singolo tiro di equipaggiamento compatibile. Conta le mazzette, le munizioni, le cure e l’eridio appena rilasciati. Il profilo automatico del Monitor mantiene il fattore ×2 anche con quattro ospiti. Se non escono risorse normali, chiede lo stesso numero di pacchi e un bonus. Non copia equipaggiamenti, personalizzazioni, oggetti già a terra o ricompense di missione riconosciute.
 
-**Pacchi bonus.** In assenza di una priorità per cure o razzi, a ogni slot extra la mod assegna il 20% alla tabella dedicata dei razzi, il 20% alle cure istantanee e il resto alle munizioni generiche. Solo nel primo slot di ogni nemico, 5 punti percentuali sono riservati a un bastoncino di eridio. Se la tabella scelta manca, è protetta o non produce un oggetto valido, prova le munizioni generiche e infine il denaro. Si tratta di probabilità di tentativo. BL2 decide se generare l’oggetto e se un compagno può raccoglierlo. Anche la tabella generica può dare razzi.
+**Pacchi bonus nelle versioni precedenti alla 0.9.5.** In assenza di una priorità per cure o razzi, a ogni slot extra la mod assegna il 20% alla tabella dedicata dei razzi, il 20% alle cure istantanee e il resto alle munizioni generiche. Solo nel primo slot di ogni nemico, 5 punti percentuali sono riservati a un bastoncino di eridio. Se la tabella scelta manca, è protetta o non produce un oggetto valido, prova le munizioni generiche e infine il denaro. Si tratta di probabilità di tentativo. BL2 decide se generare l’oggetto e se un compagno può raccoglierlo. Anche la tabella generica può dare razzi.
 
 **Denaro.** La mod conserva le mazzette originali. Per ogni mazzetta ha il 50% di probabilità di sostituire metà delle sole copie extra, arrotondata per difetto, con altrettanti pacchi bonus. Il numero totale previsto resta invariato.
 
 La moltiplicazione delle risorse richiede l’evento di rilascio del gioco e una tabella riconosciuta. Con una lista vuota può aggiungere risorse ai nemici comuni, alle élite e ai Badass identificati come ostili e senza incarichi di missione. Il minimo dipende dalla disponibilità delle risorse nella mappa e dal consenso del motore alla creazione. Durante il caricamento, per fonti sconosciute o come ospite, la mod non genera oggetti. Il registro indica il numero di risorse normali e quante aggiunte sono state confermate da BL2.
 
-**Bonus in base alla salute.** Il gioco conserva i propri tiri. Per ogni avversario controllato dall’IA con ostilità, salute e livello di bottino verificati, la mod confronta i punti vita massimi con la mediana degli ultimi 15 comuni verificati allo stesso livello di bottino. Servono almeno tre comuni precedenti nella stessa mappa con lo stesso gruppo. I nemici deboli contribuiscono al calcolo, le élite e i Badass restano fuori dal campione. Scudi e salute residua al colpo finale non influiscono sul confronto.
+**Bonus in base alla salute nelle versioni precedenti alla 0.9.5.** Il gioco conserva i propri tiri. Per ogni avversario controllato dall’IA con ostilità, salute e livello di bottino verificati, la mod confronta i punti vita massimi con la mediana degli ultimi 15 comuni verificati allo stesso livello di bottino. Servono almeno tre comuni precedenti nella stessa mappa con lo stesso gruppo. I nemici deboli contribuiscono al calcolo, le élite e i Badass restano fuori dal campione. Scudi e salute residua al colpo finale non influiscono sul confronto.
 
 | Salute massima rispetto al riferimento | Probabilità di un tiro extra | Tabella cercata |
 | --- | ---: | --- |
@@ -218,7 +247,7 @@ Il 100% indica un tentativo. Se la tabella della rarità richiesta manca, è pro
 
 **Quando mancano i dati di salute.** Se manca la mediana e il nemico non ha ottenuto un tiro indipendente, la mod usa la categoria riconosciuta anche quando la salute è illeggibile. I comuni con equipaggiamento hanno un tiro extra al 15% diviso per il moltiplicatore del gruppo. Élite e Badass hanno il 15%, i Super il 30% e gli Ultimate il 45%. Per il Marauder Elite privo del tiro generale, la mod combina due opportunità del 15% in un unico 27,75%.
 
-**Equipaggiamento casuale dei boss.** Con **Nemici e bottino** attivo, dopo il rilascio normale di BL2 la mod effettua fino a tre estrazioni indipendenti per ogni boss ostile riconosciuto dal gioco, anche durante una missione. Non copia né modifica la lista del boss, gli oggetti di missione o il bottino a terra. Il numero di giocatori non moltiplica queste estrazioni.
+**Equipaggiamento casuale dei boss nelle versioni precedenti alla 0.9.5.** Con **Nemici e bottino** attivo, dopo il rilascio normale di BL2 la mod effettua fino a tre estrazioni indipendenti per ogni boss ostile riconosciuto dal gioco, anche durante una missione. Non copia né modifica la lista del boss, gli oggetti di missione o il bottino a terra. Il numero di giocatori non moltiplica queste estrazioni.
 
 | Salute massima del boss rispetto al riferimento | Estrazioni richieste per il gruppo |
 | --- | --- |

@@ -30,6 +30,27 @@ _BONUS = (("Bottino bonus", (("bosses", "Boss idonei"), ("bonus_resources", "Ris
           ("Equipaggiamento bonus", (("gear_weapons", "Armi"), ("gear_launchers", "    di cui lanciarazzi"),
                                      ("gear_shields", "Scudi"), ("gear_grenades", "Mod granate"),
                                      ("gear_mods", "Mod di classe"), ("gear_relics", "Reliquie"))))
+_COMBAT = (("Gruppi monitorati", (("hostiles", "Nemici attivi"), ("fighting", "Ospiti in combattimento"),
+                                ("roll_pending", "Estrazioni in attesa"), ("gear_peak_us", "Picco di generazione"))),
+           ("Uccisioni per categoria", (("kills_common", "Comuni"), ("kills_badass", "Badass"),
+                                       ("kills_super", "Super e Ultimate Badass"), ("kills_boss", "Boss"),
+                                       ("kills_raid", "Boss raid"), ("kills_unknown", "Altri o sconosciuti"))))
+_RARITIES = (("Rarità effettiva del bonus", (("rarity_white", "Comune"), ("rarity_green", "Non comune"),
+                                           ("rarity_blue", "Raro"), ("rarity_purple", "Epico"),
+                                           ("rarity_etech", "E-tech"), ("rarity_orange", "Leggendario"),
+                                           ("rarity_pearl", "Perlaceo"), ("rarity_seraph", "Serafico"),
+                                           ("rarity_unknown", "Non identificata"))),
+             ("Estrazioni", (("roll_ok", "Riuscite"),)))
+_RARITY_COLORS = {"rarity_white": TEXT, "rarity_green": "#92dc84", "rarity_blue": BLUE,
+                  "rarity_purple": "#cbacff", "rarity_etech": "#fa90da", "rarity_orange": "#ffac6a",
+                  "rarity_pearl": "#76e4ef", "rarity_seraph": "#ff9eab"}
+_WEAPONS = (("Armi bonus", (("weapon_pistol", "Pistole"), ("weapon_smg", "Mitragliette"),
+                            ("weapon_rifle", "Fucili d’assalto"), ("weapon_shotgun", "Fucili a pompa"),
+                            ("weapon_sniper", "Fucili di precisione"), ("weapon_launcher", "Lanciarazzi"),
+                            ("weapon_other", "Altre"))),
+            ("Problemi di estrazione", (("roll_missing", "Tabella mancante"), ("roll_blocked", "Escluse dai controlli"),
+                                       ("roll_refused", "Rifiuti del gioco"), ("roll_expired", "Scadute o annullate"),
+                                       ("roll_full", "Coda piena"))))
 _SERVICES = {"teleport": "Teleport", "lobby": "Lobby", "damage": "Danni", "travel": "Viaggio",
              "quest": "Missioni", "gate": "Raduno", "dialog": "Dialoghi", "loot": "Raccolta",
              "revive": "Rianimazione", "voice": "Voce", "rank": "Grado Duro", "bonus": "Bottino bonus"}
@@ -300,14 +321,14 @@ class Panel:
         self.system.pack(fill="x", pady=(px(3), 0))
 
         self.pages, self.tabs = [], []
-        for i, title in enumerate(("Andamento", "Rete e mod", "Scatti", "Registro", "Partita")):
+        for i, title in enumerate(("Andamento", "Rete e mod", "Scatti", "Registro", "Partita", "Nemici e bottino")):
             page = tk.Frame(body, bg=BG)
             page.place(relwidth=1, relheight=1)
             self.pages.append(page)
             tab = button(nav, title, lambda n=i: self._show_page(n))
             tab.pack(side="left", padx=(0, px(6)))
             self.tabs.append(tab)
-        overview, details, incidents, history, match = self.pages
+        overview, details, incidents, history, match, combat = self.pages
         self._show_page(0)
         self.reason = label(overview, color=GOLD, bold=True)
         self.reason.configure(wraplength=px(930), height=2)
@@ -395,22 +416,22 @@ class Panel:
                               "100 misure. Le attività concomitanti sono indizi da verificare.")
         self.rows = self.incidents = ()
         self.parsed = {}
-        self._match_layout(match, px, label, cells)
+        self._match_layout(match, combat, px, label, cells)
 
-    def _match_layout(self, parent, px, make_label, cells):
+    def _match_layout(self, parent, combat, px, make_label, cells):
         def label(*args, **kwargs):
             widget = make_label(*args, **kwargs)
             widget.configure(bd=0)
             return widget
 
-        self.match_notice = label(parent, size=14)
-        self.match_notice.pack(side="bottom", fill="x", pady=(px(6), 0))
-        grid = tk.Frame(parent, bg=BG)
-        grid.pack(fill="both", expand=True)
-        team, bonus, services = cells(grid, ("", "", ""), True)
-        self.match_counts, self.match_services = {}, {}
-        self.match_snapshot = None
-        for card, groups in ((team, _MATCH), (bonus, _BONUS)):
+        def cards(page):
+            notice = label(page, size=14)
+            notice.pack(side="bottom", fill="x", pady=(px(6), 0))
+            grid = tk.Frame(page, bg=BG)
+            grid.pack(fill="both", expand=True)
+            return notice, *cells(grid, ("", "", ""), True)
+
+        def counts(card, groups, widgets):
             card.columnconfigure(0, weight=1)
             row = 0
             for title, fields in groups:
@@ -419,11 +440,23 @@ class Panel:
                 row += 1
                 for key, text in fields:
                     card.rowconfigure(row, weight=1)
-                    label(card, text, 14).grid(row=row, column=0, sticky="w")
+                    label(card, text, 14, _RARITY_COLORS.get(key, DIM)).grid(row=row, column=0, sticky="w")
                     value = label(card, size=14, color=TEXT, bold=True)
                     value.grid(row=row, column=1, sticky="e")
-                    self.match_counts[key] = value
+                    widgets[key] = value
                     row += 1
+            return row
+
+        self.combat_notice, enemies, rarities, weapons = cards(combat)
+        self.combat_counts = {}
+        for card, groups in ((enemies, _COMBAT), (rarities, _RARITIES), (weapons, _WEAPONS)):
+            counts(card, groups, self.combat_counts)
+
+        self.match_notice, team, bonus, services = cards(parent)
+        self.match_counts, self.match_services = {}, {}
+        self.match_snapshot = None
+        counts(team, _MATCH, self.match_counts)
+        row = counts(bonus, _BONUS, self.match_counts)
         hint = label(bonus, "Le tabelle indicano la fonte del bonus.\nLa rarità effettiva può variare.", 13)
         hint.grid(row=row, column=0, columnspan=2, sticky="w", pady=(px(7), 0))
         services.columnconfigure(0, weight=1)
@@ -510,6 +543,17 @@ class Panel:
         stats = report.get("stats", {})
         for key, widget in self.match_counts.items():
             self._set(widget, _number((report if key == "playing" else stats).get(key)))
+        for key, widget in self.combat_counts.items():
+            value = (report if key in ("hostiles", "fighting") else stats).get(key)
+            if key == "gear_peak_us" and value is not None:
+                self._set(widget, _number(value/1000, 2, " ms"))
+            else:
+                self._set(widget, _number(value))
+        combat_live = ("hostiles" in report or "fighting" in report or
+                       any(key in stats for key in self.combat_counts))
+        self._set(self.combat_notice,
+                  "Totali dall’avvio delle mod. Il picco copre gli ultimi 10 s. Il trattino indica un dato assente."
+                  if combat_live else "In attesa dei dati su nemici e bottino.")
         for key, duration, state, color in _service_rows(report):
             value, indicator = self.match_services[key]
             self._set(value, duration)

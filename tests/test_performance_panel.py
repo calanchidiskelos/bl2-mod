@@ -20,7 +20,7 @@ def record(**changes):
 
 
 class PanelTests(unittest.TestCase):
-    def test_match_tab_uses_the_validated_totals_not_the_history_or_the_host(self):
+    def dashboard(self):
         class Widget(dict):
             def __init__(self, parent, **kw):
                 super().__init__(**kw)
@@ -36,10 +36,15 @@ class PanelTests(unittest.TestCase):
         ui.scale, ui.window = 1, Mock()
         ui._layout()
         ui._history = Mock()
-        self.assertEqual([tab["text"] for tab in ui.tabs], ["Andamento", "Rete e mod", "Scatti", "Registro", "Partita"])
-        ui.tabs[-1]["command"]()
-        self.assertEqual(ui.tabs[-1]["bg"], panel.GOLD)
-        values = {key: i for i, key in enumerate(perf._TOTALS)}
+        self.assertEqual([tab["text"] for tab in ui.tabs], ["Andamento", "Rete e mod", "Scatti", "Registro",
+                                                          "Partita", "Nemici e bottino"])
+        return ui
+
+    def test_match_tab_uses_the_validated_totals_not_the_history_or_the_host(self):
+        ui = self.dashboard()
+        ui.tabs[4]["command"]()
+        self.assertEqual(ui.tabs[4]["bg"], panel.GOLD)
+        values = {key: i for i, key in enumerate(perf._TOTALS) if key in ui.match_counts}
         report = perf._validated(dict(end=15, peak_at=10, seconds=10, zone="Ice_P", slow=0, players=5,
                                       playing=2, fps=60, peak_ms=20, mod_ms=0, drop_ms=1, stats=values,
                                       costs={"bonus": 2.03}, faults={"voice": 3}, errors=3, recoveries=1), 15)
@@ -55,6 +60,30 @@ class PanelTests(unittest.TestCase):
         self.assertTrue(all(w["text"] == "—" for w in ui.match_counts.values()))
         self.assertEqual(ui.match_services["voice"][1]["text"], "—")
         self.assertIn("In attesa", ui.match_notice["text"])
+
+    def test_combat_tab_separates_live_counts_actual_rarity_and_tables(self):
+        ui = self.dashboard()
+        ui.tabs[5]["command"]()
+        self.assertEqual(ui.tabs[5]["bg"], panel.GOLD)
+        self.assertEqual(ui.tabs[4]["bg"], panel.SOFT)
+        totals = dict.fromkeys(perf._TOTALS, 0)
+        totals.update(kills_boss=2, kills_raid=1, rarity_orange=7, rarity_purple=6,
+                      gear_purple=12, roll_missing=9, roll_expired=5, roll_ok=11,
+                      roll_pending=2, weapon_launcher=3, gear_peak_us=2980)
+        row = dict(end=15, peak_at=10, seconds=10, zone="Ice_P", slow=0, players=5, ai=60,
+                   playing=4, fighting=2, hostiles=16, fps=60, peak_ms=20, mod_ms=0, drop_ms=1)
+        ui.update({}, perf._validated(dict(row, stats=totals), 15), (), "")
+        self.assertEqual(set(ui.match_counts) | set(ui.combat_counts),
+                         set(perf._TOTALS) | {"playing", "fighting", "hostiles"})
+        for key, widget in ui.combat_counts.items():
+            expected = "2,98 ms" if key=="gear_peak_us" else str(totals.get(key, row.get(key)))
+            self.assertEqual(widget["text"], expected, key)
+        self.assertEqual(ui.match_counts["gear_purple"]["text"], "12")
+        self.assertEqual(ui.match_counts["playing"]["text"], "4")
+        self.assertIn("10 s", ui.combat_notice["text"])
+        ui.update({}, dict(stats=dict(gear_purple=3), playing=3, players=5), (), "")
+        self.assertTrue(all(w["text"] == "—" for w in ui.combat_counts.values()))
+        self.assertIn("In attesa", ui.combat_notice["text"])
 
     def test_match_distinguishes_missing_and_zero_cost_and_keeps_faults_without_measurements(self):
         row = dict(costs={"gate": 0, "loot": 1.25}, faults={"teleport": 1, "loot": 2, "rank": 3, "revive": 4})

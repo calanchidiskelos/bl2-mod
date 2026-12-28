@@ -164,6 +164,18 @@ class ServerLinkTests(unittest.TestCase):
         self.show()
         self.assertIsNone(self.control.metrics)
 
+    def test_short_counter_vector_tolerates_absent_values_and_cannot_override_status(self):
+        self.start()
+        first,_,_,fourth = link.STAT_FIELDS[:4]
+        for vector,expected in (([3,None,True,7],{first:3,fourth:7}),([0],{first:0}),
+                                (["secret",-1,2**31],{}),([1]*100,None),("secret",None)):
+            link._put(self.folder,"state.json",token=self.control.token,time=self.clock.return_value,
+                      message=_LABEL,candidate=_A,metrics={"stats_v1":vector})
+            self.assertEqual(self.control.status(),_LABEL)
+            self.assertEqual(self.control.selection(),_A)
+            self.assertEqual(self.control.metrics.get("stats"),expected)
+            self.assertNotIn("stats_v1",self.control.metrics)
+
     def test_pair_persists_only_fingerprint_and_forget_requires_stop(self):
         self.start()
         self.show()

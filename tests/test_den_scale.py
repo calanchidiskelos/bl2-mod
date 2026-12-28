@@ -125,6 +125,8 @@ class Fixture:
         return bytes([self._uint(addr)])
 
     def _unpack(self, fmt, addr):
+        if fmt=="fff":
+            return tuple(self.memory.get(addr+4*i,0.) for i in range(3))
         if fmt == "III":
             seq = self.arrays.get(addr, ())
             for i, value in enumerate(seq):
@@ -564,6 +566,108 @@ class DenTests(unittest.TestCase):
         self.advance(.5)
         self.assertEqual(ds._limits(s,s.den)[3],3)
 
+    def combat(self,*rows,stamp=None,players=None):
+        s = self.s
+        self.mod.set_combat((self.clock.return_value if stamp is None else stamp,
+                             s.authority(),s.players if players is None else players,tuple(rows)))
+
+    def start_monitored(self,alert=True):
+        s = self.s
+        s.role = "host"
+        self.mod = ds.DenScale(fixed=True)
+        s.memory[s.point+0x60] = 100.
+        s.memory[s.den+0x270] = 3 if alert else 1
+        self.members(3 if alert else 1)
+        self.combat((150.,100.,0.,False))
+        self.mod.start(self.steam,2,True)
+
+    def test_close_alerted_den_counts_its_own_guests_and_keeps_x2(self):
+        self.start_monitored()
+        s = self.s
+        self.assertEqual(self.mod.combat_metrics(),dict(active_enemies=3,fighting=1))
+        self.advance(1.5)
+        self.assertEqual(ds._limits(s,s.den),(16,1,3,3))
+        self.advance(.2)
+        self.assertEqual(ds._limits(s,s.den),(16,2,4,4))
+        self.assertEqual(self.mod.combat_metrics(),dict(active_enemies=3,fighting=1))
+        self.clock.return_value = 10.
+        self.assertEqual(self.mod.combat_metrics(),{})
+        self.mod.stop()
+        self.assertEqual(ds._limits(s,s.den),(8,1,3,3))
+
+    def test_calm_group_requires_nearby_combat_and_rechecks_height(self):
+        self.start_monitored(alert=False)
+        s = self.s
+        for contact in ((150.,100.,0.,False),(200.,100.,1800.,True),
+                        (4700.,100.,0.,True),(float("nan"),100.,0.,True)):
+            self.combat(contact)
+            self.advance(2.)
+            self.assertEqual(ds._limits(s,s.den),(16,1,3,1))
+        # Time out of range gives no immediate turn.
+        self.combat((150.,100.,0.,True))
+        self.advance(.1)
+        self.assertEqual(ds._limits(s,s.den),(16,1,3,1))
+        self.advance(1.7)
+        self.assertEqual(ds._limits(s,s.den),(16,2,4,2))
+
+    def test_no_free_slot_when_host_is_alone_or_telemetry_is_stale(self):
+        self.start_monitored()
+        s = self.s
+        self.advance(3.5)
+        self.assertEqual(self.mod.combat_metrics(),dict(active_enemies=3))
+        for sample in (None,(self.clock.return_value,s.authority(),2,()),
+                       (self.clock.return_value,(1,2,3),2,((120.,100.,10.,True),))):
+            self.mod.set_combat(sample)
+            self.advance(.5)
+        s.players = 1
+        self.combat()
+        self.advance(2.)
+        self.assertEqual(ds._limits(s,s.den),(16,1,3,3))
+        self.assertEqual(self.mod.combat_metrics(),dict(active_enemies=3,fighting=0))
+
+    def test_pressure_releases_only_vacant_bonus_slots_and_never_changes_budget(self):
+        self.start_monitored()
+        s = self.s
+        self.advance(1.8)
+        self.members(4)
+        self.mod.set_pressure(2)
+        self.combat((150.,100.,0.,False))
+        self.advance(2.)
+        self.assertEqual(ds._limits(s,s.den),(16,2,4,4))
+        self.members(3,4)
+        self.advance(.2)
+        self.assertEqual(ds._limits(s,s.den),(16,1,3,3))
+        self.assertEqual(s.memory[s.den+0x274],4)
+        self.assertEqual(s.memory[s.den+0x278],3)
+        self.mod.set_pressure(0)
+        self.combat((150.,100.,0.,False))
+        self.advance(.5)
+        self.assertEqual(ds._limits(s,s.den)[3],3)
+        self.advance(1.8)
+        self.assertEqual(ds._limits(s,s.den)[3],4)
+
+    def test_recheck_before_grant_on_guest_departure_even_when_mult_is_fixed(self):
+        self.start_monitored()
+        s = self.s
+        self.enterContext(patch.object(ds.live,"party_size",side_effect=[2,1]))
+        self.advance(2.)
+        self.assertEqual(ds._limits(s,s.den),(16,1,3,3))
+        self.assertNotIn("fighting",self.mod.combat_metrics())
+
+    def test_nearby_enemy_already_validated_by_den_can_follow_team(self):
+        self.start_monitored()
+        s = self.s
+        s.arrays[s.den+0x258] = [s.actor]
+        s.memory[s.actor+0xE0] = s.world
+        s.memory[s.actor+0x680] = s.bal
+        s.memory[s.point+0x60] = 20000.
+        s.memory[s.actor+0x60] = 100.
+        self.advance(2.)
+        self.assertEqual(ds._limits(s,s.den)[3],4)
+        s.memory[s.actor+0xB8] = 16
+        self.advance(.5)
+        self.assertEqual(ds._limits(s,s.den)[3],3)
+
     def test_queued_den_is_rechecked_on_every_poll_and_cannot_grant_after_disable(self):
         s = self.s
         other = self.two_groups()
@@ -945,3 +1049,40 @@ class DenTests(unittest.TestCase):
                 self.mod.start(self.steam,3,True)
                 self.mod.stop()
                 self.assertFalse(s.writes)
+
+    def test_extra_champion_requires_matching_stock_mixed_family_and_table(self):
+        s = self.s
+        s.names[s.den] = "Ice_Combat.TheWorld:PersistentLevel.PopulationOpportunityDen_1"
+        s.names[s.pop] = "GD_Population_Loader.Population.PopDef_LoaderMix"
+        s.names[s.bal] = "GD_Population_Loader.Balance.PawnBalance_LoaderGUN"
+        champion = s.variant("Loader","LoaderSuperBadass")
+        s.memory[champion+0x54] = 1
+        lists = s.make("ArrayProperty")
+        inner = s.make("ObjectProperty")
+        s.memory[inner+0x44] = 4
+        s.memory[lists+0x80] = inner
+        s.memory[lists+0x60] = 0xB8
+        s.meta[s.schema["AIPawnBalanceDefinition"]]["DefaultItemPoolIncludedLists"] = lists
+        table = s.make("ItemPoolListDefinition","GD_Itempools.ListDefs.SuperBadassEnemyGunsAndGear")
+        s.arrays[champion+0xB8] = [table]
+        self.mod.start(self.steam,2,True)
+        self.assertFalse(s.writes)
+        self.mod.stop()
+        self.mod = ds.DenScale(fixed=True)
+        for data,change in ((s.memory,{champion+0x54:0}),
+                            (s.names,{s.pop:"GD_Population_Loader.Population.PopDef_LoaderMix_Mission"}),
+                            (s.names,{champion:"GD_Population_Nomad.Balance.PawnBalance_NomadSuperBadass"}),
+                            (s.names,{table:"GD_Itempools.ListDefs.BadassEnemyGunsAndGear"}),
+                            (s.arrays,{champion+0xB8:[table,table]}),
+                            (s.arrays,{s.pop+0x40:s.arrays[s.pop+0x40][1:]})):
+            with self.subTest(change=change),patch.dict(data,change):
+                self.mod.start(self.steam,2,True)
+                self.assertFalse(s.writes)
+                self.mod.stop()
+        self.mod.start(self.steam,2,False)
+        self.assertFalse(s.writes)
+        self.mod.stop()
+        self.mod.start(self.steam,2,True)
+        self.assertEqual(ds._limits(s,s.den),(16,1,3,1))
+        self.mod.stop()
+        self.assertEqual(ds._limits(s,s.den),s.original)

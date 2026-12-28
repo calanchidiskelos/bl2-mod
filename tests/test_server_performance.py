@@ -38,6 +38,53 @@ class PerformanceTests(unittest.TestCase):
         self.assertNotIn("private",str(row))
         self.assertNotIn("playing",perf._validated(dict(self.sample,playing=2),100.))
 
+    def test_combat_stats_accept_only_measured_counts_and_anonymous_keys(self):
+        stats = dict(weapon_pistol=-1,weapon_smg=True,weapon_launcher=7,roll_refused="private",
+                     rarity_unknown=3,rarity_green=1.,rarity_orange=2**31,kills_raid=None,
+                     gear_peak_us=0,roll_expired=1,roll_full=0,player="private")
+        data = dict(self.sample,stats=stats,hostiles=10,fighting=1,playing=1)
+        row = perf._validated(data,100)
+        self.assertEqual((row["hostiles"],row["fighting"]),(10,1))
+        self.assertEqual(row["stats"],dict(weapon_launcher=7,rarity_unknown=3,gear_peak_us=0,
+                                           roll_expired=1,roll_full=0))
+        self.assertNotIn("private",str(row))
+        for invalid in (True,False,None,"1",1.,-1,257):
+            row = perf._validated(dict(data,hostiles=invalid,fighting=invalid),100)
+            self.assertNotIn("hostiles",row)
+            self.assertNotIn("fighting",row)
+        for invalid in (dict(players=1),dict(playing=0),dict(players=6,playing=None,fighting=5)):
+            self.assertNotIn("fighting",perf._validated(dict(data,**invalid),100))
+        zero = perf._validated(dict(data,playing=0,fighting=0,hostiles=0),100)
+        self.assertEqual((zero["hostiles"],zero["fighting"]),(0,0))
+
+    def test_large_counters_and_multibyte_status_preserve_complete_snapshot(self):
+        sample = dict(self.sample,zone="x"*80,end=10000000.12345679,peak_at=9999998.12345679,
+                      seconds=11.999,peak_ms=1499.9,slow=120,fps=9999.9,mod_ms=59999.99,
+                      drop_ms=59999.99,worker_ms=119999.99,players=5,ai=256,ping_ms=1020,
+                      frame_mod_ms=59999.99,frame_drop_ms=59999.99,section="menu e rianimazione",
+                      section_ms=59999.99,ai_spawns=10000,ai_spawn_peak=10000,ai_spawn_slow=10000,
+                      p95_ms=1499.5,p99_ms=1499.5,over33=364,over50=240,pressure=2,pause_ms=86400000,
+                      deaths=100000,pending_loot=10000,pending_groups=100000,scan_ms=119999.99,
+                      pings=[[1020,1020]]*4,playing=4,fighting=4,hostiles=256,
+                      sections=dict.fromkeys(perf._SECTIONS,59999.99),
+                      stats={key:2**31-1-i for i,key in enumerate(perf._TOTALS)},
+                      costs=dict.fromkeys(perf._SERVICES,59999.99),
+                      missing=["loot","enemies","chance","collect"],
+                      faults=dict.fromkeys(perf._SERVICES,4),errors=2**31-1,recoveries=2**31-1)
+        client = perf.server_link.Client(self.folder)
+        client.metrics,client.network,client.token = sample,"Solo amici online","a"*32
+        client.publish("\U0001f642"*360,"a"*64)
+        blob = (self.folder/"state.json").read_bytes()
+        self.assertLessEqual(len(blob),4096)
+        self.assertIn("stats_v1",json.loads(blob)["metrics"])
+        state = perf.server_link._get(self.folder,"state.json")
+        self.assertEqual(state["metrics"],sample)
+        self.clock.return_value = sample["end"]
+        _,row,history,_ = self.monitor.poll(11,state["metrics"])
+        self.assertEqual(row["stats"],sample["stats"])
+        self.assertLessEqual(len((history[-1]+"\n").encode("utf-8")),perf._LINE_LIMIT)
+        self.assertIn("ospiti in lotta 4 · nemici attivi 256",history[-1])
+
     def test_one_anonymous_record_per_window_and_session(self):
         self.clock.return_value = 95
         self.load.return_value = dict(cpu=93.,game_cpu=199.,free_mb=800)
@@ -134,6 +181,7 @@ class PerformanceTests(unittest.TestCase):
         state = perf.server_link._get(self.folder,"state.json")
         _,report,history,_ = self.monitor.poll(12,state["metrics"])
         self.assertEqual(report["pings"],sample["pings"])
+        self.assertIn("ping/variazione per posto in ms 100/— | 108/8 | 1020/1000 | —",history[-1])
         self.assertIn("p99 79.5 ms · pausa 2000.0 ms",history[-1])
         self.assertIn("carico 2",history[-1])
         self.assertIn("sovraccarico",report["reason"])

@@ -30,7 +30,7 @@ from .menu import _FARM
 from . import arena_gather, hosting, guest_teleport
 from .hosting import Hosting
 from .lobby import Lobby
-from .session_tools import Counters
+from .session_tools import Counters, CombatSample
 
 
 @dataclass(frozen=True)
@@ -235,7 +235,8 @@ class Runtime:
         self.lobby = Lobby()
         self._fast_travel = FastTravel()
         self._host_menu = HostMenu()
-        self.counters = Counters(weak)
+        self._combat = CombatSample()
+        self.counters = Counters(weak,on_kill=self._combat.killed)
         self._active_guests = None
         self.service_paused = lambda name:False
         self._pacing_warning = ""
@@ -346,9 +347,17 @@ class Runtime:
                     f"Commands only {on(self.commands_only)} | Voice mute {on(self.voice_muted)}")
         return ()
 
+    def sample_combat(self,get_pc):
+        self._combat.sample(get_pc)
+
     def stats(self):
         result = dict(kills=0,second_wind=0,revive=0,travel_ok=0,travel_fail=0,shared=0,collected=0)
+        result.update(dict.fromkeys(("kills_"+kind for kind in
+                        ("common","badass","super","boss","raid","unknown")),0))
         result.update(self.counters.totals)
+        enemies = getattr(self._core,"_mods",{}).get("enemies")
+        if enemies is not None and hasattr(type(enemies),"combat_metrics"):
+            result.update(enemies.combat_metrics())
         for module in (self._enemy_drops,self._containers):
             if hasattr(type(module),"stats"):
                 result.update(module.stats())
@@ -978,7 +987,10 @@ class Runtime:
                     if hasattr(type(enemies),"set_party"):
                         snapshot = self._active_guests
                         count = snapshot[1] if snapshot and 0<=monotonic()-snapshot[0]<=15 else None
-                        enemies.set_party(count if self._hosting and self._role=="host" else None)
+                        host = self._hosting and self._role=="host"
+                        enemies.set_party(count if host else None)
+                        if hasattr(type(enemies),"set_combat"):
+                            enemies.set_combat(self._combat.current() if host else None)
                 except Exception:
                     self._pacing_warning = "Ritmo dei rinforzi non verificato."
             report = c.poll(data) if c.active else c.report()

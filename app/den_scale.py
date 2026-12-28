@@ -39,6 +39,19 @@ _BANDITS = {
         "Midget": ("FlamingMidget",),
     }.items() for name in names
 }
+# Never manufacture a variant or replace a population. Permit additional
+# champions only as an existing option beside verified ordinary enemies.
+_MIXES = {
+    f"GD_Population_{family}.Population.PopDef_{family}{suffix}".casefold():family
+    for family in ("Nomad","Psycho","Marauder","Loader","Skag")
+    for suffix in ("","Mix")
+}
+_CHAMPIONS = {
+    f"GD_Population_{family}.Balance.PawnBalance_{family}{kind}Badass".casefold():family
+    for family in set(_MIXES.values()) for kind in ("","Super")
+}
+_CONTACT_RANGE = 4500.
+_MAX_HEIGHT = 1400.
 _LIMITS = (0x250, 0x1F4, 0x1F8, 0x270)
 _RESCAN = 20.
 _SLOT_DELAYS = (1., 1.5, 2.5)
@@ -155,7 +168,7 @@ def _hostile(f, team, player):
             _check(s._read(own + f.at(cls, "DefaultOpinion", "ByteProperty"), 1) == b"\0")
 
 
-def _ordinary(f, factory, player, den_team, bandit=False):
+def _ordinary(f, factory, player, den_team, bandit=False, champions=False):
     s = f.s
     cls = "PopulationFactoryBalancedAIPawn"
     _check(_kind(s, factory) == cls and not f.flag(factory, "PopulationFactory", "bIsCriticalActor")
@@ -167,7 +180,19 @@ def _ordinary(f, factory, player, den_team, bandit=False):
     _check(_kind(s, bal) == bc)
     name = objects.path(s, bal).casefold()
     valid = _BANDITS if bandit else _COMMON
-    _check(name in valid and f.flag(bal, bc, "Champion") == (bandit and name.endswith("badass"))
+    if name not in valid and champions and name in _CHAMPIONS:
+        # The named balance alone is insufficient. Require a stock enemy
+        # drop list (and matching tier), with no dedicated or mission list.
+        if bandit:
+            _check(_CHAMPIONS[name] in ("Nomad","Psycho","Marauder"))
+        lists = f.rows(bal,bc,"DefaultItemPoolIncludedLists",1)
+        _check(len(lists)==1 and _kind(s,lists[0])=="ItemPoolListDefinition")
+        kinds = (("SuperBadassEnemyGunsAndGear",) if name.endswith("superbadass")
+                 else ("BadassEnemyGunsAndGear","BadassEnemyWeightedShotgun"))
+        _check(objects.path(s,lists[0]).casefold() in
+               {("GD_Itempools.ListDefs."+kind).casefold() for kind in kinds})
+        valid = _CHAMPIONS
+    _check(name in valid and f.flag(bal, bc, "Champion") == name.endswith("badass")
            and not f.flag(bal, bc, "bUnlockOnDeathAchievementForAllPlayers")
            and not s._uint(bal + f.at(bc, "CanSpawnIf"))
            and not s._uint(bal + f.at(bc, "BalanceModifier")))
@@ -224,7 +249,7 @@ class _Group:
                 and s._uint(self.den + f.at(_DEN, "PopulationDef")) == self.population)
 
 
-def _group(f, den, player, randomize, *, enabled=True):
+def _group(f, den, player, randomize, *, enabled=True, champions=False, members=None):
     s = f.s
     _, pawn, world = player
     _check(_kind(s, den) == _DEN and s._uint(den + 0x34) == f.types[_DEN]
@@ -259,11 +284,14 @@ def _group(f, den, player, randomize, *, enabled=True):
     den_team = s._uint(den + f.at(_DEN, "Allegiance"))
     rows = f.rows(pop, "PopulationDefinition", "ActorArchetypeList", 32, "PopulationActor")
     bandit = randomize and bool(_BANDIT.fullmatch(pop_name))
-    balances = tuple(_ordinary(f, s._uint(row + f.at(cls, "SpawnFactory")), team, den_team,bandit)
+    mix = _MIXES.get(pop_name.casefold()) if champions and randomize else None
+    allow = champions and (bandit or bool(mix))
+    balances = tuple(_ordinary(f, s._uint(row + f.at(cls, "SpawnFactory")), team, den_team,bandit,allow)
                      for row, cls in rows)
-    if bandit:
-        _check(len(balances) >= 2 and any(not f.flag(bal,"AIPawnBalanceDefinition","Champion")
-                                          for bal,_ in balances))
+    if bandit or mix:
+        _check((not bandit or len(balances)>=2)
+               and (not mix or all(family==mix for _,family in balances))
+               and any(not f.flag(bal,"AIPawnBalanceDefinition","Champion") for bal,_ in balances))
     else:
         _check(len({family for _, family in balances}) == 1 and (randomize or len(set(balances)) == 1))
     if _RAKK.fullmatch(path):
@@ -276,6 +304,8 @@ def _group(f, den, player, randomize, *, enabled=True):
                    and not s._uint(member + f.at("WillowAIPawn", "MissionDirectives"))
                    and not s._uint(member + f.at("WillowPawn", "MissionObjectiveToUpdateOnDeath")))
             _hostile(f, s._uint(member + f.at("Pawn", "Allegiance")), team)
+            if members is not None and len(members)<4:
+                members.append(member)
     return _Group(den, s._uint(den + 0x20), world, path, pop, balances, points)
 
 
@@ -303,6 +333,9 @@ class _Record:
     active_base: int = field(init=False)
     active_since: float | None = field(default=None, init=False)
     waiting_since: float | None = field(default=None, init=False)
+    living: int = field(default=0, init=False)
+    contacts: frozenset | None = field(default=None, init=False)
+    hold: bool = field(default=False, init=False)
 
     def __post_init__(self):
         # Track each field separately, including a half-completed resize. The
@@ -321,11 +354,45 @@ class _Record:
         _check(values[:3] == tuple(self.applied[:3]) and values[3] in self.applied[1:3])
         self._active(values[3])
 
+    def proximity(self,s,guests,members,pressure):
+        """Check only actors already verified by _group in this scan.
+
+        A distant den can share a combat map with a busy one. Require an
+        alert quota or a nearby player's recent combat before granting a
+        slot. Neither a calm player nor the idle host counts as a fighter.
+        """
+        nearby = set()
+        alert = self.original[1]!=self.original[2] and self.active_base==self.original[2]
+        candidates = [(i,x,y,z) for i,(x,y,z,recent) in enumerate(guests)
+                      if recent or alert]
+        if candidates:
+            # Up to four live members plus eight fixed points, regardless
+            # of population size. Never carry a member into another scan.
+            for actor in (*members,*self.group.points[:8]):
+                try:
+                    if s._uint(actor+0xB8) & 0x10:
+                        continue
+                    point = s._unpack("fff",actor+0x60)
+                    if not any(point) or not all(abs(v)<1_000_000 for v in point):
+                        continue
+                    a,b,c = point
+                    for i,x,y,z in candidates:
+                        if (abs(z-c)<=_MAX_HEIGHT
+                                and (x-a)**2+(y-b)**2+(z-c)**2<=_CONTACT_RANGE**2):
+                            nearby.add(i)
+                    if len(nearby)==len(candidates):
+                        break
+                except Exception:
+                    continue
+        self.contacts = frozenset(nearby)
+        self.hold = not nearby or pressure==2
+
     def target(self, f, multiplier, *, grant=False):
         _check(type(multiplier) is int and 2 <= multiplier <= 7)
         spawned = f.s._uint(self.group.den + f.counter("NumTotalActors"))
         living = f.s._uint(self.group.den + f.counter("NumActiveActors"))
         _check(living <= spawned <= self.applied[0])
+        self.living = living
         total, normal, threatened, _ = self.original
         # Only the encounter budget scales immediately. A smaller party cannot
         # undo previous spawns. Never change the actors or either native counter.
@@ -336,6 +403,12 @@ class _Record:
         if not living or not active:
             self.active_since = None
             extra = 0
+        elif self.hold:
+            # Give back one *vacant* bonus slot at a time. Keep the original
+            # caps and never lower the active limit under a living actor.
+            self.active_since = None
+            if extra>0 and living<active:
+                extra -= 1
         elif self.active_since is None:
             self.active_since = now
 
@@ -421,6 +494,8 @@ class DenScale:
         self._last_slot = None
         self._metrics = (0, 0.)
         self._playing = None
+        self._adaptive = False
+        self._combat = self._combat_counts = None
         self._scale = 1
         self._randomize = False
 
@@ -428,6 +503,35 @@ class DenScale:
         # Slow only the release of extra slots for a smaller active party.
         # Never change the native player count, damage table or total budget.
         self._playing = playing if self._fixed and type(playing) is int and 0<=playing<=4 else None
+
+    def set_combat(self,sample):
+        """Opt in only on the monitored server. Invalid readings pause bonuses."""
+        if self._fixed:
+            self._adaptive = True
+            self._combat = sample
+
+    def _fighters(self,players):
+        try:
+            when,identity,count,rows = self._combat
+            if (0<=monotonic()-when<=3. and identity==self._player and count==players
+                    and type(rows) is tuple and len(rows)<players<=5
+                    and all(type(flag) is bool and all(type(n) in (int,float) and abs(n)<1_000_000
+                            for n in (x,y,z)) for x,y,z,flag in rows)):
+                return rows
+        except (TypeError,ValueError):
+            pass
+        return None
+
+    def combat_metrics(self):
+        # The game thread reads this immutable summary without waiting for
+        # the worker or exposing coordinates, actor addresses or identities.
+        sample = self._combat_counts
+        if not sample or not 0<=monotonic()-sample[0]<=5.:
+            return {}
+        result = {"active_enemies":sample[1]}
+        if sample[2] is not None:
+            result["fighting"] = sample[2]
+        return result
 
     def set_pressure(self, level):
         """Pace extra slots only, without changing the encounter total."""
@@ -443,8 +547,14 @@ class DenScale:
         """One shared turn for the oldest full den. No catch-up after a stall."""
         now = monotonic()
         delay = _SLOT_DELAYS[self._pressure]
-        if self._playing is not None:
-            delay *= (2.,1.6,1.35,1.15,1.)[self._playing]
+        count = self._playing
+        if self._adaptive:
+            count = len(set().union(*(r.contacts for r in self._records.values()
+                                      if r.living and r.contacts)))
+            if not count or self._pressure==2:
+                return None
+        if count is not None:
+            delay *= (2.,1.6,1.35,1.15,1.)[count]
         if self._last_slot is not None and now-self._last_slot < delay:
             return None
         eligible = (r for r in self._records.values() if r.waiting_since is not None
@@ -499,7 +609,7 @@ class DenScale:
             if end is None or monotonic() >= deadline:
                 break
 
-    def _scan(self, s, multiplier):
+    def _scan(self, s, multiplier, players):
         _check(_process(s) == self._owner and live.authority(s) == self._player)
         # A full discovery pass walks all loaded objects. Recheck the small
         # set of already scaled groups every poll, but space out discovery.
@@ -510,6 +620,7 @@ class DenScale:
         pending = []
         removed = {}
         scan_ms = 0.
+        guests = self._fighters(players) if self._adaptive else None
         for record in self._records.values():
             group = record.group
             if group.removed(s):
@@ -518,8 +629,12 @@ class DenScale:
             # A disabled den still belongs to us until its original limits
             # are confirmed. Keep every other eligibility check in force.
             enabled = f.flag(group.den,"PopulationOpportunity","IsEnabled")
-            _check(group == _group(f, group.den, self._player, self._randomize, enabled=enabled))
+            members = [] if guests else None
+            _check(group == _group(f, group.den, self._player, self._randomize, enabled=enabled,
+                                   champions=self._fixed,members=members))
             record.verify(s)
+            if self._adaptive and enabled:
+                record.proximity(s,guests or (),members,self._pressure)
             if not enabled:
                 record.waiting_since = None
             if not enabled or record.applied != record.target(f,multiplier):
@@ -530,7 +645,7 @@ class DenScale:
                 if den in self._records:
                     continue
                 try:
-                    group = _group(f, den, self._player, self._randomize)
+                    group = _group(f, den, self._player, self._randomize,champions=self._fixed)
                     if group.index in removed:
                         continue  # Do not adopt a recycled slot in the same pass.
                     pending.append(_Record(group, _baseline(f, group)))
@@ -553,14 +668,16 @@ class DenScale:
                 _check(steam.get("pid") == self._owner[0] and steam.get("folder") == self._folder
                        and steam.get("build") == "9218157" and steam.get("status") == "running")
                 with live._session(self._folder) as s:
-                    multiplier = live.group_multiplier(self._scale,live.party_size(s,self._player),fixed=self._fixed)
-                    pending, selected, scan_ms = self._scan(s,multiplier)
+                    size = live.party_size(s,self._player)
+                    multiplier = live.group_multiplier(self._scale,size,fixed=self._fixed)
+                    pending, selected, scan_ms = self._scan(s,multiplier,size)
                 if pending:
                     with live._session(self._folder, change=True) as s:
                         _check(_process(s) == self._owner and live.authority(s) == self._player)
                         # Discovery can outlast a join or departure. Replan
                         # from the newest verified roster before the first edit.
-                        current = live.group_multiplier(self._scale,live.party_size(s,self._player),fixed=self._fixed)
+                        size = live.party_size(s,self._player)
+                        current = live.group_multiplier(self._scale,size,fixed=self._fixed)
                         if current != multiplier:
                             pending = [*self._records.values(),
                                        *(r for r in pending if r.group.den not in self._records)]
@@ -574,8 +691,9 @@ class DenScale:
                             enabled = f.flag(den,"PopulationOpportunity","IsEnabled")
                             if not enabled and den not in self._records:
                                 continue
+                            members = [] if self._adaptive else None
                             _check(record.group == _group(f, den, self._player, self._randomize,
-                                                         enabled=enabled))
+                                                         enabled=enabled,champions=self._fixed,members=members))
                             if den not in self._records:
                                 _check(_baseline(f,record.group) == record.original)
                                 self._records[den] = record
@@ -588,10 +706,21 @@ class DenScale:
                                        (*record.original[:3],record.active_base), _INCOMPLETE)
                                 del self._records[den]
                                 continue
+                            if self._adaptive:
+                                record.verify(s)
+                                record.proximity(s,self._fighters(size) or (),members,self._pressure)
                             if record.update(f,self._player,multiplier,grant=record is selected):
                                 self._last_slot = record.active_since
                         _check(live.authority(s) == self._player)
                 self._metrics = (sum(r.waiting_since is not None for r in self._records.values()), scan_ms)
+                self._combat_counts = None
+                if self._adaptive and self._records:
+                    total = sum(r.living for r in self._records.values())
+                    fighting = None
+                    if self._fighters(size) is not None:
+                        fighting = len(set().union(*(r.contacts for r in self._records.values()
+                                                     if r.living and r.contacts)))
+                    self._combat_counts = monotonic(),total,fighting
                 if not self._records:
                     return f"×{multiplier} · In attesa di gruppi comuni compatibili. Nessuna modifica."
                 base = sum(r.original[0] for r in self._records.values())

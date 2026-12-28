@@ -10,7 +10,7 @@ import save_backup
 _HERE = Path(__file__).absolute().parent
 _CORE = frozenset("""
     auto_collect bl2_objects bl2_sdk deathtrap den_scale drop_chance enemy_loot engine
-    gear_pools loot_filter lzo1x map_bl2 mission_auto mission_keys mission_loot mission_map
+    gear_pools loot_catalog loot_filter lzo1x map_bl2 mission_auto mission_keys mission_loot mission_map
     mission_offer mission_remote mission_unknown mission_use mob_observer mod_config mod_features party_exit
     party_gate party_size save_backup server_link single_quest solo_bl2 standard_ammo standard_money steam_bl2 teleport travel_echo
     travel_floor travel_route travel_stations willow_console
@@ -82,6 +82,6 @@ def bundle(modules,version,root=_HERE):
 def portable_bundle(version):
     """Identical gameplay code for the portable SDK and live compatibility driver."""
     return bundle(("__init__","events","objects","roster","driver","diagnostic","runtime","bridge","pacing","session_tools","menu","panel","panel_input","map_target",
-                          "system_pointer","fast_travel","container_loot","enemy_drops","arena_gather",
+                          "system_pointer","fast_travel","container_loot","enemy_drops","gear_rewards","supply_needs","arena_gather",
                           "coop","lobby","hosting","server_frontend","server_mode","dialog_skip",
                           "guest_teleport","revive","voice","rank50","fifth_damage"),version)

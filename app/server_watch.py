@@ -6,9 +6,11 @@ Ctrl+C or the caller's Event detaches. Nothing closes Steam or the game.
 from contextlib import contextmanager
 import ctypes as ct
 from ctypes import wintypes as w
+from datetime import datetime, timezone
 from hashlib import sha256
 import os
 from pathlib import Path
+import re
 import subprocess
 from time import monotonic
 
@@ -34,6 +36,16 @@ _NO_STEAM = "Apri Steam con il profilo del server in questa sessione di Windows.
 _GAME_OPEN = "BL2 risulta già aperto. Nessun avvio o collegamento alla partita esistente."
 _PATH = "Controlla il percorso locale del gioco e di Steam."
 _STOPPED = "Monitoraggio interrotto. Nessun comando di chiusura inviato a BL2."
+_ARCHIVE = "bl2-arresti-1"
+_REPORTS = 12
+_RECENT = 30
+_FAST_FAIL = "0xC0000409 · Arresto immediato del processo. Il codice da solo non identifica la causa."
+_SDK_LINE = re.compile(r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d{3})Z\s+[a-fA-F\d]+\s+"
+                       r".{1,300}?\s+(INFO|WARN|ERR|ERROR)\| BL2 Mod \| (.+)$")
+_CATEGORIES = ("Lobby", "Danni nemici", "Teleport ospiti", "Bottino nemici", "Risorse vicine",
+               "Riserva munizioni", "Riserva temporanea", "Lotta per la vita", "Second Wind",
+               "Viaggio rapido", "Viaggio con E", "Raduno", "Chat vocale", "Condivisione",
+               "Coda bonus sospesa", "Monitor sospeso", "Quinto posto", "Ospite nella squadra")
 
 
 class _Refused(Exception):
@@ -285,13 +297,107 @@ def _notify(callback, *args):
     raise _Refused("Controllo della sessione non riuscito. Nessun riavvio automatico.")
 
 
-def _observe(win, game, pid, stop, log, on_started, on_ended):
+def _recent_events(exe, stamp, uptime):
+    """Keep only fixed categories from the last few seconds of this launch."""
+    import save_backup
+    path = exe.parent / "Plugins" / "unrealsdk.log"
+    _, data = save_backup._read(path, 2*1024*1024)
+    events = []
+    for line in reversed(data[-65536:].decode("utf-8", "replace").splitlines()[-160:]):
+        match = _SDK_LINE.fullmatch(line)
+        if not match:
+            continue
+        category = next((name for name in _CATEGORIES if match[3].startswith(name)), None)
+        if not category:
+            continue
+        try:
+            recorded = datetime.fromisoformat(match[1]).replace(tzinfo=timezone.utc)
+        except ValueError:
+            continue
+        age = (stamp-recorded).total_seconds()
+        if 0 <= age <= min(uptime, _RECENT):
+            events.append(dict(secondi_prima=round(age, 1), livello=match[2], categoria=category))
+            if len(events)==8:
+                break
+    return events[::-1]
+
+
+def _last_sample(root, pid, started, now):
+    """Check the still-bound session before on_ended releases the token."""
+    import server_link
+    import server_performance
+    session = server_link._get(root, "session.json")
+    token = session.get("token")
+    if (type(session.get("game")) is not int or session["game"]!=pid
+            or type(token) is not str or not re.fullmatch("[a-f0-9]{32}", token)):
+        return
+    state = server_link._get(root, "state.json")
+    beat = state.get("time")
+    if (state.get("token")!=token or type(beat) not in (float, int)
+            or not started<=beat<=now or now-beat>_RECENT):
+        return
+    row = server_performance._validated(state.get("metrics"), beat)
+    if not row or row["end"]<started or now-row["end"]>_RECENT:
+        return
+    keys = ("players", "playing", "fighting", "hostiles", "ping_ms", "pressure", "fps",
+            "peak_ms", "slow", "worker_ms", "mod_ms", "drop_ms", "pending_loot", "errors")
+    return dict(secondi_prima=round(now-row["end"], 1), **{k:row[k] for k in keys if k in row})
+
+
+def _save_crash(exe, pid, code, started):
+    """Bounded local ring. Never copy logs, dumps, names or session identifiers."""
+    _local_file(exe)
+    import save_backup
+    import server_link
+    now, stamp = monotonic(), datetime.now(timezone.utc)
+    root = server_link._root()
+    folder = root / "Arresti"
+    folder.mkdir(exist_ok=True)
+    save_backup._directory(folder)
+    serial = 0
+    for index in range(_REPORTS):
+        prior = server_link._get(folder, f"arresto-{index+1:02}.json")
+        if prior:
+            n = prior.get("progressivo")
+            if (prior.get("tipo")!=_ARCHIVE or type(n) is not int or not 0<n<2**31
+                    or (n-1)%_REPORTS!=index):
+                raise ValueError
+            serial = max(serial, n)
+    record = dict(tipo=_ARCHIVE, progressivo=serial+1, codice=f"0x{code:08X}",
+                  ora=stamp.astimezone().isoformat(timespec="seconds"))
+    if code==0xC0000409:
+        record["nota"] = _FAST_FAIL
+    # Missing or rotated SDK logs must not discard an authenticated sample.
+    try:
+        record["eventi"] = _recent_events(exe, stamp, now-started)
+    except (OSError, ValueError):
+        record["eventi"] = None
+    try:
+        record["campione"] = _last_sample(root, pid, started, now)
+    except (OSError, ValueError):
+        record["campione"] = None
+    name = f"arresto-{serial%_REPORTS+1:02}.json"
+    server_link._put(folder, name, **record)
+    return name
+
+
+def _observe(win, game, pid, stop, log, on_started, on_ended, exe, started):
     try:
         _notify(on_started, pid)
         log("BL2 in esecuzione. Attendi la conferma della partita nel Monitor.")
         while not stop.is_set():
             code = win.exit_code(game)
             if code is not None:
+                if code in _CRASHES:
+                    if code==0xC0000409:
+                        log(_FAST_FAIL)
+                    try:
+                        report = _save_crash(exe, pid, code, started)
+                    except Exception:
+                        # Diagnostics never veto the established recovery plan.
+                        log("Rapporto di arresto non disponibile.")
+                    else:
+                        log("Rapporto locale salvato in Server\\Arresti\\"+report)
                 return code
             stop.wait(1)
     finally:
@@ -313,6 +419,7 @@ def _run(win, exe, stop, log, on_started, on_ended, *, window=None):
                      and _steam_exe() == steam, _NO_STEAM)
             if stop.is_set():
                 break
+            started = monotonic()
             request = _launch(steam) if window is None else _launch(steam, window=window)
             log("Avvio di Borderlands 2 richiesto a Steam.")
             pid = _wait_for_game(win, stop, client, request)
@@ -323,7 +430,7 @@ def _run(win, exe, stop, log, on_started, on_ended, *, window=None):
                     break
                 if window is not None and not retries and _minimize_steam(win,steam,clients[0]):
                     log("Steam ridotto a icona. Puoi riaprirlo dalla barra delle applicazioni.")
-                code = _observe(win, game, pid, stop, log, on_started, on_ended)
+                code = _observe(win, game, pid, stop, log, on_started, on_ended, exe, started)
             if stop.is_set():
                 break
             if code == 0:

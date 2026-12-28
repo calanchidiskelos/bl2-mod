@@ -7,7 +7,11 @@ def active_guests(host, world, members):
     """Pace only our extra slots. Never change matchmaking or native scaling."""
     if host is None or host.Team.TeamIndex!=2 or world.NetMode!=2:
         return None
-    count = 0
+    count = sum(1 for _ in _playing(host,world,members))
+    return count if 0<=count<=4 else None
+
+
+def _playing(host,world,members):
     for pri in members:
         if pri==host:
             continue
@@ -21,14 +25,104 @@ def active_guests(host, world, members):
                 or pc.bCinematicMode or pc.bReturningToMenu or pc.Pawn is None):
             continue
         if pc.Pawn.WorldInfo==world and not pc.Pawn.bDeleteMe:
-            count += 1
-    return count if 0<=count<=4 else None
+            yield pc
+
+
+class CombatSample:
+    """Snapshot at most four guests once per second, only on the game thread.
+
+    Only numbers cross to the worker. No actor lookup, targeting or world
+    scan. A kill or recent loss of health or shields is useful for dens with
+    identical calm and threatened limits. The worker also requires proximity.
+    """
+    def __init__(self):
+        self._next = 0.
+        self._row = None
+        self._history = {}
+        self._kills = {}
+
+    @staticmethod
+    def _key(pc):
+        return tuple(obj._get_address() for obj in
+                     (pc.WorldInfo,pc.PlayerReplicationInfo,pc.Pawn))
+
+    @staticmethod
+    def _shield(body):
+        try:
+            pool = body.ShieldResourcePool
+            value,limit = pool.CurrentValue,pool.MaxValue
+            if type(value) in (int,float) and type(limit) in (int,float) and 0<=value<=limit<1e20:
+                return value,limit
+        except Exception:
+            pass
+
+    def killed(self,pc):
+        try:
+            if len(self._kills)<8 and pc.PlayerReplicationInfo.Team.TeamIndex==0:
+                self._kills[self._key(pc)] = monotonic()
+        except Exception:
+            pass
+
+    def current(self):
+        row = self._row
+        return row if row and 0<=monotonic()-row[0]<=3. else None
+
+    def sample(self,get_pc):
+        now = monotonic()
+        if now<self._next:
+            return
+        self._next = now+1.
+        kills,self._kills = self._kills,{}
+        try:
+            pc = get_pc()
+            host,world = pc.PlayerReplicationInfo,pc.WorldInfo
+            members = world.GRI.PRIArray
+            if (world.NetMode!=2 or not 1<=len(members)<=5
+                    or world.Game.NumPlayers!=len(members) or world.Game.TravelCountdownTime
+                    or len(world.PreparingLevelNames) or pc.bReturningToMenu or pc.bDeleteMe
+                    or host.Owner!=pc or host.Team.TeamIndex!=2 or host.bDeleteMe
+                    or host not in members or pc.Pawn is None or pc.Pawn.bDeleteMe
+                    or pc.Pawn.WorldInfo!=world or pc.Pawn.Controller!=pc or pc.IsPaused()):
+                self._row,self._history = None,{}
+                return
+            identity = tuple(obj._get_address() for obj in (pc,pc.Pawn,world))
+            guests,history = [],{}
+            for player in _playing(host,world,members):
+                body = player.Pawn
+                if (body.Class.Name!="WillowPlayerPawn" or body.Controller!=player
+                        or body.PlayerReplicationInfo!=player.PlayerReplicationInfo
+                        or body.InjuredState or player.bIsInHolding):
+                    continue
+                key = self._key(player)
+                health = body.GetHealth()
+                location = body.Location
+                pos = float(location.X),float(location.Y),float(location.Z)
+                if (key in history or not all(key) or not 0<health<1e20
+                        or not any(pos) or not all(abs(v)<1_000_000 for v in pos)):
+                    continue
+                shield = self._shield(body)
+                last,previous,old,until = self._history.get(key,(now,health,None,0.))
+                if not 0<=now-last<=3.:
+                    previous,old,until = health,None,0.
+                # A missing sample or changed capacity (e.g. swapping gear)
+                # cannot by itself count as incoming damage.
+                hit = shield and old and shield[1]==old[1] and shield[0]<old[0]
+                if health<previous or hit or key in kills and 0<=now-kills[key]<=3.:
+                    until = now+4.
+                history[key] = now,health,shield,until
+                guests.append((*pos,now<until))
+            self._history = history
+            self._row = now,identity,len(members),tuple(guests)
+        except Exception:
+            # Never let transient roster data interrupt a game-thread service.
+            self._row,self._history = None,{}
 
 
 class Counters:
     """Keep only weak per-player handles. Never serialize guest identities."""
-    def __init__(self,weak):
+    def __init__(self,weak,on_kill=None):
         self.weak = weak
+        self.on_kill = on_kill
         self._guests = {}
         self._victims = deque(maxlen=64)
         self.totals = Counter()
@@ -77,6 +171,16 @@ class Counters:
                     return
                 self._victims.append((key,self.weak(victim)))
             self.credit("kills",pc)
+            if self.on_kill is not None:
+                try:
+                    self.on_kill(pc)
+                except Exception:
+                    pass
+            try:
+                from . import gear_rewards
+                self.totals["kills_"+gear_rewards.enemy_kind(victim)] += 1
+            except Exception:
+                pass
         except Exception:
             return
 

@@ -21,10 +21,7 @@ _SECTIONS = ("teleport","lobby e viaggio","missioni e raduno","dialoghi",
 
 _SERVICES = ("teleport","lobby","damage","travel","quest","gate","dialog","loot",
              "revive","voice","rank","bonus")
-_TOTALS = ("kills","second_wind","revive","travel_ok","travel_fail","shared","collected",
-           "gear_blue","gear_purple","gear_weapons","gear_launchers","gear_shields",
-           "gear_grenades","gear_mods","gear_relics","bonus_resources","bosses",
-           "pickup_attempts","pickups","shared_attempts","reserve_used")
+_TOTALS = server_link.STAT_FIELDS
 
 
 def _number(value,limit):
@@ -78,6 +75,11 @@ def _validated(data,now):
     if (type(data.get("playing")) is int and 0<=data["playing"]<=4
             and data["playing"]<clean.get("players",0)):
         clean["playing"] = data["playing"]
+    if (type(data.get("fighting")) is int and 0<=data["fighting"]<=clean.get("playing",4)
+            and data["fighting"]<clean.get("players",0)):
+        clean["fighting"] = data["fighting"]
+    if type(data.get("hostiles")) is int and 0<=data["hostiles"]<=256:
+        clean["hostiles"] = data["hostiles"]
     for key in ("errors","recoveries"):
         if type(data.get(key)) is int and 0<=data[key]<2**31:
             clean[key] = data[key]
@@ -141,6 +143,14 @@ def _line(row):
                    f" · oltre 50 ms {val('over50')} · morti {val('deaths')}"
                    f" · bonus in coda {val('pending_loot')} · gruppi in attesa {val('pending_groups')}"
                    f" · ricerca {val('scan_ms')} ms · carico {val('pressure')}")
+    if row.get("players",0)>1 and "pings" in row:
+        # Blank slots and unmeasured peers stay anonymous and distinct from
+        # a measured zero variation. A disappearance carries no exit reason.
+        peers = [f"{ping}/{delta if delta is not None else '—'}" if ping else "—"
+                 for ping,delta in row["pings"]]
+        detail += " · ping/variazione per posto in ms " + " | ".join(peers)
+    if "fighting" in row or "hostiles" in row:
+        detail += f" · ospiti in lotta {val('fighting')} · nemici attivi {val('hostiles')}"
     return (f"{row['time']} · {row['zone']} · {players} · IA {val('ai')} · "
             f"{val('fps')} FPS · max {val('peak_ms')} ms alle {row['peak_time']} · "
             f"oltre 100 ms {val('slow')} · controlli {val('mod_ms')} ms · bottino {val('drop_ms')} ms · "

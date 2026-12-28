@@ -35,11 +35,14 @@ class CounterTests(unittest.TestCase):
         self.c = st.Counters(weak)
 
     def test_count_only_host_confirmed_hostiles_once_for_the_killer(self):
+        observer = Mock()
+        self.c = st.Counters(weak,on_kill=observer)
         v = Obj(Class=Obj(Name="WillowAIPawn"),WorldInfo=self.world,IsEnemy=lambda p:p is self.a.Owner.Pawn,
                 _get_address=lambda:27)
         for killer in (self.b.Owner,self.a.Owner,self.a.Owner):
             self.c.killed(self.world.Game,Obj(Killer=killer,KilledPawn=v))
-        self.assertEqual(self.c.totals,{"kills":1})
+        self.assertEqual(self.c.totals,{"kills":1,"kills_unknown":1})
+        observer.assert_called_once_with(self.a.Owner)
         self.assertIn("Kills 1",self.c.lines(self.a.Owner)[0])
         self.assertIn("Kills 0",self.c.lines(self.b.Owner)[0])
         self.assertNotIn("private",str(self.c.totals))
@@ -102,6 +105,82 @@ class CounterTests(unittest.TestCase):
             self.assertEqual(mod._scale,2)
             mod._reset()
             self.assertIsNone(mod._playing)
+
+
+class CombatTests(unittest.TestCase):
+    def setUp(self):
+        self.clock = self.enterContext(patch.object(st,"monotonic",return_value=10.))
+        world,self.host,self.a,self.b = party()
+        self.world = world
+        world.Game = Obj(NumPlayers=3,TravelCountdownTime=0)
+        world.GRI = Obj(PRIArray=[self.host,self.a,self.b])
+        world.PreparingLevelNames = ()
+        world._get_address = lambda:7
+        for i,player in enumerate(world.GRI.PRIArray,1):
+            player._get_address = lambda i=i:i+10
+            pc = player.Owner
+            pc.IsPaused = lambda:False
+            pc.bIsInHolding = False
+            pawn = pc.Pawn
+            pawn.Controller = pc
+            pawn.PlayerReplicationInfo = player
+            pawn.Class = Obj(Name="WillowPlayerPawn")
+            pawn.GetHealth = lambda:90.
+            pawn.InjuredState = False
+            pawn._get_address = lambda i=i:i+20
+            pawn.Location = Obj(X=i*100.,Y=100.,Z=-10.)
+        self.sample = st.CombatSample()
+        self.pc = Mock(return_value=self.host.Owner)
+
+    def take(self,time):
+        self.clock.return_value = time
+        self.sample.sample(self.pc)
+        return self.sample.current()
+
+    def test_no_host_no_menus_no_objects_and_only_one_read_a_second(self):
+        self.a.bGFxMenuOpen = True
+        self.assertEqual(self.take(10.),(10.,(1,21,7),3,((300.,100.,-10.,False),)))
+        self.assertEqual(self.take(10.9)[0],10.)
+        self.pc.assert_called_once()
+        self.b.Owner.Pawn.InjuredState = True
+        self.assertEqual(self.take(11.)[3],())
+        self.clock.return_value = 15.
+        self.assertIsNone(self.sample.current())
+
+    def test_loss_of_health_and_kill_have_bounded_duration(self):
+        self.take(10.)
+        self.sample.killed(self.b.Owner)
+        self.a.Owner.Pawn.GetHealth = lambda:75.
+        self.assertTrue(all(row[-1] for row in self.take(11.)[3]))
+        self.assertTrue(all(row[-1] for row in self.take(14.)[3]))
+        self.assertFalse(any(row[-1] for row in self.take(15.)[3]))
+        self.sample.killed(self.a.Owner)
+        self.a.Owner.Pawn._get_address = lambda:50
+        self.assertFalse(self.take(16.)[3][0][-1])
+
+    def test_verified_shield_loss_distinct_from_changed_capacity_and_missing_samples(self):
+        self.a.Owner.Pawn.ShieldResourcePool = Obj(CurrentValue=100.,MaxValue=100.)
+        self.take(10.)
+        self.a.Owner.Pawn.ShieldResourcePool = Obj(CurrentValue=50.,MaxValue=50.)
+        self.assertFalse(self.take(11.)[3][0][-1])
+        self.a.Owner.Pawn.ShieldResourcePool = None
+        self.assertFalse(self.take(12.)[3][0][-1])
+        pool = self.a.Owner.Pawn.ShieldResourcePool = Obj(CurrentValue=40.,MaxValue=50.)
+        self.assertFalse(self.take(13.)[3][0][-1])
+        pool.CurrentValue = 15.
+        self.assertTrue(self.take(14.)[3][0][-1])
+
+    def test_loading_stale_roster_and_unverified_host_clear_previous_sample(self):
+        self.assertIsNotNone(self.take(10.))
+        for when,field,key,value in ((11.,self.world,"PreparingLevelNames",["Map"]),
+                                     (12.,self.world.Game,"NumPlayers",4),
+                                     (13.,self.host.Team,"TeamIndex",0),
+                                     (14.,self.world.Game,"TravelCountdownTime",2),
+                                     (15.,self.host.Owner,"IsPaused",lambda:True)):
+            with patch.object(field,key,value):
+                self.assertIsNone(self.take(when))
+        self.pc.side_effect = RuntimeError
+        self.assertIsNone(self.take(16.))
 
 
 class GuardTests(unittest.TestCase):

@@ -3,14 +3,14 @@ from collections import OrderedDict, deque
 from copy import copy
 from math import cos, isfinite, sin
 from random import choice, random
-from time import monotonic
+from time import monotonic, perf_counter_ns
 from typing import NamedTuple
 
 import auto_collect
 import mob_observer
 from solo_bl2 import group_multiplier
 import standard_money as stock
-from . import container_loot
+from . import container_loot, gear_rewards, supply_needs
 from .coop import valid_size
 
 
@@ -501,6 +501,24 @@ def _need(pc,index):
 def _bonus_sources(first,need=None):
     """One choice per bonus slot. Limit the extra eridium roll to once per kill."""
     draw = random()
+    if isinstance(need,supply_needs.Hint):
+        # Only the first extra can be directed or replaced with eridium.
+        # Stock drops, dedicated boss drops and direct copies remain intact.
+        if first and draw<(.15 if need.full_ammo else .05):
+            return _STICK,_ALWAYS,stock._BIG
+        if first and need.urgent and draw<.80:
+            if need.urgent=="heal":
+                return _HEAL,_ALWAYS,stock._BIG
+            if need.urgent=="RocketLauncher":
+                return _ROCKET,_ALWAYS,stock._BIG
+            return ("GD_ItemGrades.Ammo.ItemGrade_Ammo_"+need.urgent,stock._AMMO[0],_ALWAYS,stock._BIG)
+        if need.full_ammo:
+            return (stock._BIG,) if need.full_hp else (_HEAL,stock._BIG)
+        if draw<.20:
+            return _ROCKET,_ALWAYS,stock._BIG
+        if draw<.40 and not need.full_hp:
+            return _HEAL,_ALWAYS,stock._BIG
+        return _ALWAYS,stock._BIG
     if draw<.20:
         return _ROCKET,_ALWAYS,stock._BIG
     if draw<.40:
@@ -549,17 +567,19 @@ def _multiply(pawn,pc,sdk,previous,resources,tier,inventory,budget,rules,roster)
     # additional draws from the generic supply pools can move to later frames.
     extra = max(0,target-placed)
     limit = budget.allow(extra)
-    start = placed
     need = budget.need(pc,rules[0],roster) if extra else None
-    placed += _supplies(pawn,pc,sdk,api,stage,blocked,start,known,definitions,limit,True,need)
+    delivered,spent = _supplies(pawn,pc,sdk,api,stage,blocked,placed,known,definitions,limit,True,need)
+    placed += delivered
     waiting = 0
-    if limit<extra and placed==start+limit:
-        if budget.defer(pawn,pc,sdk,stage,placed,extra-limit,not limit,known,rules,roster):
-            waiting = extra-limit
-        else:
+    if limit<extra and spent==limit:
+        pending = budget.pending_limit(extra-limit)
+        if pending and budget.defer(pawn,pc,sdk,stage,placed,pending,not limit,known,rules,roster):
+            waiting = pending
+        elif pending:
             # No safe way to resume later. Honour the original batch now.
-            placed += _supplies(pawn,pc,sdk,api,stage,blocked,placed,known,definitions,
-                                extra-limit,not limit,need)
+            delivered,_ = _supplies(pawn,pc,sdk,api,stage,blocked,placed,known,definitions,
+                                    pending,not limit,need)
+            placed += delivered
     if inventory is not None:
         inventory.keys.update(known)
         inventory.size += placed
@@ -569,12 +589,29 @@ def _multiply(pawn,pc,sdk,previous,resources,tier,inventory,budget,rules,roster)
 
 
 def _supplies(pawn,pc,sdk,api,stage,blocked,offset,known,definitions,limit,first,need=None):
+    """Count deliveries separately from slots spent on one-shot targeted draws."""
     # Resolve the fallback only if ammo fails. Never reuse SDK objects across kills.
     pools = {}
-    placed = 0
-    while placed<limit:
+    placed = spent = 0
+    while spent<limit:
         start = placed
+        targeted = False
         for name in _bonus_sources(first,need):
+            if _GRADES.get(name)=="ammo":
+                # Resolve only an already loaded, explicitly approved stock grade.
+                try:
+                    grade = sdk.find_object("WillowGame.InventoryBalanceDefinition",name)
+                    if (grade is None or grade.Class.Name!="InventoryBalanceDefinition"
+                            or grade._path_name()!=name or not _address(grade) or _address(grade) in blocked):
+                        continue
+                except _ERRORS:
+                    continue
+                targeted = True
+                ok,items = api.SpawnBalancedInventoryFromInventoryBalanceDefinition(grade,1,stage,0,pc,[])
+                if ok and len(items)==1 and items[0].DefinitionData.BalanceDefinition==grade:
+                    placed += _scatter(pawn,(items[0],),blocked,offset+placed,known,definitions)
+                # A native call may succeed without a usable receipt. Do not repeat it.
+                break
             if name not in pools:
                 pools[name] = _pool(sdk,name,blocked)
             pool = pools[name]
@@ -585,10 +622,11 @@ def _supplies(pawn,pc,sdk,api,stage,blocked,offset,known,definitions,limit,first
                 placed += _scatter(pawn,(items[0],),blocked,offset+placed,known,definitions)
             if placed>start:
                 break
-        if placed==start:
+        if placed==start and not targeted:
             break
+        spent += 1
         first = False
-    return placed
+    return placed,spent
 
 
 # Total generic resource draws available per render interval, across kills.
@@ -617,11 +655,13 @@ class _Origin(NamedTuple):
 
 
 class _SupplyBudget:
-    def __init__(self):
+    def __init__(self,fixed=False):
+        self.team = supply_needs.TeamNeeds() if fixed else None
         self.left = None  # Synchronous until the first real frame.
         self.queue = deque()
         self.waiting = 0
         self.placed = 0
+        self.full = 0
         self._sample_at = 0.
         self._sample_for = self._preference = None
         self._cursor = 0
@@ -633,6 +673,8 @@ class _SupplyBudget:
         if self._pressure>=2:
             return
         now = monotonic()
+        if self.team is not None:
+            return self.team.current(identity,roster,now)
         key = identity,roster
         if now>=self._sample_at:
             self._sample_at = now+2.
@@ -647,6 +689,15 @@ class _SupplyBudget:
             return requested
         granted = min(requested,self.left)
         self.left -= granted
+        return granted
+
+    def pending_limit(self,requested):
+        # Keep the legacy synchronous fallback. On the fixed host a full
+        # queue must never push surplus generic draws into the current frame.
+        if self.team is None:
+            return requested
+        granted = min(requested,max(0,_MAX_SLOTS-self.waiting))
+        self.full += requested-granted
         return granted
 
     def defer(self,pawn,pc,sdk,stage,offset,remaining,first,known,rules,roster):
@@ -672,6 +723,9 @@ class _SupplyBudget:
     def pump(self,get_pc,sdk,rules,level,base,fixed):
         self._pressure = level if type(level) is int and 0<=level<=2 else 2
         self.left = _DRAW_LIMITS[level] if type(level) is int and 0<=level<=2 else 1
+        if self.team is not None:
+            self.team.update(get_pc,rules,monotonic(),self._pressure,
+                             lambda pc:_party(pc,*rules[:2],base,fixed))
         if not self.queue:
             return 0,""
         if not rules:
@@ -696,21 +750,23 @@ class _SupplyBudget:
             origin = _Origin(pc.WorldInfo,pos)
             api = sdk.find_class("WillowGame.ItemPool").ClassDefaultObject
             limit = self.allow(batch.remaining)
-            need = self.need(pc,rules[0],batch.roster) if batch.first else None
-            placed = _supplies(origin,pc,sdk,api,batch.stage,rules[3],batch.offset,
-                               batch.known,{},limit,batch.first,need)
+            need = self.need(pc,rules[0],batch.roster) if batch.first or self.team is not None else None
+            placed,spent = _supplies(origin,pc,sdk,api,batch.stage,rules[3],batch.offset,
+                                     batch.known,{},limit,batch.first,need)
             self.placed += placed
         except _ERRORS:
             # An exception can occur after BL2 spawned an item. Never retry an
             # ambiguous draw. Discard only this batch and report the uncertainty.
             return self.waiting,f"Bonus risorse non verificati · fino a {batch.remaining}."
-        remaining = batch.remaining-placed
-        if placed<limit:
-            return self.waiting,f"Bonus risorse non disponibili · mancanti {remaining}."
+        remaining = batch.remaining-spent
+        if spent<limit:
+            return self.waiting,f"Bonus risorse non disponibili · mancanti {batch.remaining-placed}."
         if remaining:
             self.queue.append(batch._replace(first=False,offset=batch.offset+placed,
                                              remaining=remaining))
             self.waiting += remaining
+        if placed<spent:
+            return self.waiting,f"Bonus risorse non disponibili · mancanti {spent-placed}."
         return self.waiting,""
 
 
@@ -722,6 +778,8 @@ class _GearDraw(NamedTuple):
     rules: tuple
     roster: frozenset
     boss: bool
+    ratio: float = 0.
+    raid: bool = False
 
 
 def _is_boss(pawn):
@@ -762,13 +820,13 @@ def _guest_health(pc):
         return (values[(n-1)//2]+values[n//2])/2.
 
 
-def _equipment_draw(pawn,pc,history,rules,roster,vitals,boss):
+def _equipment_draw(pawn,pc,history,rules,roster,vitals,boss,*,fixed=False):
     """A hostile pawn can qualify even when its own loot is entirely scripted."""
     if not vitals:
         return
     stage,health = vitals
     baseline = _median_health(history,stage)
-    if baseline is None and boss:
+    if baseline is None and (boss or fixed):
         baseline = _guest_health(pc)
     if baseline is None:
         # A separate arena often has no same-stage ordinary enemies.
@@ -778,7 +836,13 @@ def _equipment_draw(pawn,pc,history,rules,roster,vitals,boss):
             baseline = None
     if not _positive_hp(baseline):
         baseline = 0.
-    if not boss and (not baseline or health<2*baseline):
+    ratio,raid = 0.,False
+    if fixed:
+        ratio = gear_rewards.strength(pawn,pc,stage,health,baseline) if baseline else 0.
+        raid = gear_rewards.is_raid(pawn,boss)
+        if not raid and (not _positive_hp(ratio) or ratio<1.5):
+            return
+    elif not boss and (not baseline or health<2*baseline):
         return
     try:
         if pawn.IsEnemy(pc.Pawn) is not True:
@@ -796,7 +860,7 @@ def _equipment_draw(pawn,pc,history,rules,roster,vitals,boss):
             label = asset[:96]
     except _ERRORS:
         pass
-    return _GearDraw(stage,health,baseline,label,rules,roster,boss)
+    return _GearDraw(stage,health,baseline,label,rules,roster,boss,ratio,raid)
 
 
 def _boss_children(name):
@@ -893,7 +957,8 @@ def _boss_pool(sdk,name,blocked,history=None,stage=0):
             free.append(child)
     if len(free)==5:
         return pool if history is None else history.prefer(pool,free,blocked,stage)
-    if free and name==_VERY_RARE and pool.BalancedItems[0].ItmPoolDefinition not in free:
+    if (free and name==_VERY_RARE and not isinstance(history,gear_rewards.History)
+            and pool.BalancedItems[0].ItmPoolDefinition not in free):
         # On story maps the ordinary purple weapon branch can be reserved.
         alien = _pool(sdk,stock._BASE+"WeaponPools.Pool_Weapons_All_05_VeryRare_Alien",blocked)
         if alien is not None and not alien.bAutoReadyItems and not alien.bShopsHaveInfiniteQuantity:
@@ -1014,6 +1079,156 @@ def _sweep(entries,limit,*,pending=False):
         entries.clear()  # Also release the empty dictionary's allocated buckets.
 
 
+# Equipment is queued by slot, not by inventory. No actor or borrowed array
+# crosses a frame. A single weak reference pins identity, never lifetime.
+_GEAR_CAP = 48
+_GEAR_TTL = 4.
+_GEAR_INTERVAL = (0.,.020,.050)
+
+
+class _Ticket(NamedTuple):
+    level: object
+    draw: _GearDraw
+    xyz: tuple
+    plan: tuple
+    slot: int
+    expires: float
+
+
+class _RewardQueue:
+    def __init__(self):
+        self.queue = deque()
+        self.rewards = gear_rewards.History()
+        self.waiting = 0
+        self.next_at = 0.
+        self.peak = 0
+        self.counts = dict.fromkeys(("roll_missing","roll_blocked","roll_refused",
+                                     "roll_expired","roll_full","roll_ok"),0)
+
+    def stats(self):
+        peak,self.peak = self.peak,0
+        return dict(self.rewards.totals,**self.counts,roll_pending=self.waiting,gear_peak_us=peak)
+
+    def add(self,pawn,pc,sdk,draw,history):
+        if draw.boss:
+            history.totals["bosses"] += 1
+        plan = gear_rewards.plan(draw.ratio,draw.boss,draw.raid,self.rewards.dry)
+        if not plan:
+            return
+        if self.waiting+len(plan)>_GEAR_CAP:
+            self.counts["roll_full"] += len(plan)
+            return
+        try:
+            current = pc.WorldInfo.CommittedPersistentLevel
+            level = sdk.weak(current)
+            pos = pawn.Location
+            xyz = tuple(float(v) for v in (pos.X,pos.Y,pos.Z))
+            if not all(map(isfinite,xyz)) or level()!=current:
+                raise ValueError
+            rules = draw.rules
+            frozen = (rules[0],rules[1],frozenset(rules[2]),frozenset(rules[3]))
+            ticket = _Ticket(level,draw._replace(rules=frozen),xyz,plan,0,monotonic()+_GEAR_TTL)
+        except _ERRORS:
+            self.counts["roll_expired"] += len(plan)
+            return
+        self.rewards.begin(draw.ratio,draw.boss)
+        self.queue.append(ticket)
+        self.waiting += len(plan)
+
+    def _award(self,ticket,pc,sdk,history):
+        draw,slot = ticket.draw,ticket.slot
+        blocked = draw.rules[3]
+        name = ticket.plan[slot]
+        pool = gear_rewards.special_pool(sdk,name,draw.stage,blocked,pc,self.rewards)
+        tier = None
+        if pool is None and name!="legendary":
+            tier = _VERY_RARE if name=="purple" else _RARE
+            pool = _boss_pool(sdk,tier,blocked,self.rewards,draw.stage)
+            if pool is None and tier==_VERY_RARE:
+                tier = _RARE
+                pool = _boss_pool(sdk,tier,blocked,self.rewards,draw.stage)
+        if pool is None:
+            return "roll_missing"
+        if not _address(pool) or _address(pool) in blocked:
+            return "roll_blocked"
+        live = _pickups(pc)
+        # The previous inventory may be reordered between frames. Validate
+        # fresh identities only when there is a usable pool, once per frame.
+        known = {_address(p.Inventory) for p in live if p is not None and not p.bDeleteMe}
+        origin = copy(pc.Pawn.Location)
+        origin.X,origin.Y,origin.Z = ticket.xyz
+        origin.Z += 32.
+        velocity = copy(origin)
+        angle = slot*2.39996323
+        velocity.X,velocity.Y,velocity.Z = 170.*cos(angle),170.*sin(angle),230.
+        api = sdk.find_class("WillowGame.ItemPool").ClassDefaultObject
+        ok,items = api.SpawnBalancedInventoryFromPool(pool,draw.stage,0,pc,[],None,1.,False)
+        if not ok or len(items)!=1:
+            return "roll_refused"
+        item = items[0]
+        key = _address(item)
+        if not key or key in known:
+            return "roll_blocked"
+        category = _boss_gear(item,pc.WorldInfo,blocked)
+        if not category:
+            return "roll_blocked"
+        details = self.rewards.describe(item)
+        pickup = item.DropFrom(origin,velocity)
+        if (pickup is None or pickup.Class.Name!="WillowPickup" or pickup.bDeleteMe
+                or pickup.WorldInfo!=pc.WorldInfo or pickup.Inventory!=item
+                or pickup.bIsMissionItem or pickup.bIsMissionDirector):
+            return "roll_refused"
+        self.rewards.record(*category,details)
+        kind,launcher = category
+        history.totals[_GEAR_CLASSES[kind]] += 1
+        history.totals["gear_launchers"] += int(launcher or details.family=="launcher")
+        if tier is not None:
+            history.totals["gear_purple" if tier==_VERY_RARE else "gear_blue"] += 1
+        return "roll_ok"
+
+    def pump(self,get_pc,sdk,rules,pressure,base,history):
+        if not self.queue:
+            return
+        if not rules:
+            self.counts["roll_expired"] += self.waiting
+            self.queue.clear()
+            self.waiting = 0
+            return
+        now = monotonic()
+        if now<self.next_at:
+            return
+        job = self.queue.popleft()
+        left = len(job.plan)-job.slot
+        self.waiting -= left
+        try:
+            pc = get_pc() if rules==job.draw.rules else None
+            if (pc is None or now>job.expires or getattr(pc,"bReturningToMenu",False)
+                    or job.level()!=pc.WorldInfo.CommittedPersistentLevel
+                    or _party(pc,*rules[:2],base,True)!=job.draw.roster
+                    or getattr(pc.WorldInfo.Game,"TravelCountdownTime",0)
+                    or getattr(pc.WorldInfo.Game,"TravelPostCountdownTime",0)):
+                self.counts["roll_expired"] += left
+                return
+        except _ERRORS:
+            self.counts["roll_expired"] += left
+            return
+        # Claim the slot before invoking the game. Never retry on an
+        # ambiguous failure, including exceptions raised after DropFrom.
+        if left>1:
+            self.queue.append(job._replace(slot=job.slot+1))
+            self.waiting += left-1
+        started = perf_counter_ns()
+        try:
+            status = self._award(job,pc,sdk,history)
+        except _ERRORS:
+            status = "roll_refused"
+        finally:
+            cost = (perf_counter_ns()-started)//1000
+            self.peak = max(self.peak,cost)
+            self.next_at = monotonic()+max(_GEAR_INTERVAL[pressure],.04 if cost>3500 else 0.)
+        self.counts[status] += 1
+
+
 class EnemyDrops:
     def __init__(self, *, base=2, fixed=False):
         self._fixed = fixed
@@ -1022,15 +1237,23 @@ class EnemyDrops:
         self._session = None
         self._health = {}
         self._awards = OrderedDict()
-        self._supplies = _SupplyBudget()
+        self._supplies = _SupplyBudget(fixed)
         self._gear = _GearHistory()
+        self._rewards = _RewardQueue() if fixed else None
 
     def stats(self):
-        return dict(self._gear.totals,bonus_resources=self._supplies.placed)
+        stats = dict(self._gear.totals,bonus_resources=self._supplies.placed)
+        if self._rewards is not None:
+            stats.update(self._rewards.stats())
+        return stats
 
     def pump(self,get_pc,sdk,rules,level):
         """Run once per rendered frame on the game thread, outside native drops."""
-        return self._supplies.pump(get_pc,sdk,rules,level,self._base,self._fixed)
+        pending,note = self._supplies.pump(get_pc,sdk,rules,level,self._base,self._fixed)
+        if self._rewards is not None:
+            self._rewards.pump(get_pc,sdk,rules,self._supplies._pressure,self._base,self._gear)
+            pending += self._rewards.waiting
+        return pending,note
 
     def prune(self,rules=None):
         """Game thread only. Retain live award identities even while disabled."""
@@ -1074,7 +1297,7 @@ class EnemyDrops:
             del self._awards[key]
         boss = _is_boss(pawn)
         vitals = _vitals(pawn)
-        draw = _equipment_draw(pawn,pc,self._health,rules,roster,vitals,boss)
+        draw = _equipment_draw(pawn,pc,self._health,rules,roster,vitals,boss,fixed=self._fixed)
         if draw:
             # One independent draw per hostile, including short, protected
             # and empty lists. Bosses never enter the resource multiplier.
@@ -1112,13 +1335,13 @@ class EnemyDrops:
         if not draw:
             owner = sdk.weak(pawn)
         resources,gear,tier = source
-        if band==-1:
+        if band==-1 and not (self._fixed and draw):
             # No bonus, even for a low-HP champion. A weak common still has
             # to train the window or the median would drift steadily upwards.
             if sample:
                 self._active[key] = owner,(size,None,None,None,rules,tier,roster,sample,None)
             return "Salute sotto la mediana · solo tiri ordinari."
-        gear = None if draw else _gear_draw(gear,rows,name,names,blocked,sdk,count,tier,band)
+        gear = None if draw or self._fixed else _gear_draw(gear,rows,name,names,blocked,sdk,count,tier,band)
         # A minimum-only reward cannot copy native drops. Still enforce the
         # size limit in both hooks, but avoid two walks of the entire map.
         live = _pickups(pc)
@@ -1163,6 +1386,8 @@ class EnemyDrops:
             if (pc is not None and sdk is not None and rules==record.rules
                     and self._awards.get(key) is owner
                     and _roster(pawn,pc,*rules[:2],self._base,self._fixed)==record.roster):
+                if self._rewards is not None:
+                    return self._rewards.add(pawn,pc,sdk,record,self._gear)
                 return _equipment_bonus(pawn,pc,sdk,record,self._gear)
             return
         size,signature,previous,resources,original,tier,roster,sample,draw = record
@@ -1179,7 +1404,7 @@ class EnemyDrops:
             self._session = None
             self._health.clear()
             return
-        inventory = _Inventory() if draw and resources is not None else None
+        inventory = _Inventory() if not self._fixed and draw and resources is not None else None
         result,waiting = (_multiply(pawn,pc,sdk,previous,resources,tier,
                                     inventory,self._supplies,rules,roster)
                           if resources is not None else (None,0))
@@ -1188,7 +1413,10 @@ class EnemyDrops:
             self._health[stage] = (*self._health.get(stage,())[-14:],health)
         if (draw and self._awards.get(key) is owner and _resolve(owner)==pawn
                 and _roster(pawn,pc,identity,count,self._base,self._fixed)==roster):
-            result = _equipment_bonus(pawn,pc,sdk,draw,self._gear,result,inventory)
+            if self._rewards is not None:
+                self._rewards.add(pawn,pc,sdk,draw,self._gear)
+            else:
+                result = _equipment_bonus(pawn,pc,sdk,draw,self._gear,result,inventory)
         if waiting:
             if not isinstance(result,str):
                 normal,placed,target,_ = result

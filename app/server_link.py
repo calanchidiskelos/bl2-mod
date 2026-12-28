@@ -13,6 +13,21 @@ import save_backup
 _INVALID = "Dati del monitor non validi. Verifica la cartella Server."
 _RECORD = "bl2-host-1"
 _ONLINE = ("Pubblica online","Solo amici online")
+# The fallback wire format uses one fixed position per anonymous statistic.
+# Append new fields only. A shorter vector represents an older build.
+STAT_FIELDS = (
+    "kills","second_wind","revive","travel_ok","travel_fail","shared","collected",
+    "gear_blue","gear_purple","gear_weapons","gear_launchers","gear_shields",
+    "gear_grenades","gear_mods","gear_relics","bonus_resources","bosses",
+    "pickup_attempts","pickups","shared_attempts","reserve_used",
+    "kills_common","kills_badass","kills_super","kills_boss","kills_raid","kills_unknown",
+    "rarity_white","rarity_green","rarity_blue","rarity_purple","rarity_etech",
+    "rarity_orange","rarity_pearl","rarity_seraph","rarity_unknown",
+    "weapon_pistol","weapon_smg","weapon_rifle","weapon_shotgun","weapon_sniper",
+    "weapon_launcher","weapon_other","roll_missing","roll_blocked","roll_refused",
+    "roll_expired","roll_full","roll_pending","roll_ok","gear_peak_us")
+_STATE_LIMIT = 4096
+_METRICS_LIMIT = 2700
 # Four later 0.6 s polls fit between an ordinary heartbeat (3 s) and expiry (7 s).
 MAX_BUSY_POLLS = 4
 
@@ -59,7 +74,7 @@ def _root(create=False):
 
 def _get(folder, name):
     try:
-        blob = save_backup._read(folder / name, 4096 if name=="state.json" else 2048)[1]
+        blob = save_backup._read(folder / name, _STATE_LIMIT if name=="state.json" else 2048)[1]
     except FileNotFoundError:
         return {}
     try:
@@ -68,6 +83,11 @@ def _get(folder, name):
         raise ValueError(_INVALID) from None
     if type(record) is not dict or record.get("format") != _RECORD:
         raise ValueError(_INVALID)
+    metrics = record.get("metrics")
+    if name=="state.json" and type(metrics) is dict:
+        values = metrics.pop("stats_v1", None)
+        if type(values) is list and len(values)<=len(STAT_FIELDS) and "stats" not in metrics:
+            metrics["stats"] = {k:v for k,v in zip(STAT_FIELDS,values) if type(v) is int and 0<=v<2**31}
     return record
 
 
@@ -75,7 +95,7 @@ def _put(folder, name, **values):
     dest = folder / name
     _get(folder, name)  # Do not replace unrelated files, hard links or junctions.
     data = json.dumps(dict(format=_RECORD, **values), ensure_ascii=False).encode("utf-8")
-    if len(data) > (4096 if name=="state.json" else 2048):
+    if len(data) > (_STATE_LIMIT if name=="state.json" else 2048):
         raise ValueError(_INVALID)
     temp = folder / (os.urandom(16).hex() + ".tmp")
     stream = temp.open("xb")
@@ -310,11 +330,21 @@ class Client:
                 return
             if "metrics" in extra:
                 try:
-                    size = len(json.dumps(extra["metrics"],allow_nan=False))
+                    metrics = extra["metrics"]
+                    size = len(json.dumps(metrics,allow_nan=False))
                     envelope = dict(format=_RECORD,token=self.token,time=now,message=text,
                                     candidate=candidate,network=extra.get("network",""))
                     base = len(json.dumps(envelope,ensure_ascii=False).encode("utf-8"))
-                    valid = size<=2700 and size+base+16<=4096
+                    budget = min(_METRICS_LIMIT,_STATE_LIMIT-base-16)
+                    if size>budget and type(metrics.get("stats")) is dict:
+                        # Keep the usual named JSON for ordinary reports. Only
+                        # compact long ones on the writer, never on PlayerTick.
+                        short = metrics.copy()
+                        values = short.pop("stats")
+                        short["stats_v1"] = [values.get(key) for key in STAT_FIELDS]
+                        size = len(json.dumps(short,allow_nan=False))
+                        extra["metrics"] = short
+                    valid = size<=budget
                 except (TypeError,ValueError,RecursionError):
                     valid = False
                 if not valid:
