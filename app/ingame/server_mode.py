@@ -896,7 +896,11 @@ class Session:
             suspend = (getattr(self.client,"suspend_scene",False) is True
                        and idle and not self.problem and not self.exiting and packet and packet[1]
                        and self.client.network in ("Pubblica online","Solo amici online"))
-            self.client.scene = self.scene.update(pc,suspend)
+            if packet and any(packet[3::2]):
+                # Keep the scene on across the last guest leaving and rejoining.
+                self.client.scene = self.scene.joining()
+            else:
+                self.client.scene = self.scene.update(pc,suspend)
             self._expire_metrics(now)
             self.client.publish(status)
         return True

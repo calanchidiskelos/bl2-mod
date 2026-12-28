@@ -189,7 +189,7 @@ class Server:
             font=("Segoe UI", -px(15), "bold"), padx=0, pady=px(3), anchor="w")
         self.suspend_scene = tk.BooleanVar(master=root, value=True)
         self.scene_button = tk.Checkbutton(
-            left, text="Sospendi scena 3D in background", variable=self.suspend_scene,
+            left, text="Sospendi scena 3D solo senza ospiti", variable=self.suspend_scene,
             command=self.scene_changed, bg=CARD, fg=GREEN, activebackground=CARD,
             activeforeground=TEXT, disabledforeground=DIM, selectcolor=SOFT,
             highlightthickness=0, bd=0, padx=0, pady=px(3), anchor="w",
@@ -295,7 +295,7 @@ class Server:
             if watching:
                 network = "Rete in partita · "+self.network if self.network else "Rete in attesa di verifica."
                 note = {"paused":"Scena 3D sospesa · simulazione attiva",
-                        "normal":"Rendering ordinario",
+                        "normal":"Scena 3D attiva",
                         "external":"Scena 3D gestita dal gioco",
                         "error":"Scena 3D non confermata · verifica BL2"}
                 guide = network+"\n"+note.get(self.scene_status,"Verifico la scena 3D.")

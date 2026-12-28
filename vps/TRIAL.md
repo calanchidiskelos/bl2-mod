@@ -1,5 +1,7 @@
 # Prova locale della 0.10.0 su Windows
 
+**Aggiornamento 0.10.2.** Queste misure descrivono il risparmio a lobby vuota. Una prova successiva con un ospite in movimento ha mostrato che la scena sospesa può bloccare l'aggiornamento di `CachedMuzzleLocationFrameNumber` e `CachedMuzzleLocation`. I razzi partivano da posizioni precedenti pur consumando munizioni. Dalla 0.10.2 l'ingresso di un giocatore riattiva la scena in background. Per valutare una VPS senza GPU occorre misurare anche il costo del rendering software durante il combattimento.
+
 Lo scopo della prova è verificare se l'host può mantenere la lobby online e la simulazione attiva sospendendo la scena 3D. Questa versione usa il personaggio host di BL2 e il driver ibrido.
 
 ## Risultato del primo collaudo

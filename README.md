@@ -2,6 +2,12 @@
 
 Menu interno sperimentale per **Borderlands 2 su Steam, Windows, build 9218157**. Sul PC che ospita la partita usa **BL2 Mod Server 0.8.46**. Per l’installazione standard sul PC di gioco resta disponibile la **0.8.11**. Le due versioni hanno strumenti di aggiornamento separati.
 
+## Esperimento 0.10.2 · Scena sospesa solo con l'host da solo
+
+Il Monitor lascia BL2 in background. Con **Sospendi scena 3D solo senza ospiti** può sospendere il rendering a lobby vuota. Al primo segnale di ingresso lo ripristina anche se il nuovo giocatore deve ancora comparire nell'elenco. La scena rimane attiva con ospiti, durante il viaggio e quando mancano conferme. Dopo l'ultima presenza rilevata attende almeno dieci secondi e verifica i posti e le connessioni prima di sospendere di nuovo la scena.
+
+Durante il collaudo della 0.10.1, con la scena sospesa l'host riutilizzava il punto di sparo del lanciarazzi anche quando il giocatore si spostava. Riattivando la scena, il punto di partenza dei razzi ha ripreso a seguire il personaggio. L'ottimizzazione della GPU si applica quindi solo all'attesa degli ospiti.
+
 ## Esperimento 0.10.1 · Ingressi e uscite dalla lobby
 
 Due arresti in partita hanno segnalato `sockets.cpp(665)` e `connectionExists(id)` in `bifrost.dll`. La libreria si aspettava una connessione che non trovava più. Altri arresti con lo stesso codice Windows `0xC0000409` sono avvenuti durante la chiusura dopo un errore differente. Il solo codice non distingue i due casi.
@@ -14,7 +20,7 @@ I rapporti locali in `Server\Arresti` distinguono l'ultima lettura della lobby d
 
 Questo ramo prova a ridurre il lavoro grafico sul PC che ospita la partita. La base di ripristino è il tag `server-v0.9.11`. L'host resta un personaggio di BL2, con la stessa lobby di cinque posti. Per avviare il gioco, il menu e l'interfaccia servono ancora Steam, una sessione grafica e Direct3D 9.
 
-Nel Monitor sperimentale, **Sospendi scena 3D in background** è selezionato all'avvio. L'opzione agisce sulla vista locale del personaggio abbinato solo a partita online avviata, con la finestra nascosta. La dicitura **Scena 3D sospesa** indica che BL2 ha confermato la modifica. Togli la spunta o premi **Mostra BL2** per riprendere il rendering. Il Monitor rinnova la richiesta ogni cinque secondi. Se i rinnovi cessano, la richiesta scade entro dodici secondi e il gioco ripristina la vista al successivo controllo. La mod rispetta una sospensione già gestita dal gioco.
+Il risparmio grafico è selezionato all'avvio. L'opzione agisce sulla vista locale del personaggio abbinato solo a partita online avviata, con la finestra nascosta. Dalla 0.10.2 richiede anche l'assenza di ospiti. La dicitura **Scena 3D sospesa** indica che BL2 ha confermato la modifica. Togli la spunta o premi **Mostra BL2** per riprendere il rendering. Il Monitor rinnova la richiesta ogni cinque secondi. Se i rinnovi cessano, la richiesta scade entro dodici secondi e il gioco ripristina la vista al successivo controllo. La mod rispetta una sospensione già gestita dal gioco.
 
 Se per 250 ms manca `PostRender`, l'host collegato può proseguire tramite `PlayerTick` del giocatore locale. In **Prestazioni**, i tick/s indicano la frequenza dei cicli di gioco e gli FPS la frequenza dei richiami di rendering, che possono continuare anche a scena sospesa. Per i test con un avvio privo di `PostRender` è disponibile la variabile di processo `BL2_MOD_VPS=1`. Il Monitor Windows usa l'avvio ordinario.
 

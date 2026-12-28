@@ -1,8 +1,31 @@
 """Reversible local viewport change. Never retain a UE object across ticks."""
+from time import monotonic
+
+from .session_tools import connections_ready
+
+
+def _alone(pc):
+    """Read the live roster too. The monitor packet can predate an incoming guest."""
+    try:
+        world = pc.WorldInfo
+        return (world.NetMode==2 and world.Game.EffectiveNumPlayers==1
+                and tuple(world.GRI.PRIArray)==(pc.PlayerReplicationInfo,)
+                and connections_ready(world,(pc.PlayerReplicationInfo,)))
+    except Exception:
+        return False
+
+
 class HostScene:
     def __init__(self):
         self.weak = None
         self.owner = None
+        self.resume_after = 0.
+
+    def joining(self):
+        # BL2 caches muzzle positions by render frame. Restore before the
+        # first shot, even if the new player has no replication entry yet.
+        self.resume_after = monotonic()+10.
+        return self.restore()
 
     def restore(self):
         if self.owner is None:
@@ -21,7 +44,7 @@ class HostScene:
             return "error"
 
     def update(self, pc, requested):
-        if not requested:
+        if not requested or monotonic()<self.resume_after or not _alone(pc):
             return self.restore()
         try:
             if (not self.weak or pc is None or pc.IsPrimaryPlayer() is not True

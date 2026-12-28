@@ -392,10 +392,12 @@ class Bridge:
         self.rank50.dirty(obj)
 
     def _login(self,obj,args):
-        if self.runtime.lobby.active is True:
-            self._joined(getattr(args,"NewPlayer",None),args)
+        self._joined(getattr(args,"NewPlayer",None),args)
 
     def _joined(self,obj,args):
+        scene = getattr(self.server,"scene",None)
+        if scene is not None:
+            scene.joining()
         if self.runtime.lobby.active is True:
             try:
                 message = self.runtime.lobby.joined(self._pc(),obj)

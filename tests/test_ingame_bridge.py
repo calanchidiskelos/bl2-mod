@@ -148,6 +148,23 @@ class BridgeTests(unittest.TestCase):
         self.log.error.assert_not_called()
         self.manager.ShowDialog.assert_not_called()
 
+    def test_join_hooks_wake_viewport_before_team_change_even_during_lobby_startup(self):
+        guest = Record()
+        order = []
+        scene = Record(joining=lambda:order.append("render"))
+        with patch.object(self.ui,"server",Record(scene=scene)):
+            self.runtime.lobby.active = False
+            self.events["ServerInitClientFlags"](guest,Record())
+            self.events["PostLogin"](None,Record(NewPlayer=guest))
+            self.assertEqual(order,["render","render"])
+            self.runtime.lobby.joined.assert_not_called()
+            self.runtime.lobby.active = True
+            self.runtime.lobby.joined.side_effect = lambda pc,obj:order.append("team")
+            self.events["ServerInitClientFlags"](guest,Record())
+            self.events["PostLogin"](None,Record(NewPlayer=guest))
+            self.assertEqual(order[2:],["render","team","render","team"])
+            self.runtime.lobby.joined.assert_called_with(self.pc,guest)
+
     def home(self):
         self.menu.visible = True
         return Page("BL2 Mod", "Una <zona>\n& un’uscita", ("Stato", "Mappa"))
