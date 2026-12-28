@@ -144,6 +144,42 @@ class RuntimeTest(unittest.TestCase):
         self.assertFalse(self.core.stopped.is_set())
         self.assertTrue(any("Ritmo" in row for row in result.notes))
 
+    def test_worker_peak_limits_discovery_only_and_recovers_on_recent_polls(self):
+        class Enemies:
+            def set_pressure(self,level):
+                self.pressure = level
+            def set_discovery(self,level,empty):
+                self.scan,self.empty = level,empty
+        app = self.app
+        self.core._mods = dict(enemies=Enemies())
+        self.core.farm_active = True
+        now = monotonic()
+        app._cycles.append((now-3.5,255.))
+        self.assertEqual(app._discovery_pressure(now),1)
+        app._cycles.append((now-1.7,275.))
+        app._monitor()
+        enemy = self.core._mods["enemies"]
+        self.assertTrue(enemy.empty())
+        self.assertEqual((enemy.scan,enemy.pressure,app.loot_pressure),(2,0,0))
+        self.assertTrue(self.core.tick.is_set())
+        self.assertFalse(self.core.stopped.is_set())
+        self.assertEqual(app._discovery_pressure(now+7.),0)
+        app._cycles.clear()
+        app._cycles.extend(((now-5.,275.),(now-3.,140.),(now-1.5,140.),(now,140.)))
+        self.assertEqual(app._discovery_pressure(now),0)
+
+    def test_loot_burst_keeps_collection_live_without_changing_frame_pressure(self):
+        pc = Mock()
+        app = self.app
+        app._containers = Mock()
+        app.loot_pressure = 1
+        app.service_loot(pc)
+        self.assertEqual((app.pressure,app._containers.pressure),(0,1))
+        app._containers.update.assert_called_once_with(pc,app._collect_for)
+        app.pressure = 2
+        app.service_loot(pc)
+        self.assertEqual(app._containers.pressure,2)
+
     def test_idle_until_requested_and_replies_are_frozen(self):
         self.probe.assert_not_called()
         self.assertEqual(self.app.drain(),())

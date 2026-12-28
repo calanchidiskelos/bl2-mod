@@ -9,6 +9,20 @@ class Pacing:
         self.pause = 0
         self._peaks = []
         self.avoid = 0.
+        self._death_until = self._hot_until = self._light_until = 0
+        self.loot_level = 0
+
+    def observe_loot(self,now,death,drop_ns,pickup_ns):
+        # Two expensive frames after a kill can precede a sustained FPS dip.
+        # Ease only optional loot work for a short burst. This signal alone
+        # never suppresses team hints or changes enemy grants.
+        if death:
+            self._death_until = now+2_000_000_000
+        if now<self._death_until and (drop_ns>=3_500_000 or pickup_ns>=2_500_000):
+            if now<self._hot_until:
+                self._light_until = now+1_500_000_000
+            self._hot_until = now+750_000_000
+        self.loot_level = max(self.level,int(now<self._light_until))
 
     def schedule(self, peak_ms, at):
         """Avoid stacking cache sweeps on a measured recurring stall."""
@@ -49,7 +63,7 @@ class Pacing:
             self._bad = self._good = 0
         self._reset_second()
 
-    def peers(self, readings):
+    def peers(self, readings, seats=None):
         # Reordering PRIArray must never shuffle a guest or carry over another
         # guest's latency. Addresses stay inside BL2. Zero means no sample.
         active = dict(readings)
@@ -58,6 +72,12 @@ class Pacing:
         for key in active:
             if key not in keep and None in keep:
                 keep[keep.index(None)] = key
+        # Align names of anonymous seats with the faster Monitor heartbeat.
+        # Never associate a delta with a different PRI during a move.
+        if (type(seats) in (tuple,list) and len(seats)==4
+                and [k for k in seats if k] and len([k for k in seats if k])==len(active)
+                and {k for k in seats if k}==active.keys()):
+            keep = list(seats)
         samples = []
         self.slots = []
         for key, old in zip(keep,prev):

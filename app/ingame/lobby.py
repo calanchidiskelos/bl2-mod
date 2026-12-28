@@ -384,6 +384,27 @@ class Lobby:
         self.known = self.known.union((_addr(pri),))
         return "Ospite nella squadra principale."
 
+    def refresh_vacancies(self,pc,members):
+        """Ask BL2 to recalculate its own open counts once after a departure."""
+        if (not self.active or not self.separate_host or self.closing or not self.changes
+                or not 1<=len(members)<self.limit or _identity(pc)!=self.identity):
+            return False
+        world = pc.WorldInfo
+        game = world.Game
+        if (world.NetMode!=2 or game.TravelCountdownTime or getattr(game,"TravelPostCountdownTime",0)
+                or len(world.PreparingLevelNames)
+                or pc.bReturningToMenu or pc.IsLoadingMoviePlaying() or pc.IsPaused()
+                or pc.PlayerReplicationInfo.bGFxMenuOpen or game.NumPlayers!=len(members)
+                or not self._owns_split(pc) or any(p.bIsSaving for p in members)
+                or any(p.Team!=game.Teams[0] for p in members if p!=pc.PlayerReplicationInfo)):
+            return False
+        objects = self._objects(pc)
+        if (any(op.address not in objects or getattr(objects[op.address],op.field)!=op.target
+                for op in self.changes) or _members(pc)!=tuple(members) or _identity(pc)!=self.identity):
+            return False
+        pc.SetNeedsUpdateOnlineGameSettings()
+        return True
+
     def _guest_status(self,pc,players):
         # PostLogin and travel can replace an earlier team assignment. Only
         # repair a single misplaced guest in the extra team we still own.

@@ -67,7 +67,7 @@ class Fixture:
         finally:
             del self.handles[pid]
 
-    def launch(self, steam, *, window=None):
+    def launch(self, steam, *, window=None, graphics=()):
         assert self.locked and self.handles == {100: _STEAM}
         assert steam == _STEAM and not self.games
         self.starts += 1
@@ -170,6 +170,43 @@ class MonitorTests(unittest.TestCase):
         self.assertEqual(self.check.call_count, 3)
         self.assertEqual([step.args for step in self.launch.call_args_list], [(_STEAM,)] * 3)
         self.assertEqual(self.win.waits, [15, 45])
+
+    def test_light_mode_falls_back_on_early_crash_and_reports_code(self):
+        args = ("-ENGINEINI=C:/Private/MonitorEngine.ini",)
+        self.win.exits = [_CRASH,0]
+        callback = Mock()
+        with patch("server_graphics.launch_args",return_value=args) as prepare:
+            self.assertTrue(self.watch(window=(1024,576),light=True,on_crash=callback))
+        callback.assert_called_once_with(_CRASH)
+        prepare.assert_called_once()
+        self.assertEqual(self.launch.call_args_list[0].kwargs["graphics"],args)
+        self.assertNotIn("graphics",self.launch.call_args_list[1].kwargs)
+
+    def test_normal_stop_or_unknown_exit_never_report_as_crash(self):
+        cb = Mock()
+        self.win.exits = [0]
+        self.assertTrue(self.watch(on_crash=cb))
+        self.win.exits = [1]
+        self.assertFalse(self.watch(on_crash=cb))
+        cb.assert_not_called()
+
+    def test_graphics_or_diagnostic_failure_does_not_prevent_recovery(self):
+        self.win.exits = [_CRASH,0]
+        with patch("server_graphics.launch_args",side_effect=OSError):
+            self.assertTrue(self.watch(window=(1024,576),light=True,on_crash=Mock(side_effect=ValueError)))
+        self.assertEqual(len(self.launch.call_args_list),2)
+        for launch in self.launch.call_args_list:
+            self.assertNotIn("graphics",launch.kwargs)
+
+    def test_recovery_backoff_renews_after_an_hour(self):
+        self.win.exits = [_CRASH,_CRASH,0]
+        clock = [10.]
+        def elapsed():
+            if self.win.starts==2 and len(self.win.exits)==1:
+                clock[0] = 4000.
+        with patch.object(sw,"monotonic",side_effect=lambda:clock[0]):
+            self.assertTrue(self.watch(on_crash=lambda code: elapsed()))
+        self.assertEqual(self.win.waits,[15,15])
 
     def test_restart_budget(self):
         self.win.exits = [_CRASH] * 4

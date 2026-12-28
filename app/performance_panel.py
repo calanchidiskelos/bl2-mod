@@ -56,6 +56,7 @@ _SERVICES = {"teleport": "Teleport", "lobby": "Lobby", "damage": "Danni", "trave
              "revive": "Rianimazione", "voice": "Voce", "rank": "Grado Duro", "bonus": "Bottino bonus"}
 _FAULTS = {1: ("In pausa", GOLD), 2: ("In pausa", GOLD), 3: ("Sospeso", RED), 4: ("Verifica", RED)}
 _MODULES = {"enemies": "nemici", "loot": "bottino", "chance": "rilascio standard", "collect": "raccolta"}
+_QUALITY = {"Regolare": GREEN, "Variabile": GOLD, "Ping alto": RED, "In misura": BLUE}
 
 
 def _number(value, digits=0, unit=""):
@@ -73,6 +74,37 @@ def _guest_rows(pings):
             yield "—", "—"
         else:
             yield _number(pair[0], 0, " ms"), _number(pair[1], 0, " ms")
+
+
+def _session_rows(peers):
+    """Keep the four anonymous slots in place, even before a first ping."""
+    peers = peers if isinstance(peers, (tuple, list)) else ()
+    for i in range(4):
+        peer = peers[i] if i < len(peers) and isinstance(peers[i], dict) else {}
+        occupied = peer.get("occupied")
+        if occupied is not True:
+            yield (str(i+1) + ("    Libero" if occupied is False else "    —"),) + ("—",)*7
+            continue
+        seconds = peer.get("seconds")
+        duration = "—"
+        if type(seconds) is int and seconds >= 0:
+            hours, rest = divmod(seconds, 3600)
+            duration = f"{hours:02}:{rest//60:02}:{rest%60:02}"
+        ping = tuple(_number(peer.get(k) or None, 0, " ms") for k in ("now", "median", "p95"))
+        yield (f"{i+1}    Occupato", duration, *ping, _number(peer.get("delta"), 0, " ms"),
+               _number(peer.get("samples")), peer.get("quality") or "—")
+
+
+def _session_events(events):
+    events = events if isinstance(events, (tuple, list)) else ()
+    rows = []
+    for text in events[:5]:
+        if isinstance(text, str) and text:
+            match = re.fullmatch(r"(\d\d:\d\d:\d\d) · (.+)", text)
+            rows.append(match.groups() if match else ("", text))
+    if not rows:
+        rows.append(("", "Nessun evento disponibile."))
+    return tuple(rows) + (("", ""),)*(5-len(rows))
 
 
 def _service_rows(report):
@@ -321,14 +353,15 @@ class Panel:
         self.system.pack(fill="x", pady=(px(3), 0))
 
         self.pages, self.tabs = [], []
-        for i, title in enumerate(("Andamento", "Rete e mod", "Scatti", "Registro", "Partita", "Nemici e bottino")):
+        for i, title in enumerate(("Andamento", "Rete e mod", "Scatti", "Registro", "Partita",
+                                   "Nemici e bottino", "Sessione")):
             page = tk.Frame(body, bg=BG)
             page.place(relwidth=1, relheight=1)
             self.pages.append(page)
             tab = button(nav, title, lambda n=i: self._show_page(n))
             tab.pack(side="left", padx=(0, px(6)))
             self.tabs.append(tab)
-        overview, details, incidents, history, match, combat = self.pages
+        overview, details, incidents, history, match, combat, session = self.pages
         self._show_page(0)
         self.reason = label(overview, color=GOLD, bold=True)
         self.reason.configure(wraplength=px(930), height=2)
@@ -417,6 +450,57 @@ class Panel:
         self.rows = self.incidents = ()
         self.parsed = {}
         self._match_layout(match, combat, px, label, cells)
+        self._session_layout(session, px, label)
+
+    def _session_layout(self, page, px, make_label):
+        def label(*args, **kwargs):
+            widget = make_label(*args, **kwargs)
+            widget.configure(bd=0)
+            return widget
+
+        def card():
+            frame = tk.Frame(page, bg=CARD, padx=px(13), pady=px(9))
+            frame.pack(fill="both", expand=True)
+            return frame
+
+        top = card()
+        head = tk.Frame(top, bg=CARD)
+        head.pack(fill="x")
+        self.session_label = label(head, size=17, color=TEXT, bold=True)
+        self.session_label.pack(side="left")
+        self.session_detail = label(head, size=14)
+        self.session_detail.pack(side="right")
+        grid = tk.Frame(top, bg=CARD)
+        grid.pack(fill="both", expand=True, pady=px(5))
+        fields = (("Posto ospite", 110), ("Durata", 108), ("Ping", 95), ("Mediana", 100),
+                  ("P95", 88), ("Variazione", 114), ("Misure", 84), ("Tendenza", 168))
+        self.session_peers = [[] for _ in range(4)]
+        for col, (name, width) in enumerate(fields):
+            grid.columnconfigure(col, weight=1, minsize=px(width))
+            placement = dict(column=col, sticky="w" if col in (0, 7) else "e",
+                             padx=(px(30) if col==7 else 0, 0))
+            label(grid, name, 14).grid(row=0, **placement)
+            for row, widgets in enumerate(self.session_peers, 1):
+                if not col:
+                    grid.rowconfigure(row, weight=1)
+                value = label(grid, size=14, color=TEXT, bold=col in (0, 2, 7))
+                value.grid(row=row, **placement)
+                widgets.append(value)
+        label(top, "Il 95% dei ping rientra nel P95. La variazione tra due ping consecutivi "
+              "non misura la perdita di pacchetti.", 14).pack(fill="x")
+        tk.Frame(page, bg=BG, height=px(8)).pack(fill="x")
+        recent = card()
+        recent.columnconfigure(1, weight=1)
+        label(recent, "Attività recente", 16, TEXT, True).grid(row=0, column=0, columnspan=2,
+                                                              sticky="w", pady=(0, px(3)))
+        self.session_events = []
+        for row in range(1, 6):
+            recent.rowconfigure(row, weight=1)
+            clock, text = label(recent, size=14, color=BLUE), label(recent, size=14, color=TEXT)
+            clock.grid(row=row, column=0, sticky="w", padx=(0, px(15)))
+            text.grid(row=row, column=1, sticky="w")
+            self.session_events.append((clock, text))
+        self.session_snapshot = None
 
     def _match_layout(self, parent, combat, px, make_label, cells):
         def label(*args, **kwargs):
@@ -532,8 +616,33 @@ class Panel:
                 ms = duration if text != "—" else 0
                 bar.configure(bg=RED if ms >= 16.67 else GOLD if ms >= 8 else GREEN)
                 bar.place(relheight=1, relwidth=min(1., ms/16.67))
-        self._render_match(report)
+        self._render_session(report.get("session"))
+        # Presence can change between game samples. Keep those refreshes
+        # independent from the much larger game statistics tables.
+        self._render_match({k: v for k, v in report.items() if k!="session"} if "session" in report else report)
         self._history(rows or ("Nessuna misura registrata.",))
+
+    def _render_session(self, session):
+        session = session if isinstance(session, dict) else {}
+        title = session.get("label") or "In attesa dei dati della sessione"
+        detail = session.get("detail") or ""
+        peers = tuple(_session_rows(session.get("peers")))
+        events = _session_events(session.get("events"))
+        view = title, detail, peers, events
+        if view == self.session_snapshot:
+            return
+        self._set(self.session_label, title)
+        self._set(self.session_detail, detail)
+        for widgets, values in zip(self.session_peers, peers):
+            for widget, text in zip(widgets, values):
+                self._set(widget, text)
+            color = _QUALITY.get(values[-1], DIM)
+            if widgets[-1]["fg"] != color:
+                widgets[-1].configure(fg=color)
+        for (clock, text), (stamp, message) in zip(self.session_events, events):
+            self._set(clock, stamp)
+            self._set(text, message)
+        self.session_snapshot = view
 
     def _render_match(self, report):
         # Validated reports are immutable between game samples. Avoid touching

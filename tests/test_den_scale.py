@@ -743,6 +743,36 @@ class DenTests(unittest.TestCase):
             self.assertFalse(self.mod.active or s.writes)
             self.assertIsNone(self.mod._scan_until)
 
+    def test_busy_worker_resumes_at_next_page_and_keeps_checked_den_grants(self):
+        self.start_monitored()
+        s = self.s
+        s._class_hints = {}
+        self.mod._scan_at = 0.
+        pages = []
+        def page(session,kind,*,window):
+            pages.append(window)
+            self.clock.return_value += .013
+            return []
+        self.scan.side_effect = page
+        with patch.object(ds,"_BLOCK",8):
+            self.mod.set_discovery(2,lambda:len(pages)<1)
+            self.advance(1.7)
+            self.assertEqual(pages,[(s.count-2,s.count)])
+            self.assertEqual(ds._limits(s,s.den),(16,2,4,4))
+            self.advance(.1)
+            self.assertEqual(len(pages),1)
+            self.mod.set_discovery(2,lambda:True)
+            self.advance(.1)
+            self.assertEqual(self.mod.metrics()[1],26.)
+            self.assertEqual(pages[1:],[(s.count-4,s.count-2),(s.count-6,s.count-4)])
+            self.mod.set_discovery(0,lambda:True)
+            self.advance(.1)
+            self.assertEqual(pages[3],(s.count-14,s.count-6))
+            s.role = "guest"
+            self.advance(.1)
+            self.assertFalse(self.mod.active)
+            self.assertEqual(ds._limits(s,s.den),(8,1,3,3))
+
     def test_disabled_den_only_restores_its_limits_and_can_return_after_rescan(self):
         s = self.s
         with patch.object(ds,"monotonic",return_value=100.) as clock:

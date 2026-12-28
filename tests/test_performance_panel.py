@@ -37,8 +37,61 @@ class PanelTests(unittest.TestCase):
         ui._layout()
         ui._history = Mock()
         self.assertEqual([tab["text"] for tab in ui.tabs], ["Andamento", "Rete e mod", "Scatti", "Registro",
-                                                          "Partita", "Nemici e bottino"])
+                                                          "Partita", "Nemici e bottino", "Sessione"])
         return ui
+
+    def test_session_shows_occupied_unmeasured_empty_and_unknown_slots_without_game_samples(self):
+        ui = self.dashboard()
+        ui.tabs[6]["command"]()
+        self.assertEqual(ui.tabs[6]["bg"], panel.GOLD)
+        measured = dict(occupied=True, now=102, median=94, p95=234, delta=0, samples=35,
+                        seconds=90123, quality="Variabile", player_name="private")
+        session = dict(label="Partita online", detail="Pubblica · 3/5 posti",
+                       peers=[measured, dict(measured, occupied=False), dict(occupied=None),
+                              dict(occupied=True, seconds=0, samples=0, quality="Attesa"), measured])
+        ui.update({}, {"session": session}, (), "")
+        self.assertEqual(ui.session_label["text"], session["label"])
+        self.assertEqual(ui.session_detail["text"], session["detail"])
+        rows = [tuple(cell["text"] for cell in row) for row in ui.session_peers]
+        self.assertEqual(len(rows), 4)
+        self.assertEqual(rows[0], ("1    Occupato", "25:02:03", "102 ms", "94 ms", "234 ms",
+                                   "0 ms", "35", "Variabile"))
+        self.assertEqual(ui.session_peers[0][-1]["fg"], panel.GOLD)
+        self.assertEqual(rows[1], ("2    Libero",) + ("—",)*7)
+        self.assertEqual(rows[2], ("3    —",) + ("—",)*7)
+        self.assertEqual(rows[3], ("4    Occupato", "00:00:00", "—", "—", "—", "—", "0", "Attesa"))
+        self.assertTrue(all(w["text"] == "—" for w in ui.match_counts.values()))
+
+    def test_session_events_keep_service_order_change_without_game_refresh_and_clear_stale_data(self):
+        ui = self.dashboard()
+        data = dict(peers=[dict(occupied=True, seconds=60, quality="Regolare")],
+                    events=("13:05:02 · Uscita · causa sconosciuta", "13:05:01 · Cambio mappa",
+                            "13:04:00 · Ingresso", "13:03:59 · Riavvio", "13:03:00 · Avvio", "meno recente"))
+        report = dict(session=data, stats=dict(kills=1))
+        ui.update({}, report, (), "")
+        self.assertEqual(tuple(clock["text"]+" · "+msg["text"] for clock, msg in ui.session_events),
+                         data["events"][:5])
+        data["peers"][0].update(seconds=61, quality="Ping alto")
+        data["events"] = ("13:05:04 · Ingresso",)
+        with patch.object(panel, "_service_rows", side_effect=AssertionError):
+            ui.update({}, report, (), "")
+        self.assertEqual(ui.session_events[0][1]["text"], "Ingresso")
+        self.assertTrue(all(not w["text"] for row in ui.session_events[1:] for w in row))
+        self.assertEqual(ui.session_peers[0][1]["text"], "00:01:01")
+        self.assertEqual(ui.session_peers[0][-1]["fg"], panel.RED)
+        self.assertIn("session", report)
+        ui.update({}, {}, (record(),), "")
+        self.assertIn("In attesa", ui.session_label["text"])
+        self.assertIn("Nessun evento", ui.session_events[0][1]["text"])
+        self.assertTrue(all(w["text"] == "—" for row in ui.session_peers for w in row[1:]))
+        self.assertEqual(ui.session_peers[0][-1]["fg"], panel.DIM)
+
+    def test_session_keeps_prior_percentiles_when_current_ping_is_absent(self):
+        data = [None, dict(occupied=True, seconds=-1, now=0, p95=110, median=75, samples=10)]
+        rows = list(panel._session_rows(data))
+        self.assertEqual(rows[1], ("2    Occupato", "—", "—", "75 ms", "110 ms", "—", "10", "—"))
+        self.assertEqual(list(panel._session_rows(None)), list(panel._session_rows([False])))
+        self.assertEqual(panel._session_events(None), panel._session_events([None, ""]))
 
     def test_match_tab_uses_the_validated_totals_not_the_history_or_the_host(self):
         ui = self.dashboard()

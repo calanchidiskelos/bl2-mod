@@ -110,7 +110,7 @@ def _loaded_ai(world):
     return count if monotonic_ns() < deadline else None
 
 
-def _player_metrics(pc, world, pacing=None):
+def _player_metrics(pc, world, pacing=None, seats=None):
     """Do not infer players or latency from stale replication slots during travel."""
     game = getattr(world, "Game", None)
     if (getattr(pc, "bReturningToMenu", False) or len(getattr(world, "PreparingLevelNames", ()))
@@ -156,7 +156,7 @@ def _player_metrics(pc, world, pacing=None):
         return {}
     metrics = {"players": count}
     if pacing is not None and host_id is not None and len(readings)<=4:
-        metrics["pings"] = pacing.peers(readings)
+        metrics["pings"] = pacing.peers(readings,seats) if seats is not None else pacing.peers(readings)
         try:
             count_active = active_guests(host,world,members)
             if count_active is not None:
@@ -169,13 +169,13 @@ def _player_metrics(pc, world, pacing=None):
     return metrics
 
 
-def performance_context(pc, pacing=None):
+def performance_context(pc, pacing=None, seats=None):
     """Sample independent, anonymous counters on the game thread only."""
     metrics = {}
     world = None
     try:
         world = pc.WorldInfo
-        metrics.update(_player_metrics(pc, world, pacing))
+        metrics.update(_player_metrics(pc, world, pacing, seats))
     except Exception:
         pass
     if pacing is not None and "pings" not in metrics:
@@ -191,9 +191,82 @@ def performance_context(pc, pacing=None):
     return metrics
 
 
+class Presence:
+    """Four local seats. Only anonymous generations and ping leave this process."""
+    def __init__(self):
+        self.map = self.serial = self.refreshed = 0
+        self.zone = self.update = None
+        self.slots = [None]*4
+        self.tags = {}
+        self.cooldown = self.sample_at = 0.
+        self.packet = None
+
+    def read(self,pc,zone,members,now,network,controller):
+        host = pc.PlayerReplicationInfo
+        level = pc.WorldInfo.CommittedPersistentLevel
+        key = (zone,lobby._addr(level))
+        if not key[1] or not 1<=len(members)<=5 or host not in members:
+            return
+        guests = {lobby._addr(p):p for p in members if p!=host}
+        if not all(guests) or len(guests)!=len(members)-1:
+            return
+        changed = key!=self.zone
+        if changed:
+            self.map += 1
+            self.zone = key
+            self.slots,self.tags = [None]*4,{}
+            self.update = None
+        else:
+            if self.tags.keys()==guests.keys() and now<self.sample_at:
+                return self.packet
+            # A confirmed departure may leave a stale vacancy in the browser.
+            # Coalesce several changes before requesting a native refresh.
+            if self.tags.keys()-guests.keys():
+                self.update = (now+5.,now+45.)
+            elif self.update and self.tags.keys()!=guests.keys():
+                self.update = (now+5.,self.update[1])
+        self.packet = None
+        self.sample_at = now+2.
+        self.slots = [k if k in guests else None for k in self.slots]
+        self.tags = {k:v for k,v in self.tags.items() if k in guests}
+        for address in guests:
+            if address not in self.tags:
+                self.serial += 1
+                self.tags[address] = self.serial
+                self.slots[self.slots.index(None)] = address
+        readings = []
+        for address in self.slots:
+            try:
+                ping = guests[address].Ping if address else 0
+            except Exception:
+                ping = 0
+            readings.extend((self.tags.get(address,0),4*ping if type(ping) is int and 0<ping<=255 else 0))
+        try:
+            game = pc.WorldInfo.Game
+            valid = (pc.WorldInfo.NetMode==2 and game.MaxPlayers==5 and game.MaxPlayersAllowed>=5
+                     and host.Team.TeamIndex==2 and all(p.Team.TeamIndex==0 for p in guests.values()))
+        except Exception:
+            valid = False
+        if self.update and now>self.update[1]:
+            self.update = None
+        if (self.update and valid and now>=max(self.cooldown,self.update[0]) and
+                network in ("Pubblica online","Solo amici online") and controller is not None):
+            self.update = None
+            self.cooldown = now+30.
+            try:
+                # No writes to advertised mode, open-seat counters or teams.
+                if controller.refresh_vacancies(pc,members):
+                    self.refreshed += 1
+            except Exception:
+                pass
+        self.packet = (self.map,int(valid),self.refreshed,*readings)
+        return self.packet
+
+
 class Session:
     def __init__(self, runtime, bind, client):
         self.runtime, self.bind, self.client = runtime, bind, client
+        self.presence = Presence()
         self.front = server_frontend.Frontend()
         self.title = server_frontend.TitleScreen()
         self.until, self.poll = monotonic()+45, 0.
@@ -496,7 +569,8 @@ class Session:
             return "Attendo la conferma del personaggio caricato. Verifica il salvataggio in BL2."
         members = lobby._members(pc)
         count = len(members)
-        if count != world.Game.NumPlayers or any(p.bIsSaving for p in members) or world.Game.TravelCountdownTime:
+        if (count != world.Game.NumPlayers or any(p.bIsSaving for p in members)
+                or world.Game.TravelCountdownTime or getattr(world.Game,"TravelPostCountdownTime",0)):
             self.candidate = None
             return "Partita in transizione. Attendo la fine del salvataggio o del viaggio."
         if self.pending and now >= self.deadline:
@@ -571,6 +645,12 @@ class Session:
             network = server_frontend.live_mode(pc)
             next_network = now+5
         self.client.network, self.next_network = network, next_network
+        if hasattr(self.client,"presence"):
+            try:
+                self.client.presence = self.presence.read(pc,zone,members,now,network,
+                    getattr(self.runtime,"lobby",None) if idle and not off else None)
+            except Exception:
+                self.client.presence = None
         return prefix+roster+" in partita. "+status+self.distance
 
     def tick(self, get_pc, idle):
@@ -594,6 +674,8 @@ class Session:
             return not self.started
         if not self.started:
             self.observe()
+        if hasattr(self.client,"presence"):
+            self.client.presence = None
         if self.problem:
             self.client.network = ""
             self.client.publish(self.problem)

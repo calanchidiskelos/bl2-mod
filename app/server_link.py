@@ -123,12 +123,26 @@ def _public(folder,expected):
     return _hash(expected) and record.get("save")==expected and record.get("public_online") is True
 
 
+def seats(packet):
+    """A map generation, two status counters and four anonymous seat/ping pairs."""
+    if (type(packet) not in (tuple,list) or len(packet)!=11
+            or any(type(n) is not int or not 0<=n<2**31 for n in packet)
+            or not packet[0] or packet[1]>1):
+        return None
+    keys = [n for n in packet[3::2] if n]
+    if (len(set(keys))!=len(keys) or any(p>1020 or p%4 or (not k and p)
+            for k,p in zip(packet[3::2],packet[4::2]))):
+        return None
+    return tuple(packet)
+
+
 class Control:
     def __init__(self):
         self.lock = RLock()
         self.token = self.shown = ""
         self.folder = None
         self.metrics = None
+        self.presence = None
         self.network = ""
 
     def start(self, pid):
@@ -147,6 +161,7 @@ class Control:
                 raise
             self.folder, self.token, self.shown = folder, token, ""
             self.network = ""
+            self.presence = None
             self.started_at = monotonic()
             self.received = False
 
@@ -154,6 +169,7 @@ class Control:
         with self.lock:
             token, self.token, self.shown = self.token, "", ""
             self.network = ""
+            self.presence = None
             if token:
                 _close(self.handle)
             if token and _get(self.folder, "session.json").get("token") == token:
@@ -205,12 +221,16 @@ class Control:
         with self.lock:
             self.shown = ""
             self.metrics = None
+            self.presence = None
             info = self._active()
             self.network = info.get("network") if info.get("network") in _ONLINE else ""
             msg = info.get("message", "")
             if type(msg) is str and msg and len(msg) <= 360 and msg.isprintable():
                 self.received = True
                 self.metrics = info.get("metrics")
+                packet = seats(info.get("seats"))
+                if packet:
+                    self.presence = (info["time"],packet)
                 self.shown = info.get("candidate", "")
                 return msg
             if self.token and not self.received and monotonic() - self.started_at < 30:
@@ -241,6 +261,7 @@ class Client:
         self.written = 0.
         self._write_conflicts = 0
         self.metrics = None
+        self.presence = None
         self._signal = Condition() if background else None
         self._pending = self._writer = None
         self._failed = self._closed = False
@@ -283,6 +304,8 @@ class Client:
         extra = {}
         if self.network in _ONLINE:
             extra["network"] = self.network
+        if self.presence is not None:
+            extra["seats"] = self.presence
         if type(self.metrics) is dict:
             # Nested data is owned by a completed immutable sample. Avoid
             # serializing the same report on every game-thread heartbeat.
@@ -328,12 +351,16 @@ class Client:
                 return
             if not self._write_conflicts and (text, candidate) == self.last and now - self.written < 3:
                 return
+            if "seats" in extra and not seats(extra["seats"]):
+                del extra["seats"]
             if "metrics" in extra:
                 try:
                     metrics = extra["metrics"]
                     size = len(json.dumps(metrics,allow_nan=False))
                     envelope = dict(format=_RECORD,token=self.token,time=now,message=text,
                                     candidate=candidate,network=extra.get("network",""))
+                    if "seats" in extra:
+                        envelope["seats"] = extra["seats"]
                     base = len(json.dumps(envelope,ensure_ascii=False).encode("utf-8"))
                     budget = min(_METRICS_LIMIT,_STATE_LIMIT-base-16)
                     if size>budget and type(metrics.get("stats")) is dict:

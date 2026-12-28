@@ -43,6 +43,66 @@ def load_bridge():
     return module
 
 
+class CombatLoadTests(unittest.TestCase):
+    def setUp(self):
+        self.module = module = load_bridge()
+        self.clock = 0
+        module.monotonic_ns = lambda:self.clock
+        self.frames = module._HostFrames()
+        state = Record(role="host",hosting=True,farm_warning="")
+        self.server = Record(started=True,zone="Frost_P",last=state,candidate=None,problem="")
+        self.frames.sample(self.server,False)
+
+    def frame(self,*,death=False,drop=0,collect=0):
+        f = self.frames
+        f.window.deaths += int(death)
+        self.clock += 16_000_000
+        f.section(self.clock-collect,"raccolta")
+        f.drop(self.clock-drop)
+        f.sample(self.server,False)
+        return f.pacing.loot_level
+
+    def test_repeated_cost_after_kill_only_eases_loot_temporarily(self):
+        self.assertEqual(self.frame(death=True,drop=4_000_000),0)
+        self.assertEqual(self.frame(collect=2_500_000),1)
+        self.assertEqual(self.frames.pacing.level,0)
+        self.assertEqual(self.frame(death=True,drop=7_000_000),1)
+        for _ in range(93):
+            self.assertEqual(self.frame(),1)
+        self.assertEqual(self.frame(),0)
+
+    def test_no_spurious_slowdown_from_idle_scans_single_stall_or_previous_map(self):
+        for _ in range(4):
+            self.assertEqual(self.frame(collect=4_000_000),0)
+        self.assertEqual(self.frame(death=True,drop=8_000_000),0)
+        for _ in range(48):
+            self.assertEqual(self.frame(),0)
+        self.assertEqual(self.frame(collect=2_500_000),0)
+        self.assertEqual(self.frame(drop=3_500_000),1)
+        self.server.zone = "Next_P"
+        self.assertEqual(self.frame(),0)
+        self.assertEqual(self.frame(drop=5_000_000),0)
+
+    def test_next_render_uses_cheap_loot_turn_and_resets_after_host_loss(self):
+        class Worker:
+            def pump_drops(self,pc,sdk,level):
+                self.received = level
+                return 0,""
+        worker = Worker()
+        bridge = self.module.Bridge(worker,Record(),object(),None,None)
+        bridge._frames = self.frames
+        bridge._tick = lambda *_:None
+        bridge.server = self.server
+        self.frame(death=True,drop=4_000_000)
+        self.frame(collect=3_000_000)
+        self.clock += 16_000_000
+        bridge._frame(None,None)
+        self.assertEqual((worker.received,worker.loot_pressure,worker.pressure),(1,1,0))
+        self.server.last.hosting = False
+        bridge._frame(None,None)
+        self.assertEqual((worker.loot_pressure,worker.pressure),(0,0))
+
+
 class BridgeTests(unittest.TestCase):
     def setUp(self):
         module = load_bridge()

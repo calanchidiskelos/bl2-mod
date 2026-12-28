@@ -16,6 +16,7 @@ import game_install
 import server_background
 import server_link
 import server_watch
+import server_network
 import performance_panel
 import server_performance
 import telegram_panel
@@ -75,7 +76,8 @@ def _run(job, previous, stop, link, events):
             info = game_install.inspect()
         elif job == "watch" and info["state"] == "current" and not stop.is_set():
             exe = Path(info["path"]) / "Binaries/Win32/Borderlands2.exe"
-            server_watch.watch(exe, stop, log, on_started=started, on_ended=ended, window=(1024, 576))
+            server_watch.watch(exe, stop, log, on_started=started, on_ended=ended, window=(1024, 576),
+                               light=True, on_crash=lambda code: events.put(("crash",code)))
             info = game_install.inspect()
     except Exception as exc:
         text = str(exc) if isinstance(exc, ValueError) else _INVALID
@@ -101,6 +103,7 @@ class Server:
         self.telegram = telegram_service.Service(self.write)
         self.telegram_panel = telegram_panel.Panel(root, self.telegram)
         self.performance = server_performance.Monitor()
+        self.sessions = server_network.Network()
         self.performance_panel = performance_panel.Panel(root)
         root.title(f"BL2 Mod Server  ·  {VERSION}")
         root.configure(bg=BG)
@@ -344,7 +347,17 @@ class Server:
         try:
             details = self.performance.poll(self.pid, self.link.metrics if self.pid and bound is not None else None)
             report = details[1]
-            self.performance_panel.update(*details)
+            visible = report
+            if getattr(self,"sessions",None) is not None:
+                try:
+                    presence = self.link.presence if bound is True and network else None
+                    session = self.sessions.poll(self.pid,presence,network)
+                    visible = dict(report,session=session)
+                except Exception:
+                    if not getattr(self,"_network_error",False):
+                        self._network_error = True
+                        self.write("Dati della sessione non disponibili. Host ancora monitorato.")
+            self.performance_panel.update(details[0],visible,*details[2:])
         except Exception:
             if not getattr(self,"_performance_error",False):
                 self._performance_error = True
@@ -374,6 +387,8 @@ class Server:
                 self.telegram.observe(kind, value)
             if kind == "log":
                 self.write(value)
+            elif kind == "crash":
+                self.sessions.crash(value)
             elif kind == "session":
                 self.pid = value
                 if value and not self.stop.is_set() and not self.closing:

@@ -265,7 +265,7 @@ class Runtime:
         self._next_tick = 0.
         self._cycles = deque(maxlen=32)
         self._scans = deque(maxlen=32)
-        self.pressure = 0
+        self.pressure = self.loot_pressure = 0
         self._last = self._result = None
         self._worker = Thread(target=self._run,name="BL2 Mod",daemon=True)
         self._worker.start()
@@ -615,11 +615,12 @@ class Runtime:
             # One small batch on the game thread. No full garbage collection
             # or walk of the map. A busy worker may be switching identities.
             now = monotonic()
+            pressure = max(self.pressure,self.loot_pressure)
             if now>=self._next_prune and not (self.skip_sweep_at and abs(now-self.skip_sweep_at)<.75):
                 # Keep cleanup on the game thread for weak game references.
                 # Under pressure separate the sweeps, still completing all
                 # three every four seconds. Never invoke the engine GC.
-                stage = self._prune_stage if self.pressure else -1
+                stage = self._prune_stage if pressure else -1
                 if stage in (-1,0):
                     self._containers.prune(now)
                 if stage in (-1,1):
@@ -628,7 +629,7 @@ class Runtime:
                     self._enemy_drops.prune(self._active_drops())
                 self._prune_stage = (stage+1)%3
                 self._next_prune = now+(4. if stage<0 else 4./3)
-            self._containers.pressure = self.pressure
+            self._containers.pressure = pressure
             return self._containers.update(get_pc,self._collect_for)
 
     def ammo_reserve(self):
@@ -942,6 +943,14 @@ class Runtime:
         # parallel with the game, so do not add this time to the frame cost.
         return max((ms for end,ms in tuple(self._cycles) if end>=since),default=None)
 
+    def _discovery_pressure(self,now):
+        # Only discovery is optional. Never feed worker latency back into
+        # frame pressure, spawn grants, command timeouts or save intervals.
+        recent = [ms for end,ms in tuple(self._cycles)[-3:] if 0<=now-end<=6.]
+        if sum(ms>=210 for ms in recent)>=2:
+            return 2
+        return int(any(ms>=190 for ms in recent))
+
     def _monitor(self):
         c = self._core
         if not self._monitoring() or monotonic()<self._next_tick:
@@ -984,6 +993,9 @@ class Runtime:
             if enemies is not None and hasattr(type(enemies),"set_pressure"):
                 try:
                     enemies.set_pressure(self.pressure)
+                    if hasattr(type(enemies),"set_discovery"):
+                        enemies.set_discovery(max(self._discovery_pressure(started),self.loot_pressure),
+                                              self._queue.empty)
                     if hasattr(type(enemies),"set_party"):
                         snapshot = self._active_guests
                         count = snapshot[1] if snapshot and 0<=monotonic()-snapshot[0]<=15 else None

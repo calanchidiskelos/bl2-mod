@@ -257,7 +257,7 @@ def _minimize_steam(win, steam, steam_pid):
         return False
 
 
-def _launch(steam, *, window=None):
+def _launch(steam, *, window=None, graphics=()):
     # Steam owns the game process. This short-lived client just dispatches the request.
     # Skip only the pre-menu reels on monitored launches. -NoMovies would affect story scenes.
     args = [str(steam), "-applaunch", "49520", "-NoLauncher", "-NoStartupMovies"]
@@ -265,6 +265,7 @@ def _launch(steam, *, window=None):
         _check_window(window)
         width, height = window
         args.extend(("-Windowed", f"-ResX={width}", f"-ResY={height}", "-NoSplash"))
+        args.extend(graphics)
     return subprocess.Popen(args,
                             cwd=steam.parent, stdin=subprocess.DEVNULL,
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
@@ -381,7 +382,7 @@ def _save_crash(exe, pid, code, started):
     return name
 
 
-def _observe(win, game, pid, stop, log, on_started, on_ended, exe, started):
+def _observe(win, game, pid, stop, log, on_started, on_ended, exe, started, on_crash=None):
     try:
         _notify(on_started, pid)
         log("BL2 in esecuzione. Attendi la conferma della partita nel Monitor.")
@@ -389,6 +390,11 @@ def _observe(win, game, pid, stop, log, on_started, on_ended, exe, started):
             code = win.exit_code(game)
             if code is not None:
                 if code in _CRASHES:
+                    if on_crash is not None:
+                        try:
+                            on_crash(code)
+                        except Exception:
+                            pass
                     if code==0xC0000409:
                         log(_FAST_FAIL)
                     try:
@@ -404,7 +410,7 @@ def _observe(win, game, pid, stop, log, on_started, on_ended, exe, started):
         _notify(on_ended)
 
 
-def _run(win, exe, stop, log, on_started, on_ended, *, window=None):
+def _run(win, exe, stop, log, on_started, on_ended, *, window=None, on_crash=None, light=False):
     games, clients = win.processes()
     _require(not games, _GAME_OPEN)
     _require(len(clients) == 1, _NO_STEAM)
@@ -420,7 +426,19 @@ def _run(win, exe, stop, log, on_started, on_ended, *, window=None):
             if stop.is_set():
                 break
             started = monotonic()
-            request = _launch(steam) if window is None else _launch(steam, window=window)
+            graphics = ()
+            if light and window is not None:
+                try:
+                    import server_graphics
+                    graphics = server_graphics.launch_args(log)
+                except Exception:
+                    log("Profilo grafico non disponibile. Uso la finestra predefinita.")
+            if stop.is_set():
+                break
+            if graphics:
+                request = _launch(steam, window=window, graphics=graphics)
+            else:
+                request = _launch(steam) if window is None else _launch(steam, window=window)
             log("Avvio di Borderlands 2 richiesto a Steam.")
             pid = _wait_for_game(win, stop, client, request)
             if pid is None or stop.is_set():
@@ -430,13 +448,21 @@ def _run(win, exe, stop, log, on_started, on_ended, *, window=None):
                     break
                 if window is not None and not retries and _minimize_steam(win,steam,clients[0]):
                     log("Steam ridotto a icona. Puoi riaprirlo dalla barra delle applicazioni.")
-                code = _observe(win, game, pid, stop, log, on_started, on_ended, exe, started)
+                code = _observe(win, game, pid, stop, log, on_started, on_ended, exe, started, on_crash)
             if stop.is_set():
                 break
             if code == 0:
                 log("BL2 chiuso normalmente. Monitoraggio terminato.")
                 return
             _require(code in _CRASHES, f"Uscita di BL2 non riconosciuta (0x{code:08X}). Nessun riavvio.")
+            # After one uninterrupted hour, a later crash begins a new series.
+            # Never restart an open process, a normal exit or an unknown failure.
+            uptime = monotonic()-started
+            if retries and uptime>=3600:
+                retries = 0
+            if graphics and uptime<90:
+                light = False
+                log("Arresto in avvio. Riprovo con il profilo grafico precedente.")
             _require(retries < len(_BACKOFF), "Raggiunto il limite di riavvii. Controlla BL2.")
             delay = _BACKOFF[retries]
             retries += 1
@@ -446,7 +472,7 @@ def _run(win, exe, stop, log, on_started, on_ended, *, window=None):
     log(_STOPPED)
 
 
-def watch(exe, stop, log, *, on_started=None, on_ended=None, window=None):
+def watch(exe, stop, log, *, on_started=None, on_ended=None, window=None, on_crash=None, light=False):
     """Run on a worker thread. Return True on stop/clean exit, False on refusal.
 
     stop is a threading.Event. log(text), on_started(pid), on_ended() run on
@@ -462,7 +488,8 @@ def watch(exe, stop, log, *, on_started=None, on_ended=None, window=None):
         _check_window(window)
         win = _Windows()
         with win.lock():
-            _run(win, Path(exe), stop, log, on_started, on_ended, window=window)
+            _run(win, Path(exe), stop, log, on_started, on_ended, window=window,
+                 on_crash=on_crash,light=light)
         return True
     except _Refused as exc:
         log(str(exc))

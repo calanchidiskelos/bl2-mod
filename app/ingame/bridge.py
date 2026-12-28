@@ -58,6 +58,8 @@ class _HostFrames:
         if started is not None and self.start is not None:
             now = monotonic_ns()
             self.window.section(kind, now-started)
+            if kind=="raccolta":
+                self.pickup_ns += max(0,now-started)
             if now-started>self.longest_ns:
                 self.longest_ns,self.longest = now-started,kind
             return now
@@ -95,6 +97,10 @@ class _HostFrames:
                 self.frames += 1
                 self.window.record(gap)
                 self.pacing.observe(gap)
+                self.pacing.observe_loot(now,self.window.deaths!=self._seen_deaths,
+                                         self.drop_ns,self.pickup_ns)
+                self._seen_deaths = self.window.deaths
+                self.pickup_ns = 0
                 self.ai_total += self.ai_pending
                 self.ai_peak = max(self.ai_peak,self.ai_pending)
                 if gap>self.peak:
@@ -141,6 +147,7 @@ class _HostFrames:
             self.ai_pending = self.ai_total = self.ai_peak = self.ai_slow = 0
             self.pending_ns = self.service_ns = self.service_peak = 0
             self.drop_ns = self.drop_peak = 0
+            self.pickup_ns = self._seen_deaths = 0
             self.longest_ns,self.longest = 0,""
         self.last = now
         return self.note
@@ -610,7 +617,9 @@ class Bridge:
         # Piggyback on the next ordinary heartbeat. No new file writes here.
         from .server_mode import performance_context
         start = monotonic_ns()
-        report.update(performance_context(self._pc(), self._frames.pacing))
+        presence = getattr(self.server,"presence",None)
+        seats = getattr(presence,"slots",None)
+        report.update(performance_context(self._pc(), self._frames.pacing, seats))
         since = report["end"]-report["seconds"]
         report["worker_ms"] = self.runtime.worker_peak(since)
         report.update(self.runtime.scan_metrics(since))
@@ -637,7 +646,7 @@ class Bridge:
             start = monotonic_ns() if self._frames.start is not None else None
             try:
                 pending, note = self.guard.call("bonus",self.runtime.pump_drops,
-                                               self._pc,self.sdk,self._frames.pacing.level) or (0,None)
+                                               self._pc,self.sdk,self._frames.pacing.loot_level) or (0,None)
                 self._frames.window.pending = max(self._frames.window.pending,pending)
                 if note:
                     self.log.warning("BL2 Mod | Bottino nemici | "+note)
@@ -655,6 +664,7 @@ class Bridge:
                                                    and self._frames.report is None):
                     self.runtime._active_guests = None
                 self.runtime.pressure = self._frames.pacing.level
+                self.runtime.loot_pressure = self._frames.pacing.loot_level
                 self.runtime.skip_sweep_at = self._frames.pacing.avoid
                 if self._frames.report and self.sdk is not None:
                     self._performance(self._frames.report)
@@ -664,6 +674,7 @@ class Bridge:
                 self._frames = _HostFrames()
                 self.runtime._active_guests = None
                 self.runtime.pressure = 0
+                self.runtime.loot_pressure = 0
                 self.runtime.skip_sweep_at = 0.
                 self._frames.observe_ai = observe_ai
                 self.menu.host_frames = ""
@@ -956,7 +967,7 @@ class Bridge:
             mark = self._frames.section(mark,"dialoghi")
             # Yield one service turn at most. Never defer chat, revives,
             # team changes, travel or the native pickup callbacks.
-            limit = (3_500_000,2_500_000,1_500_000)[self._frames.pacing.level]
+            limit = (3_500_000,2_500_000,1_500_000)[self._frames.pacing.loot_level]
             if not self._deferred_loot and started is not None and mark-started>=limit:
                 self._deferred_loot = True
             else:

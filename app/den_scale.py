@@ -491,6 +491,8 @@ class DenScale:
         self._records = {}
         self._scan_at = 0.
         self._scan_until = None
+        self._discovery_load = 0
+        self._queue_empty = None
         self._last_slot = None
         self._metrics = (0, 0.)
         self._playing = None
@@ -538,6 +540,14 @@ class DenScale:
         if type(level) is not int or not 0 <= level < len(_SLOT_DELAYS):
             raise ValueError("Livello di carico non valido.")
         self._pressure = level
+
+    def set_discovery(self,level,queue_empty):
+        """Throttle only new den discovery on the serialized in-game worker."""
+        if self._fixed:
+            if type(level) is not int or not 0<=level<=2 or not callable(queue_empty):
+                raise ValueError("Ritmo di ricerca non valido.")
+            self._discovery_load = level
+            self._queue_empty = queue_empty
 
     def metrics(self):
         """Immutable snapshot of waiting full groups and discovery time in ms."""
@@ -600,10 +610,16 @@ class DenScale:
             self._scan_until = s.count
             self._scan_at = started + _RESCAN
         end = min(self._scan_until, s.count)
-        level = self._pressure
+        level = max(self._pressure,self._discovery_load)
         deadline = started + _DISCOVERY_SECONDS[level]
-        for _ in range(_DISCOVERY_BLOCKS[level]):
-            first = max(0, end - _BLOCK)
+        # Shorter pages at high cost bound single-page overshoot. Check for
+        # requests between pages, never halfway through a group or an edit.
+        width = max(1,_BLOCK >> self._discovery_load)
+        # Retain the same hard object cap per level even on cheap pages.
+        for _ in range(_DISCOVERY_BLOCKS[level]*_BLOCK//width):
+            if self._queue_empty is not None and not self._queue_empty():
+                break
+            first = max(0,end-width)
             yield from objects.instances(s, _DEN, window=(first, end))
             self._scan_until = end = first or None
             if end is None or monotonic() >= deadline:

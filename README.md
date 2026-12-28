@@ -2,13 +2,30 @@
 
 Menu interno sperimentale per **Borderlands 2 su Steam, Windows, build 9218157**. Sul PC che ospita la partita usa **BL2 Mod Server 0.8.46**. Per l’installazione standard sul PC di gioco resta disponibile la **0.8.11**. Le due versioni hanno strumenti di aggiornamento separati.
 
-## SDK BL2 Mod · anteprima 0.9.5
+## SDK BL2 Mod · anteprima 0.9.6
 
-Il Monitor 0.9.5 richiede **cinque posti totali**, con quattro ospiti nella squadra principale e l’host in una squadra separata. La versione stabile servita dall’Updater resta la 0.8.46. Le indicazioni sul profilo a cinque posti e sul driver si riferiscono all’anteprima.
+Il Monitor 0.9.6 richiede **cinque posti totali**, con quattro ospiti nella squadra principale e l’host in una squadra separata. La versione stabile servita dall’Updater resta la 0.8.46. Le indicazioni sul profilo a cinque posti e sul driver si riferiscono all’anteprima.
 
 Il [driver nativo](native/SDK.md) gestisce le registrazioni delle mod e la consegna ai gestori. UnrealSDK fornisce ancora le chiamate sincrone del motore, la console interna e gli oggetti di gioco. Per abilitare il driver sul server, estrai la [console 0.3.0](native/README.md) in `%LOCALAPPDATA%\Programs\BL2 Mod\Indipendente\0.3.0` prima di avviare il gioco. Il server controlla l’hash della DLL a 32 bit. Se manca o non è valida, conserva il collegamento precedente. Cerca **Driver nativo 1 attivo** nel registro di gioco per verificare il caricamento.
 
 **Verifica.cmd** controlla le registrazioni fuori dalla partita. **Collegamento.cmd** confronta il profilo attivo con quello a cinque posti e controlla i nomi delle funzioni dichiarate dal gioco in sola lettura. La presenza di una funzione non certifica la consegna dell’evento. I moduli attivi della console senza UnrealSDK richiedono una sessione separata con al massimo quattro partecipanti.
+
+### Novità della 0.9.6
+
+**Prestazioni → Sessione.** Il Monitor gestisce i quattro posti degli ospiti e il recupero dell’host. BL2 continua a sincronizzare la partita. Gli ospiti possono usare il gioco originale. Il servizio usa il collegamento locale già attivo, senza aprire porte o inviare dati a nuovi servizi.
+
+Per ogni posto occupato la scheda mostra durata osservata, ultimo ping, mediana, P95, variazione assoluta e numero di campioni. Il P95 è il valore entro cui ricade almeno il 95% delle letture. La finestra comprende al massimo 60 misure negli ultimi 3 minuti. Le letture arrivano normalmente ogni 3 secondi. La scheda **Rete e mod** mantiene il proprio intervallo di 10 secondi. Un valore mancante resta distinto da un posto libero. La variazione del ping non misura la perdita di pacchetti.
+
+- Con meno di tre misure valide la qualità è ancora in osservazione. Tre ping di almeno 150 ms fra gli ultimi cinque indicano **Ping alto**. Due variazioni di almeno 40 ms fra le ultime cinque letture indicano **Variabile**.
+- Il Monitor conferma un posto libero su due letture separate da almeno due secondi. Il cambio di occupante azzera le misure del posto. Il cambio mappa, una pausa nei dati oltre 10 secondi o un riavvio azzerano il confronto tra ospiti. Le durate ripartono dalla nuova osservazione.
+- Dopo un’uscita il server attende almeno 5 secondi di stabilità e può chiedere a BL2 di aggiornare i posti disponibili. Controlla la modalità online, l’identità della sessione, i limiti, le squadre e la fine di salvataggi e viaggi. Al massimo una richiesta ogni 30 secondi. La visibilità effettiva nella ricerca dipende anche dal servizio di gioco e dai filtri degli ospiti.
+- Il registro locale `%LOCALAPPDATA%\BL2 Mod\Server\sessioni.log` conserva gli eventi anonimi in due file da circa 256 KiB. La sola scomparsa di un ospite non permette di distinguere un abbandono volontario da una disconnessione. Un arresto riconosciuto dell’host viene annotato separatamente con il codice di uscita.
+
+**Recupero.** Dopo un arresto riconosciuto, il Monitor riavvia BL2 tramite Steam e verifica nuovamente la sessione. Dopo un’ora di esecuzione continua si rinnova il limite di tre tentativi. La partita riprende dal salvataggio abbinato. Gli ospiti devono rientrare. Una chiusura normale, un problema di ping o dati scaduti non fanno terminare o riavviare una partita.
+
+**Fluidità.** La ricerca di nuovi gruppi di nemici passa gradualmente da 75 a 50 e 25 ms per ciclo quando i controlli in background rallentano. Sono obiettivi di tempo, il blocco in corso può richiedere più tempo. Dopo più picchi misurati nella generazione o raccolta del bottino la mod distribuisce temporaneamente il lavoro su più fotogrammi. Restano i moltiplicatori ×2, i controlli dei gruppi esistenti, i comandi e le protezioni delle missioni.
+
+**Grafica dell’host.** All’avvio dal Monitor viene richiesta una copia leggera di WillowEngine.ini in `%LOCALAPPDATA%\BL2ModHost\MonitorEngine.ini`. Restano la finestra 1024×576 in background, il limite di 60 FPS, audio e interfaccia. La mod riduce fra l’altro ombre ed effetti ottici. Il gioco continua a richiedere una GPU compatibile. Il Monitor lascia intatto il file personale. Se la copia non è sicura o dopo un arresto riconosciuto entro i primi 90 secondi, usa la configurazione abituale per il successivo avvio. La richiesta del profilo non certifica da sola l’applicazione di ciascun effetto da parte del gioco.
 
 ### Novità della 0.9.5
 
@@ -53,7 +70,7 @@ Lo stato **OK** indica che il controllo periodico ha risposto senza eccezioni. C
 
 ### Prestazioni in cooperativa
 
-Nell’anteprima 0.9.5 apri **Prestazioni** per confrontare gli ultimi campioni. Il grafico mostra FPS, massimi e P99. Il P99 è la durata entro cui si è concluso il 99% dei fotogrammi, arrotondata al mezzo millisecondo superiore. **Rete e mod** mostra il ping per posto anonimo e la differenza assoluta rispetto al campione precedente. Il trattino indica una misura assente. La variazione tra due letture non misura la perdita di pacchetti. I nomi degli ospiti e gli indirizzi restano fuori dal registro.
+Nell’anteprima 0.9.6 apri **Prestazioni** per confrontare gli ultimi campioni. Il grafico mostra FPS, massimi e P99. Il P99 è la durata entro cui si è concluso il 99% dei fotogrammi, arrotondata al mezzo millisecondo superiore. **Rete e mod** mostra il ping per posto anonimo e la differenza assoluta rispetto al campione precedente. Il trattino indica una misura assente. La variazione tra due letture non misura la perdita di pacchetti. I nomi degli ospiti e gli indirizzi restano fuori dal registro.
 
 Il server valuta il carico ogni secondo. Sotto 58 FPS o con almeno tre fotogrammi oltre 33 ms in un secondo riduce il lavoro differibile. Sotto 50 FPS o con almeno tre fotogrammi oltre 50 ms applica il livello più prudente. Attende due rilevazioni consecutive prima di salire e cinque per scendere di un livello. Le verifiche di accesso, le rianimazioni e i viaggi continuano. Il Monitor registra anche le pause da 1,5 secondi nella stessa mappa durante il campionamento, separandole dalle misure dei normali fotogrammi.
 
@@ -213,7 +230,7 @@ In **Strage di banditi**, se attivi il raduno dopo un ingresso rifiutato, BL2 Mo
 | 4 | ×2 | 2 |
 | 5 | ×2 | 2 |
 
-Il profilo Server 0.9.5 conta anche l’host. I moltiplicatori di nemici e bottino compatibili restano entrambi a ×2, indipendentemente dal numero di ospiti. Il gioco può già variare i valori di partenza. Se raddoppiano sia i nemici sia le risorse per ciascuno, si possono ottenere quattro volte le risorse complessive. Il totale comprende il rilascio normale. Il bonus di rarità per salute resta separato. Gli oggetti di missione sono esclusi.
+Il profilo Server 0.9.6 conta anche l’host. I moltiplicatori di nemici e bottino compatibili restano entrambi a ×2, indipendentemente dal numero di ospiti. Il gioco può già variare i valori di partenza. Se raddoppiano sia i nemici sia le risorse per ciascuno, si possono ottenere quattro volte le risorse complessive. Il totale comprende il rilascio normale. Il bonus di rarità per salute resta separato. Gli oggetti di missione sono esclusi.
 
 La mod applica il moltiplicatore agli incontri comuni riconosciuti, anche misti con Badass. Esclude boss, unici e incontri di missione riconosciuti. Il gioco può limitare i nemici simultanei, gli spazi delle casse e le rarità disponibili al livello corrente. Aumentare sia i nemici sia le estrazioni può generare molto bottino e ridurre le prestazioni.
 
