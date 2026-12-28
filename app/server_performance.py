@@ -19,9 +19,9 @@ _SECTIONS = ("teleport","lobby e viaggio","missioni e raduno","dialoghi",
              "raccolta","menu e rianimazione","grado duro","monitor","telemetria","bottino")
 
 
-_SERVICES = ("teleport","lobby","damage","travel","quest","gate","dialog","loot",
-             "revive","voice","rank","bonus")
+_SERVICES = server_link.SERVICE_FIELDS
 _TOTALS = server_link.STAT_FIELDS
+_HIT_FIELDS = ("events","applied","protected","flat","unknown","raw","hp","shield","ping","streak")
 _DEN_REASONS = ("Gruppo disabilitato", "Area esclusa", "Script o missione", "Gruppo speciale",
                 "Varianti non riconosciute", "Dati non verificati")
 
@@ -35,6 +35,29 @@ def _density(value):
     if (type(value) is list and len(value)==8 and
             all(type(n) is int and 0<=n<=65535 for n in value) and value[-1]<=1):
         return value[:]
+
+
+def _hits(value,players):
+    """Keep fixed seat order and distinguish unavailable readings from measured zeros."""
+    if (not players or type(value) is not list or len(value)!=5
+            or type(value[0]) is not int or value[0] not in (0,1)):
+        return
+    active = bool(value[0])
+    rows = []
+    for entry in value[1:]:
+        if entry is None:
+            rows.append(None)
+            continue
+        if (not active or type(entry) is not list or len(entry)!=len(_HIT_FIELDS)
+                or any(type(n) is not int or not 0<=n<2**31 for n in entry)):
+            return
+        row = dict(zip(_HIT_FIELDS,entry))
+        if (row["events"]>100000 or row["events"]!=sum(entry[1:5])
+                or row["ping"]>1020 or row["streak"]>row["flat"]):
+            return
+        rows.append(row)
+    if sum(row is not None for row in rows)<players:
+        return dict(active=active,rows=rows)
 
 
 def _validated(data,now):
@@ -81,6 +104,9 @@ def _validated(data,now):
                         or type(pair[1]) is int and 0<=pair[1]<=1020) for pair in pings)
             and sum(pair[0]>0 for pair in pings)<clean["players"]):
         clean["pings"] = [pair[:] for pair in pings]
+    hits = _hits(data.get("hits"),clean.get("players"))
+    if hits is not None:
+        clean["hits"] = hits
     if (type(data.get("playing")) is int and 0<=data["playing"]<=4
             and data["playing"]<clean.get("players",0)):
         clean["playing"] = data["playing"]
@@ -168,6 +194,19 @@ def _line(row):
         scan = "parziale" if pending else "completa"
         detail += f" · gruppi ×2 gestiti {groups} · scansione {scan} · esclusioni "
         detail += ", ".join(f"{name.lower()} {n}" for name,n in zip(_DEN_REASONS,counts))
+    if "hits" in row:
+        if not row["hits"]["active"]:
+            detail += " · Danni IA non disponibili"
+        for seat, hit in enumerate(row["hits"]["rows"],1):
+            if hit is None:
+                continue
+            ping = f"{hit['ping']} ms" if hit["ping"] else "—"
+            detail += (f" · Danni IA posto {seat} · eventi {hit['events']}, con calo {hit['applied']}, "
+                       f"protetti {hit['protected']}, senza calo {hit['flat']}, incerti {hit['unknown']}"
+                       f" · danno iniziale {hit['raw']}, vita persa {hit['hp']}, scudo perso {hit['shield']}"
+                       f" · ping {ping} · serie senza calo {hit['streak']}")
+            if hit["streak"]>=3:
+                detail += " da verificare"
     return (f"{row['time']} · {row['zone']} · {players} · IA {val('ai')} · "
             f"{val('fps')} FPS · max {val('peak_ms')} ms alle {row['peak_time']} · "
             f"oltre 100 ms {val('slow')} · controlli {val('mod_ms')} ms · bottino {val('drop_ms')} ms · "

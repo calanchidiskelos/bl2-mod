@@ -175,6 +175,32 @@ class ServerLinkTests(unittest.TestCase):
             self.assertEqual(self.control.status(),_LABEL)
             self.assertEqual(self.control.metrics["stats"],expected)
 
+    def test_short_cost_vector_rejects_bad_values_and_never_overwrites_named_data(self):
+        self.start()
+        for vector,expected in (([0,1.25,None,True,-1,60001,"guest",60000],
+                                 {"teleport":0,"lobby":1.25,"loot":60000}),
+                                ([1]*100,None),({"name":"guest"},None)):
+            link._put(self.folder,"state.json",token=self.control.token,time=self.clock.return_value,
+                      message=_LABEL,candidate=_A,metrics={"costs_v1":vector})
+            self.assertEqual(self.control.status(),_LABEL)
+            self.assertEqual(self.control.metrics.get("costs"),expected)
+            self.assertNotIn("costs_v1",self.control.metrics)
+        link._put(self.folder,"state.json",token=self.control.token,time=self.clock.return_value,
+                  message=_LABEL,candidate=_A,metrics={"costs_v1":[1],"costs":{"rank":3}})
+        self.assertEqual(self.control.status(),_LABEL)
+        self.assertEqual(self.control.metrics,{"costs":{"rank":3}})
+
+    def test_normal_damage_reports_keep_named_metrics_and_invalid_reports_keep_status(self):
+        self.start()
+        self.client.metrics = dict(stats={"kills":2},costs={"rank":1.25},hits=[1,[0]*10,None,None,None])
+        self.show()
+        self.assertEqual(json.loads(self.state.read_bytes())["metrics"],self.client.metrics)
+        for invalid in ({"hits":[float("nan")]},{"hits":["x"*3000],"stats":{"kills":2},"costs":{"rank":1}}):
+            self.clock.return_value += 3
+            self.client.metrics = invalid
+            self.show()
+            self.assertIsNone(self.control.metrics)
+
     def test_short_counter_vector_tolerates_absent_values_and_cannot_override_status(self):
         self.start()
         first,_,_,fourth = link.STAT_FIELDS[:4]

@@ -68,6 +68,60 @@ class PerformanceTests(unittest.TestCase):
                 with self.subTest(pos=pos, value=value):
                     self.assertEqual(perf._validated(dict(self.sample, dens=invalid), 100.), expected)
 
+    def test_damage_windows_preserve_anonymous_seats_and_record_only_sustained_streaks(self):
+        second = [10,4,1,3,2,1234,800,216,68,3]
+        fourth = [4,0,0,4,0,12,0,0,0,2]
+        data = dict(self.sample,players=3,hits=[1,None,second,None,fourth],
+                    slow=0,mod_ms=1.,ping_ms=68)
+        _,report,history,_ = self.monitor.poll(11,data)
+        second[0] = 0
+        self.assertIs(report["hits"]["active"],True)
+        seats = report["hits"]["rows"]
+        self.assertIsNone(seats[0])
+        self.assertIsNone(seats[2])
+        self.assertEqual(seats[1],dict(events=10,applied=4,protected=1,flat=3,unknown=2,
+                                       raw=1234,hp=800,shield=216,ping=68,streak=3))
+        self.assertEqual(seats[3]["streak"],2)
+        self.assertEqual(report["reason"],"Nessuna soglia superata.")
+        self.assertIn("Danni IA posto 2 · eventi 10, con calo 4, protetti 1, senza calo 3, incerti 2",history[-1])
+        self.assertIn("danno iniziale 1234, vita persa 800, scudo perso 216",history[-1])
+        self.assertIn("ping 68 ms · serie senza calo 3 da verificare",history[-1])
+        self.assertIn("Danni IA posto 4",history[-1])
+        self.assertIn("ping — · serie senza calo 2",history[-1])
+        self.assertEqual(history[-1].count("da verificare"),1)
+        self.assertEqual(perf.Monitor().history,history)
+
+    def test_damage_unavailable_differs_from_idle_and_from_older_hosts(self):
+        _,row,history,_ = self.monitor.poll(11,dict(self.sample,hits=[0,None,None,None,None]))
+        self.assertEqual(row["hits"],dict(active=False,rows=[None]*4))
+        self.assertIn("Danni IA non disponibili",history[-1])
+        _,row,_,_ = self.monitor.poll(12,dict(self.sample,hits=[1,[0]*10,None,None,None]))
+        self.assertEqual(row["hits"]["rows"][0]["events"],0)
+        self.assertIn("Danni IA posto 1 · eventi 0",history[-1])
+        self.monitor.poll(13,self.sample)
+        self.assertNotIn("Danni IA",history[-1])
+
+    def test_invalid_damage_observation_never_displaces_other_metrics(self):
+        expected = perf._validated(self.sample,100.)
+        def reject(hits):
+            self.assertEqual(perf._validated(dict(self.sample,hits=hits),100.),expected)
+        empty = [0]*10
+        for active in (True,False,None,1.,-1,2,"private"):
+            reject([active,None,None,None,None])
+        for invalid in (None,{},[1],[1]+[None]*5,[0,empty,None,None,None],[1,empty,None,None,empty]):
+            reject(invalid)
+        for bad in ("private",{},tuple(empty),empty[:-1],empty+[0],
+                    [1]+empty[1:], [100001,100001]+empty[2:], empty[:8]+[1021,0],empty[:9]+[1]):
+            reject([1,None,bad,None,None])
+        for index in range(10):
+            for invalid in (True,1.,-1,2**31,None,"private"):
+                bad = empty.copy()
+                bad[index] = invalid
+                reject([1,None,None,None,bad])
+        for count in (1,0,True,None):
+            data = dict(self.sample,players=count,hits=[1,None,None,None,empty])
+            self.assertNotIn("hits",perf._validated(data,100.))
+
     def test_density_preserves_partial_readings_measured_zero_and_absence_in_history(self):
         data = [7, 1, 2, 3, 4, 5, 6, 1]
         _, row, history, _ = self.monitor.poll(11, dict(self.sample, dens=data))
@@ -84,6 +138,8 @@ class PerformanceTests(unittest.TestCase):
         self.assertEqual(perf.Monitor().history, history)
 
     def test_large_counters_and_multibyte_status_preserve_complete_snapshot(self):
+        limit = 2**31-1
+        peak = [100000,25000,25000,25000,25000,limit,limit,limit,1020,25000]
         sample = dict(self.sample,zone="x"*80,end=10000000.12345679,peak_at=9999998.12345679,
                       seconds=11.999,peak_ms=1499.9,slow=120,fps=9999.9,mod_ms=59999.99,
                       drop_ms=59999.99,worker_ms=119999.99,players=5,ai=256,ping_ms=1020,
@@ -94,17 +150,19 @@ class PerformanceTests(unittest.TestCase):
                       pings=[[1020,1020]]*4,playing=4,fighting=4,hostiles=256,dens=[65535]*7+[1],
                       sections=dict.fromkeys(perf._SECTIONS,59999.99),
                       stats={key:2**31-1-i for i,key in enumerate(perf._TOTALS)},
+                      hits=[1]+[peak]*4,
                       costs=dict.fromkeys(perf._SERVICES,59999.99),
                       missing=["loot","enemies","chance","collect"],
                       faults=dict.fromkeys(perf._SERVICES,4),errors=2**31-1,recoveries=2**31-1)
         client = perf.server_link.Client(self.folder)
         client.metrics,client.network,client.token = sample,"Solo amici online","a"*32
-        limit = 2**31-1
         client.presence = (limit,1,limit,limit,1020,limit-1,1020,limit-2,1020,limit-3,1020)
         client.publish("\U0001f642"*360,"a"*64)
         blob = (self.folder/"state.json").read_bytes()
         self.assertLessEqual(len(blob),4096)
         self.assertIn("stats_v1",json.loads(blob)["metrics"])
+        self.assertIn("costs_v1",json.loads(blob)["metrics"])
+        self.assertEqual(perf.server_link.SERVICE_FIELDS,perf._SERVICES)
         state = perf.server_link._get(self.folder,"state.json")
         self.assertEqual(state["metrics"],sample)
         self.assertEqual(tuple(state["seats"]),client.presence)
@@ -114,6 +172,10 @@ class PerformanceTests(unittest.TestCase):
         self.assertLessEqual(len((history[-1]+"\n").encode("utf-8")),perf._LINE_LIMIT)
         self.assertIn("ospiti in lotta 4 · nemici attivi 256",history[-1])
         self.assertIn("gruppi ×2 gestiti 65535 · scansione parziale",history[-1])
+        self.assertEqual(row["hits"]["rows"][3]["hp"],limit)
+        self.assertEqual(row["costs"],sample["costs"])
+        self.assertEqual(history[-1].count("da verificare"),4)
+        self.assertEqual(perf.Monitor().history,history)
 
     def test_one_anonymous_record_per_window_and_session(self):
         self.clock.return_value = 95

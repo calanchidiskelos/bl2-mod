@@ -220,12 +220,17 @@ def review(s,identity,origin,points,triggers,size,*,alternates=False):
     candidates = {p.objective for p in points if p.allowed and p.category=="objective"
                   and p.objective and not p.station_actor and p.kind!="Passaggio di Tannis"}
     probes = {p.objective for p in points if p.probe}
+    # A transition diamond may have no objective reference and sit hundreds
+    # of units away from the actual terminal. Keep its own pedestrian exit.
+    transitions = {p.key for p in points if alternates and p.allowed and not p.notice
+                   and p.station_actor and p.station_position and p.kind!="Passaggio di Tannis"}
     if not triggers:
         if alternates:
             return tuple(replace(p,alternate=True) if p.allowed and not p.notice
-                         and p.kind!="Passaggio di Tannis" and not p.station_actor else p for p in points)
+                         and p.kind!="Passaggio di Tannis" and (not p.station_actor or p.key in transitions)
+                         else p for p in points)
         return points
-    if not (candidates or probes):
+    if not (candidates or probes or transitions):
         return points
     try:
         tracker = s._uint(gri+0x354)
@@ -240,11 +245,25 @@ def review(s,identity,origin,points,triggers,size,*,alternates=False):
     except _ERRORS:
         stage,active = None,set()
     candidates.intersection_update(active)
-    if not (candidates or probes):
+    # Check the whole active stage for a station, without changing how a
+    # normal objective's approach is selected or scanning the triggers twice.
+    guarded = set()
+    if transitions and len(triggers)<1024 and 0<len(active)<=32:
+        try:
+            if active<=set(stations._pointers(s,mission+0xE0,512)) and 0 not in active:
+                guarded = active
+        except _ERRORS:
+            pass
+    if not (candidates or probes or guarded):
         return points
     sectors = set(_sectors(s,world,level,path))
     uncertain = set()
-    events = tuple(_crossings(s,world,sectors,triggers,mission,stage,candidates|probes,uncertain))
+    events = tuple(_crossings(s,world,sectors,triggers,mission,stage,candidates|probes|guarded,uncertain))
+    if guarded and not uncertain.intersection(guarded):
+        bounds = tuple(sorted({bounds for ref,_,_,_,bounds in events if ref in guarded}))
+        if len(bounds)<=64:
+            points = tuple(replace(p,alternate=True,barriers=bounds) if p.key in transitions else p
+                           for p in points)
     if alternates and len(triggers)<1024:
         # An ordinary landing may later be occupied. A sideways alternative
         # must respect the same mission events as the original objective.

@@ -26,6 +26,8 @@ STAT_FIELDS = (
     "weapon_pistol","weapon_smg","weapon_rifle","weapon_shotgun","weapon_sniper",
     "weapon_launcher","weapon_other","roll_missing","roll_blocked","roll_refused",
     "roll_expired","roll_full","roll_pending","roll_ok","gear_peak_us","roll_fallback","roll_reserved")
+SERVICE_FIELDS = ("teleport","lobby","damage","travel","quest","gate","dialog","loot",
+                  "revive","voice","rank","bonus")
 _STATE_LIMIT = 4096
 _METRICS_LIMIT = 2700
 # Four later 0.6 s polls fit between an ordinary heartbeat (3 s) and expiry (7 s).
@@ -88,13 +90,23 @@ def _get(folder, name):
         values = metrics.pop("stats_v1", None)
         if type(values) is list and len(values)<=len(STAT_FIELDS) and "stats" not in metrics:
             metrics["stats"] = {k:v for k,v in zip(STAT_FIELDS,values) if type(v) is int and 0<=v<2**31}
+        values = metrics.pop("costs_v1", None)
+        if type(values) is list and len(values)<=len(SERVICE_FIELDS) and "costs" not in metrics:
+            metrics["costs"] = {k:v for k,v in zip(SERVICE_FIELDS,values)
+                                if type(v) in (int,float) and 0<=v<=60000}
     return record
+
+
+def _state_bytes(record):
+    """Use the exact on-disk encoding for the writer's byte budget."""
+    return json.dumps(record, ensure_ascii=False, allow_nan=False, separators=(",",":")).encode("utf-8")
 
 
 def _put(folder, name, **values):
     dest = folder / name
     _get(folder, name)  # Do not replace unrelated files, hard links or junctions.
-    data = json.dumps(dict(format=_RECORD, **values), ensure_ascii=False).encode("utf-8")
+    record = dict(format=_RECORD, **values)
+    data = _state_bytes(record) if name=="state.json" else json.dumps(record, ensure_ascii=False).encode("utf-8")
     if len(data) > (_STATE_LIMIT if name=="state.json" else 2048):
         raise ValueError(_INVALID)
     temp = folder / (os.urandom(16).hex() + ".tmp")
@@ -356,21 +368,27 @@ class Client:
             if "metrics" in extra:
                 try:
                     metrics = extra["metrics"]
-                    size = len(json.dumps(metrics,allow_nan=False))
+                    size = len(_state_bytes(metrics))
                     envelope = dict(format=_RECORD,token=self.token,time=now,message=text,
                                     candidate=candidate,network=extra.get("network",""))
                     if "seats" in extra:
                         envelope["seats"] = extra["seats"]
-                    base = len(json.dumps(envelope,ensure_ascii=False).encode("utf-8"))
+                    base = len(_state_bytes(envelope))
                     budget = min(_METRICS_LIMIT,_STATE_LIMIT-base-16)
-                    if size>budget and type(metrics.get("stats")) is dict:
-                        # Keep the usual named JSON for ordinary reports. Only
-                        # compact long ones on the writer, never on PlayerTick.
-                        short = metrics.copy()
-                        values = short.pop("stats")
-                        short["stats_v1"] = [values.get(key) for key in STAT_FIELDS]
-                        size = len(json.dumps(short,allow_nan=False))
-                        extra["metrics"] = short
+                    # Preserve named JSON on ordinary reports. Four damage
+                    # rows can require a second vector even after stats_v1.
+                    # Only the writer compacts the snapshot, never PlayerTick.
+                    for field,keys in (("stats",STAT_FIELDS),("costs",SERVICE_FIELDS)):
+                        if size<=budget:
+                            break
+                        if type(metrics.get(field)) is dict:
+                            short = metrics.copy()
+                            values = short.pop(field)
+                            short[field+"_v1"] = [values.get(key) for key in keys]
+                            compact_size = len(_state_bytes(short))
+                            if compact_size<size:
+                                extra["metrics"] = metrics = short
+                                size = compact_size
                     valid = size<=budget
                 except (TypeError,ValueError,RecursionError):
                     valid = False

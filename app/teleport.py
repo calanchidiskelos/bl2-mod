@@ -47,6 +47,7 @@ class Point:
     probe: bool = field(default=False,repr=False)
     barriers: tuple = field(default=(),repr=False)
     alternate: bool = field(default=False,repr=False)
+    station_position: tuple = field(default=(),repr=False)
 
 
 @dataclass(frozen=True)
@@ -256,7 +257,8 @@ def _station_diamond(s, origin, stations, actor, pos, objective, definitions, st
         reason = "Nessun arrivo a piedi verificato per questo passaggio."
     key = sha256(repr((binding,station.key,pos,primary)).encode()).hexdigest()
     return Point(key,pos,label,kind,round(dist(origin,station.landing or pos)),bool(station.landing),
-                 reason,station.landing,objective=objective,station_actor=actor)
+                 reason,station.landing,objective=objective,station_actor=actor,
+                 station_position=station.position)
 
 
 def _tannis_entry(s, identity, actor):

@@ -66,11 +66,25 @@ def _exercise(session, emit):
     ui._frames.ai_pending = 0
     emit("WillowGame.WillowAIPawn:PostBeginPlay", Phase.POST, None, None)
     _require(ui._frames.ai_pending == 1)
-    for name in ("WillowGame.WillowPawn:DropLootOnDeath",
+    damage = "WillowGame.WillowAIPawn:TakeDamage"
+    for name in (damage, "WillowGame.WillowPawn:DropLootOnDeath",
                  "WillowGame.WillowPlayerController:PickupPickupable",
                  "WillowGame.WillowGameInfo:TravelCountdown"):
         _require({p for n,p,_ in session.events.handlers if n==name}
                  == {Phase.PRE, Phase.POST_UNCONDITIONAL})
+    # Both observers must pass the call through. A successful registration
+    # alone cannot tell whether the driver actually dispatched either phase.
+    calls = []
+    target, args = Record(), Record(Damage=42., InstigatedBy=session.host)
+    original = ui._frames.hits
+    try:
+        ui._frames.hits = Record(begin=lambda pawn,params,seats: calls.append((pawn,params,seats)),
+                                 end=lambda pawn: calls.append((pawn,)))
+        _require(emit(damage, Phase.PRE, target, args) is None)
+        _require(emit(damage, Phase.POST_UNCONDITIONAL, target, args) is None)
+        _require(calls == [(target,args,None),(target,)] and args.Damage == 42.)
+    finally:
+        ui._frames.hits = original
 
 
 def self_test():
@@ -78,7 +92,7 @@ def self_test():
         count = len(session.events.handlers)
         _exercise(session, session.events.replay)
     return dict(version=VERSION, handlers=count, preset=list(_PLAN),
-                simulated=["ServerSay", "ServerTeamSay", "F8", "PostBeginPlay"])
+                simulated=["ServerSay", "ServerTeamSay", "F8", "PostBeginPlay", "TakeDamage"])
 
 
 def inventory():

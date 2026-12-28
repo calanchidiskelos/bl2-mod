@@ -90,6 +90,31 @@ class MissionRouteTests(unittest.TestCase):
         self.assertEqual((point.notice,point.landing),("",self.s.direct))
         return point
 
+    def test_transition_alternative_guards_all_active_objectives_even_without_a_reference(self):
+        s = self.s
+        s.pointers(s.mission+0xE0,s.objective,s.other)
+        s.pointers(s.stage+0x3C,s.objective,s.other)
+        identity,_ = tp._world(s,preview=True,shared=True)
+        def review(ref=0,*,alternates=True,count=1):
+            diamond = tp.Point("station",s.target,"Exit","Uscita a piedi",5000,True,"",s.direct,
+                               station_actor=s.actor,station_position=(4800.,100.,200.),objective=ref)
+            point, = tp.travel_route.review(s,identity,s.origin,(diamond,),[(s.level,s.volume)]*count,
+                                            tp._size,alternates=alternates)
+            self.assertEqual((point.landing,point.notice),(s.direct,""))
+            return point
+        for ref in (0,s.other):
+            point = review(ref)
+            self.assertTrue(point.alternate)
+            self.assertEqual(point.barriers,(((3400.,100.,200.),(180.,260.,260.)),))
+        self.assertFalse(review(alternates=False).alternate)
+        self.assertFalse(review(count=1024).alternate)
+        with patch.dict(s.mem,{s.brush+0x6C:(180.,float("nan"),260.)}):
+            self.assertFalse(review().alternate)
+        s.pointers(s.mission+0xE0,s.other)
+        self.assertFalse(review().alternate)
+        self.approaches.assert_not_called()
+        self.assertFalse(s.writes)
+
     def test_live_probe_carries_only_the_matching_trigger_bounds_and_cannot_move_host(self):
         s = self.s
         s.mem[s.world+0x3B0] = 0

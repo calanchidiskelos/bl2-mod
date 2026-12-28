@@ -21,6 +21,7 @@ PRE, POST, ALWAYS = Phase.PRE, Phase.POST, Phase.POST_UNCONDITIONAL
 _LIST = "WillowGame.WillowScrollingList:"
 _TITLE = "WillowGame.WillowGFxMoviePressStart:"
 _PICKUP = "WillowGame.WillowPlayerController:PickupPickupable"
+_DAMAGE = "WillowGame.WillowAIPawn:TakeDamage"
 
 
 class Driver:
@@ -86,10 +87,10 @@ class DriverInventoryTests(unittest.TestCase):
         rows = diagnostic.inventory()
         self.assertIsInstance(rows, tuple)
         self.assertEqual(rows, diagnostic.inventory())
-        self.assertEqual(len(rows), 52)
-        self.assertEqual(len(set(rows)), 52)
-        self.assertEqual(len({name for name, _, _ in rows}), 46)
-        self.assertEqual(Counter(p for _, p, _ in rows), {"PRE": 29, "POST": 17, "POST_UNCONDITIONAL": 6})
+        self.assertEqual(len(rows), 54)
+        self.assertEqual(len(set(rows)), 54)
+        self.assertEqual(len({name for name, _, _ in rows}), 47)
+        self.assertEqual(Counter(p for _, p, _ in rows), {"PRE": 30, "POST": 17, "POST_UNCONDITIONAL": 7})
         self.assertTrue(all(type(name) is str and ":" in name and ident.startswith("bl2_mod.")
                             for name, _, ident in rows))
         self.assertEqual({(n, p) for n, p, _ in rows if n.startswith((_LIST, _TITLE))}, {
@@ -98,14 +99,16 @@ class DriverInventoryTests(unittest.TestCase):
             (_TITLE+"OnClose", "PRE"), (_TITLE+"extBeginWait", "POST")})
         self.assertEqual([(p, ident) for n, p, ident in rows if n.endswith(":PostRender")],
                          [("POST", "bl2_mod._frame")])
+        self.assertEqual([(p, ident) for n, p, ident in rows if n == _DAMAGE],
+                         [("POST_UNCONDITIONAL", "bl2_mod._after_damage"), ("PRE", "bl2_mod._before_damage")])
         self.assertNotIn("bl2", {name for name, _, _ in rows})
         self.assertNotIn("host.roster", {name for name, _, _ in rows})
 
-    def test_all_six_unconditional_cleanup_handlers_have_a_matching_pre(self):
+    def test_all_unconditional_cleanup_handlers_have_a_matching_pre(self):
         rows = diagnostic.inventory()
         paired = {n for n, p, _ in rows if p == "POST_UNCONDITIONAL"}
         self.assertEqual(paired, {
-            _PICKUP, "WillowGame.WillowPlayerController:CloneAndGiveToCoopPawns",
+            _PICKUP, _DAMAGE, "WillowGame.WillowPlayerController:CloneAndGiveToCoopPawns",
             "WillowGame.WillowPawn:DropLootOnDeath", "WillowGame.WillowGameInfo:TravelCountdown",
             "WillowGame.WillowGameInfo:CheckMapChangeConditions", "WillowGame.WillowGameInfo:InitiateTravel"})
         for name in paired:
@@ -128,7 +131,7 @@ class DriverInventoryTests(unittest.TestCase):
                 "PickupPickupable CloneAndGiveToCoopPawns GetCoopPawns"),
             "WillowGame.WillowPlayerPawn": "SetupPlayerInjuredState SetInjuredState ClearPlayerInjuredState KilledEnemy",
             "WillowGame.TextChatGFxMovie": "AddChatMessage",
-            "WillowGame.WillowAIPawn": "PostBeginPlay Died",
+            "WillowGame.WillowAIPawn": "PostBeginPlay Died TakeDamage",
             "WillowGame.WillowGameInfo": "CheckMapChangeConditions InitiateTravel TravelCountdown Killed",
             "WillowGame.WillowCoopGameInfo": "PostLogin",
             "WillowGame.WillowPawn": "DropLootOnDeath SetSecondWindReason",
@@ -138,13 +141,14 @@ class DriverInventoryTests(unittest.TestCase):
 
     def test_driver_registers_manifest_exercises_all_phases_and_releases_everything(self):
         result = diagnostic.driver_test(self.driver)
-        self.assertEqual(json.loads(json.dumps(result)), dict(handlers=52, events=46, commands=1,
-                                                               pre=29, post=17, post_unconditional=6))
+        self.assertEqual(json.loads(json.dumps(result)), dict(handlers=54, events=47, commands=1,
+                                                               pre=30, post=17, post_unconditional=7))
         self.assertEqual(tuple((n, p.name, i) for n, p, i in self.driver.watched), diagnostic.inventory())
         self.assertEqual(self.driver.invoked, [("bl2", "bl2 stato", 3)])
         self.assertEqual(self.driver.released, ["bl2"])
         self.assertEqual({p for _, p in self.driver.emitted}, {PRE, POST, ALWAYS})
         self.assertEqual([p for n, p in self.driver.emitted if n == _PICKUP], [PRE, ALWAYS])
+        self.assertEqual([p for n, p in self.driver.emitted if n == _DAMAGE], [PRE, ALWAYS])
         self.assertEqual(self.driver.emitted.count(("WillowGame.FrontendGFxMovie:SharedHandleInputKey", PRE)), 3)
         for name in ("ServerSay", "ServerTeamSay"):
             self.assertIn(("Engine.PlayerController:"+name, PRE), self.driver.emitted)
@@ -152,13 +156,20 @@ class DriverInventoryTests(unittest.TestCase):
 
     def test_legacy_replay_keeps_its_original_scope(self):
         result = diagnostic.self_test()
-        self.assertEqual(result["handlers"], 46)
-        self.assertEqual(result["simulated"], ["ServerSay", "ServerTeamSay", "F8", "PostBeginPlay"])
+        self.assertEqual(result["handlers"], 48)
+        self.assertEqual(result["simulated"], ["ServerSay", "ServerTeamSay", "F8", "PostBeginPlay", "TakeDamage"])
         self.assertEqual(result["preset"], list(diagnostic._PLAN))
+
+    def test_damage_callbacks_pass_through_when_monitor_is_inactive(self):
+        with diagnostic._session(self.driver) as session:
+            self.assertTrue(session.ui.damage_available)
+            self.assertIsNone(session.ui._frames.start)
+            self.assertIsNone(self.driver.emit(_DAMAGE, PRE, None, None))
+            self.assertIsNone(self.driver.emit(_DAMAGE, ALWAYS, None, None))
 
     def test_missing_required_optional_and_monitor_handlers_fail_with_cleanup(self):
         for name in ("Engine.PlayerController:PlayerTick", "WillowGame.WillowGameViewportClient:InputAxis",
-                     _LIST+"AddListItem", _TITLE+"extBeginWait"):
+                     _LIST+"AddListItem", _TITLE+"extBeginWait", _DAMAGE):
             with self.subTest(event=name):
                 self.driver = Driver()
                 self.driver.reject = name
@@ -172,6 +183,7 @@ class DriverInventoryTests(unittest.TestCase):
         for skip in (("Engine.PlayerController:ServerSay", PRE),
                      ("WillowGame.WillowUIInteraction:InputKey", PRE),
                      ("WillowGame.WillowAIPawn:PostBeginPlay", POST), (_PICKUP, ALWAYS),
+                     (_DAMAGE, PRE), (_DAMAGE, ALWAYS),
                      (_TITLE+"extBeginWait", POST), (_LIST+"ClearListItems", PRE), "bl2"):
             with self.subTest(skip=skip):
                 self.driver = driver = Driver()

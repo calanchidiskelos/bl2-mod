@@ -58,6 +58,8 @@ _REPLIES = {
     "no_info":"Information unavailable. Try again later.",
     "scan":"Scan failed. Try again.",
     "collision":"Destination blocked or out of reach.",
+    "exit_guard":"Exit route unverified. Use !tp list.",
+    "exit_space":"No safe spot beside the exit. Try !tp team.",
     "weapon":"Equip a weapon and try again.",
     "done":"Teleported.",
     "adjusted":"Teleported to a clear spot nearby.",
@@ -102,6 +104,9 @@ _NOTES = {
     "no_info":"Informazioni temporaneamente non disponibili.",
     "scan":"Verifica delle destinazioni non riuscita. Riprova.",
     "collision":"Arrivo occupato o non raggiungibile.",
+    "exit_busy":"Arrivo del rombo di transizione occupato da un giocatore.",
+    "exit_guard":"Percorso alternativo alla stazione non verificato.",
+    "exit_space":"Nessun punto sicuro accanto all’uscita della stazione.",
     "weapon":"Arrivo occupato o non verificato. Equipaggia un’arma e riprova.",
     "done":"Teletrasporto eseguito.",
     "adjusted":"Teletrasporto eseguito in un punto libero vicino all’arrivo.",
@@ -227,7 +232,7 @@ def _check(pc,owner,session,*,info=False):
 
 def _token(point):
     return (point.key,tuple(point.position),tuple(point.landing),point.probe,point.barriers,
-            point.radius,point.objective,point.alternate)
+            point.radius,point.objective,point.alternate,point.station_actor,point.station_position)
 
 
 def _kismet(pc,owner):
@@ -456,9 +461,13 @@ def _recovery_spot(pc,pawn,route,anchor,size,action):
         if action=="alternate":
             if route.radius and dist(pos,route.position)>route.radius:
                 continue
-            if route.category in ("fast","exit") and not (
-                    100<=dist(pos,route.position)<=700 and abs(pos[2]-route.position[2])<=300):
-                continue
+            if route.station_actor or route.category in ("fast","exit"):
+                # The diamond can be offset. Apply the same pedestrian
+                # limits as the scan, measured from the terminal itself.
+                terminal = route.station_position if route.station_actor else route.position
+                if not (teleport._vector(terminal) and 100<=dist(pos,terminal)<=700
+                        and abs(pos[2]-terminal[2])<=300):
+                    continue
         if dx or dy:
             # Keep the short step on the same side of walls, gaps and triggers.
             middle = copy(spot)
@@ -1003,6 +1012,8 @@ class Guests:
             dest.X,dest.Y,dest.Z = ready[0].landing
             size = _walking(pawn) if hasattr(pawn,"Physics") else None
             if size and _occupied(_bodies(pc,pawn),ready[0].landing,size):
+                if ready[0].station_actor:
+                    self.note("exit_busy")
                 success = self._recover(pc,owner,pawn,job,snapshot,ready[0],"alternate")
                 return
             # BL2's scripted controller command runs movement inside UnrealScript.
@@ -1018,6 +1029,11 @@ class Guests:
                     return
                 if _check(pc,owner,job.session)!=snapshot:
                     return self._reply(pc,owner,"error")
+                # Even a vertical retry at a transition can leave the exit's
+                # height range. Use the same guarded search as a busy exit.
+                if ready[0].station_actor:
+                    success = self._recover(pc,owner,pawn,job,snapshot,ready[0],"alternate")
+                    return
                 if getattr(pawn,"Weapon",None) is None:
                     return self._reply(pc,owner,"weapon")
                 spot = _nearby(pawn,ready[0])
@@ -1077,12 +1093,14 @@ class Guests:
             anchor = saved[2]
         elif action=="alternate":
             if route.alternate is not True:
-                return self._reply(pc,owner,"collision")
+                return self._reply(pc,owner,"exit_guard" if route.station_actor else "collision")
             anchor = route.landing
         spot = _recovery_spot(pc,pawn,route,anchor,size,action)
         if self._session is not job.session or guest_pawn(pc,job.guest)!=pawn:
             return self.note("session")
         if spot is None:
+            if action=="alternate" and route.station_actor:
+                return self._reply(pc,owner,"exit_space")
             return self._reply(pc,owner,"collision")
         if (_check(pc,owner,job.session)!=snapshot or _walking(pawn)!=size
                 or not 0<=monotonic()-job.when<6. or _occupied(_bodies(pc,pawn),_xyz(spot),size)):

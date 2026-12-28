@@ -84,4 +84,4 @@ def portable_bundle(version):
     return bundle(("__init__","events","objects","roster","driver","diagnostic","runtime","bridge","pacing","session_tools","menu","panel","panel_input","map_target",
                           "system_pointer","fast_travel","container_loot","enemy_drops","gear_rewards","supply_needs","arena_gather",
                           "coop","lobby","hosting","server_frontend","server_mode","dialog_skip",
-                          "guest_teleport","revive","voice","rank50","fifth_damage"),version)
+                          "guest_teleport","revive","voice","rank50","fifth_damage","damage_watch"),version)

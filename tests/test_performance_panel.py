@@ -37,8 +37,55 @@ class PanelTests(unittest.TestCase):
         ui._layout()
         ui._history = Mock()
         self.assertEqual([tab["text"] for tab in ui.tabs], ["Andamento", "Rete e mod", "Scatti", "Registro",
-                                                          "Partita", "Nemici e bottino", "Sessione", "Gruppi ×2"])
+                                                          "Partita", "Nemici e bottino", "Sessione", "Gruppi ×2",
+                                                          "Danni"])
         return ui
+
+    def test_damage_tab_compares_ingress_and_actual_losses_for_each_anonymous_guest(self):
+        ui = self.dashboard()
+        ui.tabs[8]["command"]()
+        self.assertEqual(ui.tabs[8]["bg"], panel.GOLD)
+        row = dict(events=8, applied=2, protected=1, flat=4, unknown=1, raw=2147483647,
+                   shield=105429, hp=560, ping=76, streak=3, name="secret")
+        report = dict(hits=dict(active=True, rows=[None, row, dict(row, ping=0, streak=2), None]))
+        ui.update({}, report, (), "")
+        self.assertEqual({k:w["text"] for k,w in ui.hit_rows[1].items()},
+                         dict(events="8", applied="2", protected="1", flat="4", unknown="1",
+                              raw="2.147.483.647", shield="105.429", hp="560", ping="76 ms", streak="3"))
+        self.assertTrue(all(w["text"]=="—" for i in (0, 3) for w in ui.hit_rows[i].values()))
+        self.assertEqual(ui.hit_rows[2]["ping"]["text"], "—")
+        self.assertEqual(ui.hit_rows[1]["streak"]["fg"], panel.GOLD)
+        self.assertEqual(ui.hit_rows[2]["streak"]["fg"], panel.TEXT)
+        self.assertIn("Ospite 2 ", ui.hit_notice["text"])
+        self.assertEqual(ui.hit_notice["fg"], panel.GOLD)
+        with patch.object(ui, "_render_hits", side_effect=AssertionError):
+            ui.update({}, dict(report, session=dict(label="Online")), (), "")
+
+    def test_damage_threshold_requires_a_run_and_does_not_treat_ping_or_protection_as_desync(self):
+        ui = self.dashboard()
+        row = dict(events=10, protected=5, applied=1, flat=4, unknown=0, ping=1020, streak=2)
+        for item, color, message in (
+                (dict(row, streak=3), panel.GOLD, "Ospiti 1, 4"),
+                (row, panel.DIM, "Nessuna serie"),
+                (dict(row, unknown=1, applied=0), panel.BLUE, "Misura parziale")):
+            ui.update({}, dict(hits=dict(active=True, rows=[item,None,None,item])), (), "")
+            self.assertEqual(ui.hit_notice["fg"], color)
+            self.assertIn(message, ui.hit_notice["text"])
+            self.assertEqual(ui.hit_rows[0]["streak"]["fg"], panel.GOLD if item["streak"]>=3 else panel.TEXT)
+
+    def test_damage_tab_distinguishes_idle_guests_missing_observer_and_stale_report(self):
+        ui = self.dashboard()
+        empty = dict.fromkeys((k for k, _, _ in panel._HIT_COLUMNS), 0)
+        rows = [empty, None, None, None]
+        ui.update({}, dict(hits=dict(active=True, rows=rows)), (), "")
+        self.assertEqual(ui.hit_rows[0]["events"]["text"], "0")
+        self.assertIn("Nessun evento", ui.hit_notice["text"])
+        for hits, expected in ((dict(active=False, rows=rows), "non disponibile"),
+                               (dict(active=True, rows=[None]*4), "Nessun ospite"),
+                               (dict(active=True, rows=[empty]), "In attesa"), (None, "In attesa")):
+            ui.update({}, {"hits":hits} if hits else {}, (record(),), "")
+            self.assertIn(expected, ui.hit_notice["text"])
+            self.assertTrue(all(w["text"]=="—" for r in ui.hit_rows for w in r.values()))
 
     def test_density_tab_separates_group_counts_from_enemies_and_scales_exclusions(self):
         ui = self.dashboard()

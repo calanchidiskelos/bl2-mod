@@ -7,6 +7,7 @@ from .events import BLOCK, Events, Phase
 from .driver import Driver
 from .objects import GameObjects
 from .fifth_damage import FifthDamage
+from .damage_watch import DamageWindow
 from .menu import Page, travel_notice
 from .version import VERSION
 from .panel import Panel
@@ -20,6 +21,7 @@ from .pacing import Pacing, Window
 
 _VIEW = "WillowGame.WillowGameViewportClient:"
 _DEATH = "WillowGame.WillowPawn:DropLootOnDeath"
+_DAMAGE = "WillowGame.WillowAIPawn:TakeDamage"
 _PICKUP = "WillowGame.WillowPlayerController:PickupPickupable"
 _CLONE = "WillowGame.WillowPlayerController:CloneAndGiveToCoopPawns"
 _TRAVEL = "WillowGame.WillowGameInfo:"
@@ -42,6 +44,7 @@ class _HostFrames:
     def __init__(self):
         self.pacing = Pacing()
         self.window = Window()
+        self.hits = self.completed_hits = None
 
     def drop(self, started):
         # Time only our hooks. The native death handler runs in between.
@@ -66,6 +69,7 @@ class _HostFrames:
 
     def sample(self,server,panel_open):
         self.report = None
+        self.completed_hits = None
         state = server.last if server is not None and server.started is True else None
         # The worker can stop hosting actions on a failed rollback. A fresh
         # read-only observation still permits frame and occupancy telemetry.
@@ -137,6 +141,7 @@ class _HostFrames:
                 self.pacing.schedule(self.report["peak_ms"],self.report["peak_at"])
                 self.window.section("bottino",self.drop_peak)
                 self.report.update(self.window.report(self.frames,self.pacing))
+                self.completed_hits = self.hits
                 if self.observe_ai:
                     self.report.update(ai_spawns=self.ai_total,ai_spawn_peak=self.ai_peak,
                                        ai_spawn_slow=self.ai_slow)
@@ -149,6 +154,7 @@ class _HostFrames:
         if self.start is None and not panel_open:
             self.start = now
             self.window = Window()
+            self.hits = DamageWindow()
             self.frames = self.slow = self.peak = 0
             self.ai_pending = self.ai_total = self.ai_peak = self.ai_slow = 0
             self.pending_ns = self.service_ns = self.service_peak = 0
@@ -194,10 +200,11 @@ class Bridge:
         self.voice = Voice()
         self.rank50 = Rank50()
         self.fifth_damage = FifthDamage()
+        self.damage_available = False
 
     def _bind(self,name,call,*,post=False,required=True):
         phase = Phase.POST if post else Phase.PRE
-        if (name in (_DEATH,_PICKUP,_CLONE) or name in _TRAVEL_METHODS) and post:
+        if (name in (_DAMAGE,_DEATH,_PICKUP,_CLONE) or name in _TRAVEL_METHODS) and post:
             phase = Phase.POST_UNCONDITIONAL
         ident = "bl2_mod."+call.__name__
         def guarded(obj,args):
@@ -210,7 +217,7 @@ class Bridge:
                 if name not in self.errors:
                     self.errors.add(name)
                     self.log.error(f"BL2 Mod | {name} | {type(exc).__name__} | {str(exc)[:96]}")
-                if name!=_DEATH and not name.startswith(_TRAVEL):
+                if name not in (_DEATH,_DAMAGE) and not name.startswith(_TRAVEL):
                     self._dismiss()
         try:
             if self.events.listen(name,phase,ident,guarded):
@@ -267,6 +274,9 @@ class Bridge:
         self.runtime.chat_filter_available = all(bound[:2])
         self._frames.observe_ai = self._bind("WillowGame.WillowAIPawn:PostBeginPlay",
                                              self._ai_spawn,post=True,required=False)
+        # The observers neither block damage nor change any of its parameters.
+        self.damage_available = (self._bind(_DAMAGE,self._after_damage,post=True,required=False)
+                                 and self._bind(_DAMAGE,self._before_damage,required=False))
         for event in _TRAVEL_EVENTS:
             self._travel_hooks(event)
         early = self._bind("WillowGame.WillowPlayerController:ServerInitClientFlags",
@@ -619,6 +629,14 @@ class Bridge:
         self.keep_choice = False
         return "Windows" if point else "fuori finestra" if point==() else "gioco"
 
+    def _before_damage(self,obj,args):
+        if self.damage_available and self._frames.start is not None:
+            self._frames.hits.begin(obj,args,getattr(self.server,"presence",None))
+
+    def _after_damage(self,obj,args):
+        if self.damage_available and self._frames.start is not None:
+            self._frames.hits.end(obj)
+
     def _performance(self,report):
         # Piggyback on the next ordinary heartbeat. No new file writes here.
         from .server_mode import performance_context
@@ -626,6 +644,14 @@ class Bridge:
         presence = getattr(self.server,"presence",None)
         seats = getattr(presence,"slots",None)
         report.update(performance_context(self._pc(), self._frames.pacing, seats))
+        hits = self._frames.completed_hits
+        if not self.damage_available:
+            report["hits"] = [0,None,None,None,None]
+        elif (hits is not None and seats and "pings" in report
+              and [entry[0] if entry else None for entry in self._frames.pacing.slots]==seats):
+            packet = hits.packet(presence,report)
+            if packet is not None:
+                report["hits"] = packet
         since = report["end"]-report["seconds"]
         report["worker_ms"] = self.runtime.worker_peak(since)
         report.update(self.runtime.scan_metrics(since))

@@ -31,6 +31,7 @@ class TestRuntimeBuild(unittest.TestCase):
             self.assertIn("bl2_mod/map_target.py",z.namelist())
             self.assertIn("bl2_mod/rank50.py",z.namelist())
             self.assertIn("bl2_mod/fifth_damage.py",z.namelist())
+            self.assertIn("bl2_mod/damage_watch.py",z.namelist())
             for name in z.namelist():
                 self.assertTrue(name.startswith("bl2_mod/") and name.endswith(".py"))
                 for token in (b"unrealsdk",b"import tkinter",b"from tkinter",b"OpenProcess",b"import subprocess"):
@@ -49,7 +50,7 @@ with zipfile.ZipFile(sys.argv[1]) as z:
 from bl2_mod import runtime, menu, local_session, solo_bl2, steam_bl2, deathtrap, diagnostic
 report = diagnostic.self_test()
 assert report["handlers"] >= 42
-assert report["simulated"] == ["ServerSay","ServerTeamSay","F8","PostBeginPlay"]
+assert report["simulated"] == ["ServerSay","ServerTeamSay","F8","PostBeginPlay","TakeDamage"]
 assert solo_bl2._session is local_session.session
 assert steam_bl2.probe is local_session.probe
 assert not {"apply","_ensure_closed","_keep_original"}.intersection(vars(deathtrap))
@@ -127,6 +128,20 @@ assert not workers()
 assert sdk.hooks.remove_hook.call_count == sdk.hooks.add_hook.call_count-1 > 0
 assert not sdk.commands.remove_command.called
 sdk.reset_mock()
+# Losing either damage observer during a real launch leaves the game and
+# the rest of the bridge running, unlike the strict offline inventory check.
+for missing in (sdk.hooks.Type.POST_UNCONDITIONAL, sdk.hooks.Type.PRE):
+    sdk.hooks.add_hook.side_effect = lambda event,phase,*_: (
+        event != "WillowGame.WillowAIPawn:TakeDamage" or phase is not missing)
+    ui = startup()
+    assert ui is not None and not ui.damage_available
+    try:
+        sdk.logging.error.assert_not_called()
+        assert ui.runtime.chat_filter_available and ui.runtime.lobby.available
+    finally:
+        ui.shutdown()
+    assert not workers()
+    sdk.reset_mock()
 # The real adapter may return False for the first subscription and still
 # deliver the PRE callback several seconds later on the game thread.
 sdk.hooks.add_hook.side_effect = lambda event,phase,ident,fn: ident != "bl2_mod.start"

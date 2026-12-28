@@ -246,6 +246,81 @@ class GuestTravelTests(unittest.TestCase):
                 self.guest.TeleportPlayer.assert_not_called()
                 self.guest.ClientSetLocation.assert_not_called()
 
+    def test_transition_diamond_with_host_on_exit_uses_only_guest_and_real_terminal_bounds(self):
+        pawn = self.walking_party()
+        pawn.Location.X = -45801.
+        pawn.Weapon.obstacle.return_value = self.host.Pawn
+        self.tp.log = Mock()
+        # A 47601-unit trip to an exit one unit from the stationary host.
+        # The east alternative is near the marker but too far from the terminal.
+        target = replace(point(1750),position=(1750.,1.,80.),landing=(1800.,1.,81.),
+                         kind="Uscita a piedi",station_actor=123,station_position=(1150.,1.,80.),
+                         alternate=True)
+        self.send("!tp go")
+        self.finish(target)
+        self.guest.TeleportPlayer.assert_called_once()
+        self.guest.ClientSetLocation.assert_called_once()
+        self.assertEqual(tp._xyz(pawn.Location),(1670.,1.,88.))
+        self.assertEqual(tp._xyz(self.host.Pawn.Location),(1800.,1.,80.))
+        self.host.TeleportPlayer.assert_not_called()
+        self.host.ClientSetLocation.assert_not_called()
+        self.assertIn(tp._REPLIES["adjusted"],self.last_text())
+        self.assertIn(tp._NOTES["exit_busy"],str(self.tp.log.info.call_args_list))
+
+    def test_numbered_transition_keeps_clear_of_terminal_and_stationary_host(self):
+        pawn = self.walking_party()
+        pawn.Weapon.obstacle.return_value = self.host.Pawn
+        # Grass_P: exit ~190.41 from the station, 85.78 below it. East
+        # would place the guest within 100 of the terminal after grounding.
+        target = replace(point(1600),landing=(1800.,1.,81.),station_actor=123,
+                         station_position=(1970.,1.,166.78),alternate=True)
+        self.send("!tp list")
+        self.finish(target)
+        self.send("!tp 1")
+        self.finish(target)
+        self.guest.TeleportPlayer.assert_called_once()
+        self.assertEqual(tp._xyz(pawn.Location),(1670.,1.,88.))
+        self.host.TeleportPlayer.assert_not_called()
+        self.assertEqual(tp._xyz(self.host.Pawn.Location),(1800.,1.,80.))
+
+    def test_rejected_transition_cannot_retry_above_pedestrian_height_limit(self):
+        self.walking_party()
+        self.guest.TeleportPlayer.side_effect = lambda *_:False
+        target = replace(point(800),landing=(800.,1.,81.),station_actor=123,
+                         station_position=(1000.,1.,-218.),alternate=True)
+        self.send("!tp go")
+        self.finish(target)
+        self.guest.TeleportPlayer.assert_called_once()
+        self.guest.ClientSetLocation.assert_not_called()
+        self.host.TeleportPlayer.assert_not_called()
+        self.assertIn(tp._REPLIES["exit_space"],self.last_text())
+
+    def test_occupied_transition_keeps_guards_and_binds_real_terminal_to_numbered_choice(self):
+        pawn = self.walking_party()
+        target = replace(point(1750),landing=(1800.,1.,81.),station_actor=123,
+                         station_position=(1450.,1.,80.),alternate=True)
+        self.send("!tp list")
+        self.finish(target)
+        self.send("!tp 1")
+        self.finish(replace(target,station_position=(1550.,1.,80.)))
+        self.assertIn(tp._REPLIES["changed"],self.last_text())
+        self.send("!tp go")
+        self.finish(replace(target,alternate=False))
+        self.assertIn(tp._REPLIES["exit_guard"],self.last_text())
+        pawn.FindSpot.assert_not_called()
+        for invalid in (replace(target,station_position=()),
+                        replace(target,barriers=(((900.,1.,80.),(100.,500.,500.)),))):
+            self.send("!tp go")
+            self.finish(invalid)
+            self.assertIn(tp._REPLIES["exit_space"],self.last_text())
+        pawn.Weapon.ground.side_effect = lambda start:impact(self.world,start,-200.)
+        self.send("!tp go")
+        self.finish(target)
+        self.assertIn(tp._REPLIES["exit_space"],self.last_text())
+        self.guest.TeleportPlayer.assert_not_called()
+        self.guest.ClientSetLocation.assert_not_called()
+        self.host.TeleportPlayer.assert_not_called()
+
     def test_occupied_direct_landing_uses_one_alternative_only_after_route_and_space_checks(self):
         pawn = self.walking_party()
         blocked = (1800.,1.,80.)

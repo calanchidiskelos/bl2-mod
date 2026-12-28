@@ -646,6 +646,8 @@ class TeleportTests(unittest.TestCase):
         self.assertTrue(p.allowed and station.allowed)
         self.assertEqual((p.kind,p.station_actor,p.position),("Viaggio rapido",s.actor,s.diamond))
         self.assertEqual((p.landing,station.landing,station.position),(s.arrival,s.arrival,s.target))
+        self.assertTrue(p.alternate)
+        self.assertEqual((p.objective,p.station_position),(0,s.target))
         self.assertIn("Trova Flynt",p.label)
         self.assertNotEqual(p.key,station.key)
         self.assertFalse(s.writes)

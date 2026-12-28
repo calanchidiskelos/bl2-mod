@@ -62,6 +62,10 @@ _QUALITY = {"Regolare": GREEN, "Variabile": GOLD, "Ping alto": RED, "In misura":
 _DEN_ACTIVITY = (("pending_groups", "Gruppi in attesa di rinforzi"), ("scan_ms", "Tempo massimo di ricerca"),
                  ("hostiles", "Nemici attivi nei gruppi gestiti"), ("fighting", "Ospiti in combattimento"),
                  ("ai_spawns", "Comparse IA nell’intervallo"), ("ai_spawn_peak", "Picco IA per fotogramma"))
+_HIT_COLUMNS = (("ping", "Ping", 70), ("events", "Eventi", 60), ("applied", "Con calo", 75),
+                ("protected", "Protetti", 70), ("flat", "Senza calo", 87), ("streak", "Serie max", 83),
+                ("unknown", "Incerti", 62), ("raw", "In ingresso", 113), ("shield", "Scudo perso", 113),
+                ("hp", "Vita persa", 113))
 
 
 def _number(value, digits=0, unit=""):
@@ -79,6 +83,32 @@ def _guest_rows(pings):
             yield "—", "—"
         else:
             yield _number(pair[0], 0, " ms"), _number(pair[1], 0, " ms")
+
+
+def _hit_value(key, value):
+    if key=="ping":
+        return _number(value or None, 0, " ms")
+    if key in ("raw", "shield", "hp") and type(value) is int and value>=0:
+        return f"{value:,}".replace(",", ".")
+    return _number(value)
+
+
+def _hit_notice(active, rows):
+    if active is False:
+        return "Rilevamento danni non disponibile sull’host.", GOLD
+    if active is not True:
+        return "In attesa di una misura dei danni.", DIM
+    if not any(rows):
+        return "Nessun ospite osservato in questo intervallo.", DIM
+    if not any(row.get("events") for row in rows):
+        return "Nessun evento di danno rilevato in questo intervallo.", DIM
+    alerts = [str(i) for i, row in enumerate(rows, 1) if row.get("streak", 0)>=3]
+    if alerts:
+        group = "Ospite " if len(alerts)==1 else "Ospiti "
+        return "Da verificare  ·  " + group + ", ".join(alerts) + "  ·  Serie di almeno 3 eventi senza calo.", GOLD
+    if any(row.get("unknown") for row in rows):
+        return "Misura parziale  ·  Per alcuni eventi manca il confronto prima e dopo.", BLUE
+    return "Nessuna serie di 3 o più eventi senza calo sullo stesso bersaglio.", DIM
 
 
 def _session_rows(peers):
@@ -359,14 +389,14 @@ class Panel:
 
         self.pages, self.tabs = [], []
         for i, title in enumerate(("Andamento", "Rete e mod", "Scatti", "Registro", "Partita",
-                                   "Nemici e bottino", "Sessione", "Gruppi ×2")):
+                                   "Nemici e bottino", "Sessione", "Gruppi ×2", "Danni")):
             page = tk.Frame(body, bg=BG)
             page.place(relwidth=1, relheight=1)
             self.pages.append(page)
-            tab = button(nav, title, lambda n=i: self._show_page(n), pad=12)
+            tab = button(nav, title, lambda n=i: self._show_page(n), pad=9)
             tab.pack(side="left", padx=(0, px(6)))
             self.tabs.append(tab)
-        overview, details, incidents, history, match, combat, session, density = self.pages
+        overview, details, incidents, history, match, combat, session, density, hits = self.pages
         self._show_page(0)
         self.reason = label(overview, color=GOLD, bold=True)
         self.reason.configure(wraplength=px(930), height=2)
@@ -457,6 +487,57 @@ class Panel:
         self._match_layout(match, combat, px, label, cells)
         self._session_layout(session, px, label)
         self._density_layout(density, px, label, cells)
+        self._hit_layout(hits, px, label)
+
+    def _hit_layout(self, page, px, label):
+        table = tk.Frame(page, bg=CARD, padx=px(13), pady=px(10))
+        table.pack(fill="both", expand=True)
+        label(table, "Danni degli ospiti all’IA  ·  Ultimi 10 s", 17, TEXT, True).grid(
+            row=0, column=0, columnspan=len(_HIT_COLUMNS)+1, sticky="w", pady=(0, px(8)))
+        label(table, "Ospite", 14).grid(row=1, column=0, sticky="w")
+        self.hit_rows = []
+        for i in range(4):
+            table.rowconfigure(i+2, weight=1)
+            label(table, str(i+1), 15, TEXT, True).grid(row=i+2, column=0, sticky="w")
+            self.hit_rows.append({})
+        for col, (key, title, width) in enumerate(_HIT_COLUMNS, 1):
+            table.columnconfigure(col, weight=1, minsize=px(width))
+            label(table, title, 14).grid(row=1, column=col, sticky="e")
+            for row, widgets in enumerate(self.hit_rows, 2):
+                value = label(table, size=14, color=TEXT, bold=key in ("events", "streak"))
+                value.grid(row=row, column=col, sticky="e")
+                widgets[key] = value
+        self.hit_notice = label(page, size=15, bold=True)
+        self.hit_notice.pack(fill="x", pady=px(8))
+        info = tk.Frame(page, bg=CARD, padx=px(13), pady=px(10))
+        info.pack(fill="x")
+        for note in (
+            "L’host conta gli eventi di danno che riceve. Non può vedere i colpi persi prima dell’arrivo.",
+            "Il danno in ingresso precede le riduzioni. Resistenze e scudo possono ridurre la perdita di vita.",
+            "«Con calo» indica una perdita di scudo o vita. Gli eventi protetti hanno un blocco noto, quelli incerti dati incompleti.",
+            "«Serie max» conta gli eventi consecutivi senza calo sullo stesso bersaglio, escluse le protezioni note.",
+            "Una serie può dipendere dalle regole del gioco. Da sola non dimostra un problema di sincronizzazione.",
+        ):
+            label(info, note, 14).pack(fill="x")
+
+    def _render_hits(self, hits):
+        hits = hits if isinstance(hits, dict) else {}
+        active = hits.get("active")
+        data = hits.get("rows") if active is True else None
+        if not isinstance(data, (tuple, list)) or len(data)!=4:
+            data = (None,)*4
+            if active is True:
+                active = None
+        rows = [row if isinstance(row, dict) else {} for row in data]
+        for widgets, row in zip(self.hit_rows, rows):
+            for key, widget in widgets.items():
+                self._set(widget, _hit_value(key, row.get(key)))
+            color = GOLD if row.get("streak", 0)>=3 else TEXT
+            if widgets["streak"]["fg"]!=color:
+                widgets["streak"].configure(fg=color)
+        text, color = _hit_notice(active, rows)
+        if self.hit_notice["text"]!=text:
+            self.hit_notice.configure(text=text, fg=color)
 
     def _density_layout(self, page, px, label, cells):
         label(page, "Il ×2 aumenta i limiti dei gruppi compatibili. BL2 decide quando far comparire i nemici. "
@@ -719,6 +800,7 @@ class Panel:
         if report == self.match_snapshot:
             return
         self._render_density(report)
+        self._render_hits(report.get("hits"))
         stats = report.get("stats", {})
         for key, widget in self.match_counts.items():
             self._set(widget, _number((report if key == "playing" else stats).get(key)))
