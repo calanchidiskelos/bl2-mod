@@ -23,6 +23,35 @@ class PerformanceTests(unittest.TestCase):
         self.sample = dict(zone="Ice_P",end=100.,peak_at=98.,seconds=10.,fps=59.5,
             peak_ms=109.,slow=1,mod_ms=9.,drop_ms=.7,worker_ms=12.,players=2,ai=13,ping_ms=168)
 
+    def test_tick_clock_survives_validation_and_logging_without_claiming_rendered_frames(self):
+        sample = dict(self.sample,clock="tick",pause_ms=1600,frame_mod_ms=3.,frame_drop_ms=.4,
+                      ai_spawns=22,ai_spawn_peak=11,ai_spawn_slow=4)
+        _,row,history,_ = self.monitor.poll(11,sample)
+        self.assertEqual(row["clock"],"tick")
+        self.assertNotIn("p99_ms",row)
+        for text in ("59.5 tick/s","tick lenti","pausa tra tick","Nel tick più lento",
+                     "massimo per tick 11","nel tick più lento 4"):
+            self.assertIn(text,history[-1])
+        self.assertNotIn("FPS",history[-1])
+        self.assertNotIn("fotogramm",history[-1])
+        self.assertEqual(perf.Monitor().history,history)
+        _,row,history,_ = self.monitor.poll(12,dict(sample,clock="render"))
+        self.assertEqual(row["clock"],"render")
+        self.assertIn("59.5 FPS",history[-1])
+        self.assertIn("fotogrammi lenti",history[-1])
+        self.assertEqual(self.monitor.poll(13,self.sample)[2][-1].split(" · ")[4],"59.5 FPS")
+
+    def test_unknown_clocks_are_never_treated_as_rendered_frames(self):
+        for clock in (None,1,True,"","tick/s","Tick",[],{}):
+            self.assertIsNone(perf._validated(dict(self.sample,clock=clock),100.))
+
+    def test_periodic_peaks_must_use_the_same_clock(self):
+        for t,clock,expected in ((100,"render",False),(160,"render",False),(220,"tick",False),
+                                 (280,"tick",False),(340,"tick",True)):
+            self.clock.return_value = t
+            report = self.monitor.poll(9,dict(self.sample,end=t,peak_at=t-2,clock=clock))[1]
+            self.assertEqual(bool(report.get("periodic")),expected)
+
     def test_session_counters_have_strict_keys_and_no_player_data(self):
         self.sample.update(playing=1,stats=dict(kills=9,shared=True,gear_blue=-1,player="private"),
                            errors=4,recoveries=False,costs=dict(voice=1.234,rank=float("nan"),owner=1),

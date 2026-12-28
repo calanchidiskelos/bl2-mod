@@ -101,6 +101,8 @@ class Server:
         self.job = self.candidate = self.message = ""
         self.bound = self.pid = None
         self.network = ""
+        self.scene_status = ""
+        self.scene_error = False
         self.public_saved = None
         self.stop = Event()
         self.request_vc = self.closing = False
@@ -185,6 +187,13 @@ class Server:
             state="disabled", bg=CARD, fg=GOLD, selectcolor=SOFT, activebackground=CARD,
             activeforeground=TEXT, disabledforeground=DIM, highlightthickness=0, bd=0,
             font=("Segoe UI", -px(15), "bold"), padx=0, pady=px(3), anchor="w")
+        self.suspend_scene = tk.BooleanVar(master=root, value=True)
+        self.scene_button = tk.Checkbutton(
+            left, text="Sospendi scena 3D in background", variable=self.suspend_scene,
+            command=self.scene_changed, bg=CARD, fg=GREEN, activebackground=CARD,
+            activeforeground=TEXT, disabledforeground=DIM, selectcolor=SOFT,
+            highlightthickness=0, bd=0, padx=0, pady=px(3), anchor="w",
+            font=("Segoe UI", -px(15), "bold"))
         label(right, "Mod automatiche", 19, TEXT, True)
         label(right, "Host permanente · Nemici e bottino ×2 fissi · "
                      "Secondarie in dialogo · 4 ospiti + host separato",
@@ -214,7 +223,23 @@ class Server:
 
     def toggle_window(self):
         self.background.toggle()
+        self.scene_changed()
+
+    def scene_changed(self):
+        self._sync_scene()
         self.render()
+
+    def _sync_scene(self):
+        if self.job!="watch" or not self.pid or self.stop.is_set():
+            return
+        try:
+            hidden = self.background.worker is not None and not self.background.visible
+            self.link.request_scene(bool(hidden and self.bound and self.suspend_scene.get()))
+            self.scene_error = False
+        except (OSError,ValueError):
+            if not self.scene_error:
+                self.write("Comando scena 3D non confermato. Riprovo al controllo successivo.")
+            self.scene_error = True
 
     def write(self, text):
         self.log.configure(state="normal")
@@ -269,17 +294,24 @@ class Server:
             self.character.configure(text="Personaggio abbinato")
             if watching:
                 network = "Rete in partita · "+self.network if self.network else "Rete in attesa di verifica."
-                guide = network+"\nPer cambiare personaggio, chiudi BL2."
+                note = {"paused":"Scena 3D sospesa · simulazione attiva",
+                        "normal":"Rendering ordinario",
+                        "external":"Scena 3D gestita dal gioco",
+                        "error":"Scena 3D non confermata · verifica BL2"}
+                guide = network+"\n"+note.get(self.scene_status,"Verifico la scena 3D.")
             else:
                 guide = ("Senza spunta resta la rete scelta in BL2.\n"
                          "Puoi cambiare difficoltà e livello OP in BL2.")
             self.guide.configure(text=guide)
             self.public_button.pack(fill="x")
+            self.scene_button.pack(fill="x")
+            self.scene_button.configure(state="normal" if idle or available else "disabled")
             self.public_button.configure(state="normal" if self.can_change_public() else "disabled")
             enabled = idle and self.info.get("path") and not self.info.get("busy")
             caption = "Rimuovi abbinamento"
         else:
             self.public_button.pack_forget()
+            self.scene_button.pack_forget()
             self.character.configure(text="Prima configurazione")
             self.guide.configure(text="1. Avvia l’host e premi «Mostra BL2».\n"
                                  "2. Scegli un personaggio salvato in BL2.\n"
@@ -369,12 +401,16 @@ class Server:
                 self.write("Prestazioni non disponibili. Il monitor continua a funzionare.")
         if self.pid and self.job == "watch" and not self.stop.is_set():
             self.telegram.observe("performance", report)
-        if not refresh and (bound, message, candidate, network) == (
-                self.bound, self.message, self.candidate, self.network):
+        scene = getattr(self.link,"scene","") if self.pid and bound else ""
+        if hasattr(self,"suspend_scene"):
+            self._sync_scene()
+        if not refresh and (bound, message, candidate, network, scene) == (
+                self.bound, self.message, self.candidate, self.network, getattr(self,"scene_status","")):
             return
         if message and message != self.message:
             self.write(message)
         self.bound, self.message, self.candidate, self.network = bound, message, candidate, network
+        self.scene_status = scene
         self.render()
 
     def receive(self):
@@ -415,6 +451,7 @@ class Server:
         if self.job == "watch" and monotonic() >= self.next_poll:
             self.poll(refresh=False)
         if self.background.poll():
+            self._sync_scene()
             self.render()
         self.root.after(100, self.receive)
 

@@ -15,8 +15,9 @@ BLUE, RED = "#82bfff", "#ff9589"
 _LEVELS = (("Normale", GREEN), ("Sotto carico", GOLD), ("Sovraccarico", RED))
 _TAIL = (("p95_ms", "P95", " ms"), ("p99_ms", "P99", " ms"), ("over33", "Oltre 33 ms", ""),
          ("over50", "Oltre 50 ms", ""), ("slow", "Oltre 100 ms", ""), ("pause_ms", "Pausa max", " ms"))
+_SPAWN_PEAK = ("Picco IA per fotogramma", "Picco IA per tick")
 _WORK = (("deaths", "Morti rilevate", ""), ("pending_loot", "Picco bonus in attesa", ""),
-         ("ai_spawns", "Comparse IA", ""), ("ai_spawn_peak", "Picco IA per fotogramma", ""),
+         ("ai_spawns", "Comparse IA", ""), ("ai_spawn_peak", _SPAWN_PEAK, ""),
          ("scan_ms", "Ricerca gruppi", " ms"), ("worker_ms", "Ciclo in background", " ms"))
 _MATCH = (("Squadra", (("playing", "Ospiti attivi"), ("kills", "Uccisioni confermate"),
                       ("second_wind", "Second Wind"), ("revive", "Rianimazioni ricevute"),
@@ -61,7 +62,7 @@ _MODULES = {"enemies": "nemici", "loot": "bottino", "chance": "rilascio standard
 _QUALITY = {"Regolare": GREEN, "Variabile": GOLD, "Ping alto": RED, "In misura": BLUE}
 _DEN_ACTIVITY = (("pending_groups", "Gruppi in attesa di rinforzi"), ("scan_ms", "Tempo massimo di ricerca"),
                  ("hostiles", "Nemici attivi nei gruppi gestiti"), ("fighting", "Ospiti in combattimento"),
-                 ("ai_spawns", "Comparse IA nell’intervallo"), ("ai_spawn_peak", "Picco IA per fotogramma"))
+                 ("ai_spawns", "Comparse IA nell’intervallo"), ("ai_spawn_peak", _SPAWN_PEAK))
 _HIT_COLUMNS = (("ping", "Ping", 70), ("events", "Eventi", 60), ("applied", "Con calo", 75),
                 ("protected", "Protetti", 70), ("flat", "Senza calo", 87), ("streak", "Serie max", 83),
                 ("unknown", "Incerti", 62), ("raw", "In ingresso", 113), ("shield", "Scudo perso", 113),
@@ -176,6 +177,7 @@ class _Point:
     p99: float | None
     paused: bool
     incidents: tuple[str, ...]
+    clock: str = "render"
 
 
 def _coincidences(line):
@@ -184,7 +186,7 @@ def _coincidences(line):
     labels = []
     if "picco ricorrente ogni 60 s" in line:
         labels.append("ricorrenza ogni 60 s")
-    frame = re.search(r" · Nel fotogramma più lento · controlli ([\d.]+) ms · bottino ([\d.]+) ms", line)
+    frame = re.search(r" · Nel (?:fotogramma|tick) più lento · controlli ([\d.]+) ms · bottino ([\d.]+) ms", line)
     if frame:
         controls, drop = map(float, frame.groups())
         if drop >= 1:
@@ -194,7 +196,7 @@ def _coincidences(line):
             labels.append(section[1] + " " + _number(float(section[2]), 1, " ms"))
         elif controls >= 1:
             labels.append("controlli " + _number(controls, 1, " ms"))
-    spawns = re.search(r" · nel fotogramma più lento ([1-9]\d*)", line)
+    spawns = re.search(r" · nel (?:fotogramma|tick) più lento ([1-9]\d*)", line)
     if spawns:
         labels.append("comparse IA " + spawns[1])
     return "   ·   ".join(labels) or "Nessun segnale concomitante misurato"
@@ -208,9 +210,11 @@ def _point(line):
         if not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", zone):
             return
         match = re.fullmatch(r"max ([\d.]+) ms alle (\d\d:\d\d:\d\d)", maximum)
-        if not match or not fps.endswith(" FPS"):
+        value, _, unit = fps.rpartition(" ")
+        if not match or unit not in ("FPS", "tick/s"):
             return
-        rate, peak = float(fps[:-4]), float(match[1])
+        clock = "tick" if unit == "tick/s" else "render"
+        rate, peak = float(value), float(match[1])
         if not (0 <= rate <= 10000 and 0 <= peak <= 1500):
             return
         def optional(name, limit):
@@ -219,17 +223,18 @@ def _point(line):
                 return n
 
         rows = []
+        source = "Tick   ·   " if clock == "tick" else ""
         if peak > 33 or re.search(r" · oltre 33 ms [1-9]\d*", line):
             when = datetime.strptime(date[:11]+match[2], "%d/%m/%Y %H:%M:%S")
             if when > end:  # the ten-second window can cross midnight
                 when -= timedelta(days=1)
-            rows.append(f"{when:%d/%m %H:%M:%S}   ·   {zone}   ·   {_number(peak, 1, ' ms')}   ·   "
+            rows.append(f"{when:%d/%m %H:%M:%S}   ·   {zone}   ·   {source}{_number(peak, 1, ' ms')}   ·   "
                         + _coincidences(line))
         pause = optional("pausa", 86400000) or 0
         if pause >= 1500:
-            rows.append(f"Misura del {end:%d/%m %H:%M:%S}   ·   {zone}   ·   "
+            rows.append(f"Misura del {end:%d/%m %H:%M:%S}   ·   {zone}   ·   {source}"
                         f"Pausa rilevata   ·   {_number(pause/1000, 1, ' s')}")
-        return _Point(end, zone, rate, peak, optional("p99", 1500), pause >= 1500, tuple(rows))
+        return _Point(end, zone, rate, peak, optional("p99", 1500), pause >= 1500, tuple(rows), clock)
     except (ValueError, OverflowError):
         return  # skip individual incomplete lines without hiding the other samples
 
@@ -332,10 +337,18 @@ class Panel:
         def px(size):
             return round(size * self.scale)
 
+        self.clock_labels = []
+        self.history_clock = "render"
+
         def label(parent, text="", size=15, color=DIM, bold=False):
-            return tk.Label(parent, text=text, anchor="w", justify="left", padx=0, pady=0,
-                            fg=color, bg=parent["bg"],
-                            font=("Segoe UI", -px(size), "bold" if bold else "normal"))
+            # A pair provides the PostRender and PlayerTick captions respectively.
+            titles = text if isinstance(text, tuple) else None
+            widget = tk.Label(parent, text=titles[0] if titles else text, anchor="w", justify="left",
+                              padx=0, pady=0, fg=color, bg=parent["bg"],
+                              font=("Segoe UI", -px(size), "bold" if bold else "normal"))
+            if titles:
+                self.clock_labels.append((widget, *titles))
+            return widget
 
         def button(parent, text, command, pad=16):
             return tk.Button(parent, text=text, command=command, font=("Segoe UI", -px(15), "bold"),
@@ -371,7 +384,7 @@ class Panel:
         strip = tk.Frame(main, bg=BG)
         strip.pack(fill="x")
         self.values, self.details = {}, {}
-        cards = (("fps", "FPS medi"), ("peak_ms", "Fotogramma più lento"),
+        cards = (("fps", ("FPS medi", "Tick/s medi")), ("peak_ms", ("Fotogramma più lento", "Tick più lento")),
                  ("players", "Giocatori con l’host"), ("ai", "Personaggi IA in mappa"))
         for (key, _), cell in zip(cards, cells(strip, [v for _, v in cards])):
             self.values[key] = label(cell, size=26, color=TEXT, bold=True)
@@ -401,8 +414,8 @@ class Panel:
         self.reason = label(overview, color=GOLD, bold=True)
         self.reason.configure(wraplength=px(930), height=2)
         self.reason.pack(side="bottom", fill="x", pady=(px(6), 0))
-        hint = label(overview, "P95 e P99 indicano i tempi entro cui termina il 95% e il 99% dei fotogrammi. "
-                     "Le pause da 1,5 s sono separate.", 14)
+        hint = label(overview, tuple(f"P95 e P99 indicano i tempi entro cui termina il 95% e il 99% dei {unit}. "
+                                     "Le pause da 1,5 s sono separate." for unit in ("fotogrammi", "tick")), 14)
         hint.pack(side="bottom", fill="x", pady=(px(8), 0))
         grid = tk.Frame(overview, bg=BG)
         grid.pack(side="bottom", fill="x", pady=(px(9), 0))
@@ -415,7 +428,8 @@ class Panel:
         for i, cell in enumerate(cells(graphs, ("", ""), True)):
             top = tk.Frame(cell, bg=CARD)
             top.pack(fill="x")
-            label(top, "Durata in ms" if i else "Fotogrammi al secondo", 16, TEXT, True).pack(side="left")
+            title = ("Durata in ms", "Intervallo tra tick in ms") if i else ("Fotogrammi al secondo", "Tick al secondo")
+            label(top, title, 16, TEXT, True).pack(side="left")
             if i:
                 label(top, "P99", 14, BLUE, True).pack(side="right", padx=px(8))
                 label(top, "Massimo", 14, GOLD, True).pack(side="right")
@@ -703,6 +717,11 @@ class Panel:
 
     def _render(self):
         load, report, rows, status = self.latest
+        clock = report.get("clock", "render") if "fps" in report else None
+        self._history(rows or ("Nessuna misura registrata.",), clock)
+        ticks = (clock or self.history_clock) == "tick"
+        for widget, rendered, ticking in self.clock_labels:
+            self._set(widget, ticking if ticks else rendered)
         self._set(self.status, status or "In attesa di dati dal monitor.")
         self._set(self.system, "CPU totale  " + _number(load.get("cpu"), 1, "%")
                   + "     ·     CPU BL2  " + _number(load.get("game_cpu"), 1, "%")
@@ -723,7 +742,7 @@ class Panel:
         for key in self.details:
             self._set(self.values[key], _number(report.get(key), int(key in ("fps", "peak_ms")),
                                                 " ms" if key == "peak_ms" else ""))
-        self._set(self.details["fps"], "Obiettivo 60 FPS")
+        self._set(self.details["fps"], "Aggiornamenti PlayerTick" if ticks else "Obiettivo 60 FPS")
         self._set(self.details["peak_ms"], "Ore " + (report.get("peak_time") or "—"))
         self._set(self.details["players"], "Ping max  " + _number(report.get("ping_ms"), 0, " ms"))
         self._set(self.details["ai"], "Gruppi in attesa  " + _number(report.get("pending_groups")))
@@ -735,7 +754,8 @@ class Panel:
         for fields, values in zip(self.guests, _guest_rows(report.get("pings"))):
             for label, value in zip(fields, values):
                 self._set(label, value)
-        self._set(self.control_peak, "Picco controlli per fotogramma    " + _number(report.get("mod_ms"), 2, " ms"))
+        unit = "tick" if ticks else "fotogramma"
+        self._set(self.control_peak, f"Picco controlli per {unit}    " + _number(report.get("mod_ms"), 2, " ms"))
         for name, (value, bar) in self.sections.items():
             duration = report.get("sections", {}).get(name, report.get("drop_ms") if name == "bottino" else None)
             text = _number(duration, 2, " ms")
@@ -748,7 +768,6 @@ class Panel:
         # Presence can change between game samples. Keep those refreshes
         # independent from the much larger game statistics tables.
         self._render_match({k: v for k, v in report.items() if k!="session"} if "session" in report else report)
-        self._history(rows or ("Nessuna misura registrata.",))
 
     def _render_session(self, session):
         session = session if isinstance(session, dict) else {}
@@ -827,14 +846,20 @@ class Panel:
             self.match_notice.configure(text=text, fg=color)
         self.match_snapshot = report
 
-    def _history(self, rows):
-        if rows == self.rows:
+    def _history(self, rows, clock=None):
+        if rows == self.rows and (clock is None or clock == self.history_clock):
             return
         # Keep parsing, drawing and text appends out of the one-second load updates.
         self.parsed = {line: self.parsed[line] if line in self.parsed else _point(line) for line in rows}
         points = tuple(self.parsed[line] for line in rows if self.parsed[line] is not None)
+        # One axis cannot express both FPS and tick/s. Keep older measurements
+        # in the log and incidents, but plot only the latest continuous clock.
+        self.history_clock = clock or (points[-1].clock if points else "render")
+        start = len(points)
+        while start > max(0, len(points)-60) and points[start-1].clock == self.history_clock:
+            start -= 1
         for plot in self.plots:
-            plot.points = points[-60:]
+            plot.points = points[start:]
             plot.draw()
         incidents = tuple(row for p in points for row in p.incidents)
         self._set(self.tabs[2], f"Scatti  ·  {len(incidents)}")

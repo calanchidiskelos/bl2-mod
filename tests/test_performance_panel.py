@@ -258,6 +258,45 @@ class PanelTests(unittest.TestCase):
         self.assertIn("10 s", normal)
         self.assertNotIn("Ripristino", normal)
 
+    def test_tick_log_preserves_only_measured_data_and_labels_incidents(self):
+        point = panel._point(record(clock="tick")+" · pausa 1528.1 ms")
+        self.assertEqual((point.clock, point.fps, point.peak, point.p99), ("tick", 59.9, 44., None))
+        peak, pause = point.incidents
+        for text in ("Tick", "44,0 ms", "bottino 10,0 ms", "raccolta 1,5 ms", "comparse IA 2"):
+            self.assertIn(text, peak)
+        self.assertIn("Tick", pause)
+        self.assertEqual(panel._point(record()).clock, "render")
+        self.assertEqual(record(clock="render"), record())
+        self.assertIsNone(panel._point(record().replace(" FPS", " xyz")))
+
+    def test_clock_switch_changes_all_labels_and_never_combines_rates_on_one_graph(self):
+        ui = self.dashboard()
+        del ui._history  # Exercise history and rendering together with synthetic log entries.
+        ui.history.yview.return_value = ui.scatti.yview.return_value = (0, .7)
+        rows = (record(), record(clock="tick", fps=51.), record(clock="tick", fps=55.))
+        ui.update({}, dict(clock="tick", fps=55., peak_ms=44.), rows, "")
+        self.assertIn("PlayerTick", ui.details["fps"]["text"])
+        self.assertIn("per tick", ui.control_peak["text"])
+        titles = [widget["text"] for widget, *_ in ui.clock_labels]
+        self.assertIn("Tick/s medi", titles)
+        self.assertIn("Tick più lento", titles)
+        self.assertEqual(titles.count("Picco IA per tick"), 2)
+        self.assertNotIn("fotogramm", str(titles).lower())
+        self.assertNotIn("FPS", str(titles))
+        self.assertEqual(ui.values["p99_ms"]["text"], "—")
+        self.assertEqual(len(ui.incidents), 3)
+        for plot in ui.plots:
+            self.assertEqual([p.fps for p in plot.points], [51., 55.])
+        ui.update({}, {}, rows, "")
+        self.assertIn("PlayerTick", ui.details["fps"]["text"])
+        self.assertEqual(ui.values["fps"]["text"], "—")
+        ui.update({}, dict(fps=59.9), rows+(record(),), "")
+        self.assertIn("60 FPS", ui.details["fps"]["text"])
+        self.assertIn("fotogramma", ui.control_peak["text"])
+        self.assertTrue(all(widget["text"] == rendered for widget, rendered, _ in ui.clock_labels))
+        for plot in ui.plots:
+            self.assertEqual([p.clock for p in plot.points], ["render"])
+
     def test_old_log_uses_same_frame_only_and_handles_midnight(self):
         point = panel._point(record())
         self.assertEqual((point.fps, point.peak, point.p99), (59.9, 44., None))

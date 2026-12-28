@@ -83,5 +83,5 @@ def portable_bundle(version):
     """Identical gameplay code for the portable SDK and live compatibility driver."""
     return bundle(("__init__","events","objects","roster","driver","diagnostic","runtime","bridge","pacing","session_tools","menu","panel","panel_input","map_target",
                           "system_pointer","fast_travel","container_loot","enemy_drops","gear_rewards","supply_needs","arena_gather",
-                          "coop","lobby","hosting","server_frontend","server_mode","dialog_skip",
+                          "coop","lobby","hosting","server_frontend","server_mode","host_scene","dialog_skip",
                           "guest_teleport","revive","voice","rank50","fifth_damage","damage_watch"),version)

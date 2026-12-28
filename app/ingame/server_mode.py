@@ -6,6 +6,7 @@ import server_link
 from . import container_loot, hosting, lobby, server_frontend
 from .menu import _FARM
 from .session_tools import active_guests
+from .host_scene import HostScene
 
 
 _PLAN = mod_features.server_plan(_FARM)
@@ -302,6 +303,7 @@ class Session:
         self.next_network = 0.
         self.backup_failed = False
         self.exiting = None
+        self.scene = HostScene()
 
     def _connected(self, *, force=False):
         """None suspends this poll until the same monitor can be verified again."""
@@ -704,6 +706,8 @@ class Session:
             return _EXIT["refused"]
         # Latch before dispatch. BL2 can re-enter a hook or raise after acting.
         # Neither case allows another Continue or another Save and Quit.
+        if self.scene.restore()=="error":
+            return _EXIT["refused"]
         self.exiting = nonce, slot, now+45
         self.zone = self.client.metrics = self.client.presence = None
         self.client.network = ""
@@ -835,6 +839,8 @@ class Session:
             except (OSError, ValueError):
                 return False
         connected = self._connected()
+        if not connected or self.problem or self.exiting:
+            self.client.scene = self.scene.restore()
         if connected is None:
             return True
         if not connected:
@@ -866,6 +872,7 @@ class Session:
         except Exception:
             pc = None
         if pc is None:
+            self.client.scene = self.scene.restore()
             self.client.network, self.next_network = "", 0.
             self.stable = ""
             self.title.since = None
@@ -873,6 +880,7 @@ class Session:
             self.partial = None
             self.client.publish(_WAIT)
         elif not self.attempted:
+            self.client.scene = self.scene.restore()
             self._menu(pc, idle, now)
         else:
             try:
@@ -882,6 +890,13 @@ class Session:
                 status = "Attendo i dati della partita. Verifica la mappa in BL2."
             if status in (_LOST, _TIMEOUT, _NO_REPLY):
                 self.problem = status
+            # Scope the setting to the verified host and to this map only.
+            # Missing data, menus and travel all restore ordinary rendering.
+            packet = server_link.seats(getattr(self.client,"presence",None))
+            suspend = (getattr(self.client,"suspend_scene",False) is True
+                       and idle and not self.problem and not self.exiting and packet and packet[1]
+                       and self.client.network in ("Pubblica online","Solo amici online"))
+            self.client.scene = self.scene.update(pc,suspend)
             self._expire_metrics(now)
             self.client.publish(status)
         return True

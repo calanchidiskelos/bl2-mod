@@ -13,6 +13,8 @@ import save_backup
 _INVALID = "Dati del monitor non validi. Verifica la cartella Server."
 _RECORD = "bl2-host-1"
 _ONLINE = ("Pubblica online","Solo amici online")
+_SCENES = ("normal","paused","external","error")
+_LEASE = 12.
 # The fallback wire format uses one fixed position per anonymous statistic.
 # Append new fields only. A shorter vector represents an older build.
 STAT_FIELDS = (
@@ -156,6 +158,8 @@ class Control:
         self.metrics = None
         self.presence = None
         self.network = ""
+        self.scene = ""
+        self._renew_at = None
 
     def start(self, pid, *, version="", home=""):
         with self.lock:
@@ -172,6 +176,7 @@ class Control:
                 _close(self.handle)
                 raise
             self.folder, self.token, self.shown = folder, token, ""
+            self.pid, self._renew_at, self.scene = pid, None, ""
             self.network = ""
             self.presence = None
             self.started_at = monotonic()
@@ -180,12 +185,35 @@ class Control:
     def end(self):
         with self.lock:
             token, self.token, self.shown = self.token, "", ""
+            self._renew_at, self.scene = None, ""
             self.network = ""
             self.presence = None
             if token:
                 _close(self.handle)
             if token and _get(self.folder, "session.json").get("token") == token:
                 _put(self.folder, "session.json", token="")
+
+    def request_scene(self, suspend):
+        """A hidden, supervised game needs a fresh lease. Never replace an exit request."""
+        with self.lock:
+            if type(suspend) is not bool or not self.token:
+                return
+            now = monotonic()
+            if suspend and self._renew_at is not None and now<self._renew_at:
+                return
+            if not suspend and self._renew_at is None:
+                return
+            rec = _get(self.folder,"session.json")
+            if (rec.get("token")!=self.token or rec.get("game")!=self.pid
+                    or type(rec.get("game")) is not int):
+                raise ValueError(_INVALID)
+            rec.pop("format")
+            if suspend:
+                rec["scene_until"] = now+_LEASE
+            else:
+                rec.pop("scene_until",None)
+            _put(self.folder,"session.json",**rec)
+            self._renew_at = now+5. if suspend else None
 
     def bound(self):
         with self.lock:
@@ -235,6 +263,7 @@ class Control:
             self.metrics = None
             self.presence = None
             info = self._active()
+            self.scene = info.get("scene") if info.get("scene") in _SCENES else ""
             self.network = info.get("network") if info.get("network") in _ONLINE else ""
             msg = info.get("message", "")
             if type(msg) is str and msg and len(msg) <= 360 and msg.isprintable():
@@ -279,6 +308,7 @@ class Client:
         self._failed = self._closed = False
         self._verified = None
         self._exit_request = self.exit_ack = None
+        self.scene, self._scene_until = "", None
         self._consumed = 0.
 
     def alive(self):
@@ -304,8 +334,15 @@ class Client:
             return False
         self.token = token
         self._exit_request = rec.get("update_exit")
+        self._scene_until = rec.get("scene_until")
         self._verified = monotonic()
         return True
+
+    @property
+    def suspend_scene(self):
+        return (not self._closed and not self._failed and self._verified is not None
+                and type(self._scene_until) in (int,float)
+                and 0 < self._scene_until-monotonic() <= _LEASE)
 
     def take_exit(self, packet):
         """Only a verified monitor can arm an update. Re-read it just before dispatch."""
@@ -337,6 +374,8 @@ class Client:
         now = monotonic()
         text = " ".join(message.split())[:360]
         extra = {}
+        if self.scene in _SCENES:
+            extra["scene"] = self.scene
         if self.exit_ack:
             extra["exit_ack"] = self.exit_ack
         if self.network in _ONLINE:
@@ -386,7 +425,7 @@ class Client:
         try:
             if self._signal is not None and (not self.connected() or monotonic()-now>=7.):
                 return
-            key = text, candidate, extra.get("exit_ack")
+            key = text, candidate, extra.get("exit_ack"), extra.get("scene")
             period = .5 if key[2] and key[2][1]=="menu" else 3.
             if not self._write_conflicts and key == self.last and now - self.written < period:
                 return
@@ -402,6 +441,8 @@ class Client:
                         envelope["seats"] = extra["seats"]
                     if "exit_ack" in extra:
                         envelope["exit_ack"] = extra["exit_ack"]
+                    if "scene" in extra:
+                        envelope["scene"] = extra["scene"]
                     base = len(_state_bytes(envelope))
                     budget = min(_METRICS_LIMIT,_STATE_LIMIT-base-16)
                     # Preserve named JSON on ordinary reports. Four damage

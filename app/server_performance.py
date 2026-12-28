@@ -65,6 +65,10 @@ def _validated(data,now):
     if type(data) is not dict or type(data.get("zone")) is not str or not re.fullmatch(
             r"[A-Za-z0-9_-]{1,80}",data["zone"]):
         return
+    # A legacy sample always came from PostRender. An unknown source cannot
+    # safely be interpreted as either rendered frames or PlayerTick calls.
+    if data.get("clock","render") not in ("render","tick"):
+        return
     bounds = dict(end=now,peak_at=now,seconds=12,fps=10000,peak_ms=1500,slow=120,mod_ms=60000,drop_ms=60000)
     if any(not _number(data.get(k),limit) for k,limit in bounds.items()):
         return
@@ -72,6 +76,8 @@ def _validated(data,now):
             or not 0<=data["end"]-data["peak_at"]<=data["seconds"]+.001):
         return
     clean = {key:data[key] for key in (*bounds,"zone")}
+    if "clock" in data:
+        clean["clock"] = data["clock"]
     total,peak,slow = (data.get(key) for key in ("ai_spawns","ai_spawn_peak","ai_spawn_slow"))
     if all(type(n) is int for n in (total,peak,slow)) and 0<=slow<=peak<=total<=10000:
         clean.update(ai_spawns=total,ai_spawn_peak=peak,ai_spawn_slow=slow)
@@ -136,10 +142,11 @@ def _validated(data,now):
 
 def _reason(row):
     flags = []
+    units = "tick" if row.get("clock")=="tick" else "fotogrammi"
     if row["slow"] or row["fps"]<30:
-        flags.append("fotogrammi lenti")
+        flags.append(f"{units} lenti")
     if row.get("pause_ms",0)>=1500:
-        flags.append("pausa tra fotogrammi")
+        flags.append(f"pausa tra {units}")
     if row.get("pressure")==2:
         flags.append("sovraccarico")
     elif row.get("pressure")==1:
@@ -165,16 +172,17 @@ def _line(row):
     def val(key):
         return str(row[key]) if row.get(key) is not None else "—"
     players = "1 giocatore" if row.get("players")==1 else f"{val('players')} giocatori"
+    unit,rate = ("tick","tick/s") if row.get("clock")=="tick" else ("fotogramma","FPS")
     detail = ""
     if "frame_mod_ms" in row:
-        detail = (f" · Nel fotogramma più lento · controlli {row['frame_mod_ms']} ms"
+        detail = (f" · Nel {unit} più lento · controlli {row['frame_mod_ms']} ms"
                   f" · bottino {row['frame_drop_ms']} ms")
         if row.get("section_ms",0)>=1.:
             detail += f" · controllo più lungo · {row['section']} {row['section_ms']} ms"
     if "ai_spawns" in row:
         detail += (f" · Eventi di comparsa IA nell’intervallo {row['ai_spawns']}"
-                   f" · massimo per fotogramma {row['ai_spawn_peak']}"
-                   f" · nel fotogramma più lento {row['ai_spawn_slow']}")
+                   f" · massimo per {unit} {row['ai_spawn_peak']}"
+                   f" · nel {unit} più lento {row['ai_spawn_slow']}")
     if "p99_ms" in row:
         detail += (f" · p95 {val('p95_ms')} ms · p99 {val('p99_ms')} ms"
                    f" · pausa {val('pause_ms')} ms · oltre 33 ms {val('over33')}"
@@ -208,7 +216,7 @@ def _line(row):
             if hit["streak"]>=3:
                 detail += " da verificare"
     return (f"{row['time']} · {row['zone']} · {players} · IA {val('ai')} · "
-            f"{val('fps')} FPS · max {val('peak_ms')} ms alle {row['peak_time']} · "
+            f"{val('fps')} {rate} · max {val('peak_ms')} ms alle {row['peak_time']} · "
             f"oltre 100 ms {val('slow')} · controlli {val('mod_ms')} ms · bottino {val('drop_ms')} ms · "
             f"background {val('worker_ms')} ms · ping {val('ping_ms')} ms · "
             f"CPU max {val('cpu')}% · BL2 max {val('game_cpu')}% · RAM min {val('free_mb')} MiB · "
@@ -289,14 +297,15 @@ class Monitor:
             for key,op in (("cpu",max),("game_cpu",max),("free_mb",min)):
                 row[key] = op((v[key] for v in window if v.get(key) is not None),default=None)
             # A recurrence is a clue, never an attribution to a particular
-            # engine operation. Never match peaks across a travel or restart.
-            if self._peaks and (self._peaks[-1][0]!=row["zone"] or row.get("pause_ms")):
+            # engine operation. Never match peaks across different clocks.
+            source = (row["zone"],row.get("clock","render"))
+            if self._peaks and (self._peaks[-1][0]!=source or row.get("pause_ms")):
                 self._peaks.clear()
             if row["peak_ms"]>33:
                 at = row["peak_at"]
                 if all(any(abs(at-t-delay)<=1.5 for _,t in self._peaks) for delay in (60,120)):
                     row["periodic"] = True
-                self._peaks.append((row["zone"],at))
+                self._peaks.append((source,at))
             row["reason"] = _reason(row)
             self.report = row
             text = _line(row)

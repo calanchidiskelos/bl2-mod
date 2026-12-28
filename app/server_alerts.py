@@ -5,7 +5,7 @@ from time import monotonic
 
 _HEADER = "BL2 Mod Server\n"
 _LOAD_WARNING = ("Sovraccarico persistente dell’host per almeno 30 secondi. "
-                 "Controlla i fotogrammi lenti in Prestazioni.")
+                 "Controlla gli scatti in Prestazioni.")
 _LOAD_CLEAR = "Fluidità dell’host tornata stabile da almeno 30 secondi."
 _LOAD_COOLDOWN = 300.
 _RESTORED = "Mod ripristinate dopo il cambio mappa. "

@@ -1,4 +1,5 @@
 """BL2 canvas and key events. SDK objects never leave the game thread."""
+import os
 from time import monotonic, monotonic_ns
 from types import SimpleNamespace
 
@@ -34,14 +35,24 @@ def _literal(text):
     return str(text).replace("&","&amp;").replace("<","&lt;").replace(">","&gt;").replace("\n","<br>")
 
 
+def _primary(pc):
+    """PlayerTick may run on several controllers. Only the first local player owns the clock."""
+    try:
+        return (pc.Class.Name=="WillowPlayerController" and pc.bDeleteMe is False
+                and pc.IsLocalPlayerController() is True and pc.IsPrimaryPlayer() is True)
+    except Exception:
+        return False
+
+
 class _HostFrames:
-    """Local PostRender intervals. No SDK calls, per-frame history or worker messages."""
+    """Intervals from a single clock. Never mix PlayerTick and rendered frames."""
     zone = role = start = last = None
     note = ""
     report = None
     observe_ai = False
 
-    def __init__(self):
+    def __init__(self,clock=None):
+        self.clock = clock
         self.pacing = Pacing()
         self.window = Window()
         self.hits = self.completed_hits = None
@@ -145,10 +156,14 @@ class _HostFrames:
                 if self.observe_ai:
                     self.report.update(ai_spawns=self.ai_total,ai_spawn_peak=self.ai_peak,
                                        ai_spawn_slow=self.ai_slow)
-                noun = "fotogramma" if self.slow==1 else "fotogrammi"
-                self.note = (f"Fluidità host · {elapsed:.1f} s · {self.frames/elapsed:.1f} FPS medi · "
+                if self.clock:
+                    self.report["clock"] = self.clock
+                tick = self.clock=="tick"
+                unit = "tick/s" if tick else "FPS"
+                noun = "tick" if tick else ("fotogramma" if self.slow==1 else "fotogrammi")
+                self.note = (f"Fluidità host · {elapsed:.1f} s · {self.frames/elapsed:.1f} {unit} medi · "
                              f"{self.slow} {noun} oltre 100 ms · Durata massima {self.peak/1e6:.0f} ms · "
-                             f"Ciclo mod per fotogramma · Media {self.service_ns/self.frames/1e6:.1f} ms · "
+                             f"Ciclo mod per {'tick' if tick else 'fotogramma'} · Media {self.service_ns/self.frames/1e6:.1f} ms · "
                              f"Picco {self.service_peak/1e6:.1f} ms").replace(".",",")
                 self.start = None
         if self.start is None and not panel_open:
@@ -189,6 +204,10 @@ class Bridge:
         self.drop_depth = 0
         self.logged_drops = set()
         self.server = None
+        self._vps = os.environ.get("BL2_MOD_VPS")=="1"
+        self._rendered_at = monotonic()
+        self._tick_at = self._tick_stamp = None
+        self._advancing = False
         self._frames = _HostFrames()
         self._menu_report_after = 0.
         self._deferred_loot = False
@@ -202,11 +221,11 @@ class Bridge:
         self.fifth_damage = FifthDamage()
         self.damage_available = False
 
-    def _bind(self,name,call,*,post=False,required=True):
+    def _bind(self,name,call,*,post=False,required=True,ident=None):
         phase = Phase.POST if post else Phase.PRE
         if (name in (_DAMAGE,_DEATH,_PICKUP,_CLONE) or name in _TRAVEL_METHODS) and post:
             phase = Phase.POST_UNCONDITIONAL
-        ident = "bl2_mod."+call.__name__
+        ident = "bl2_mod."+(ident or call.__name__)
         def guarded(obj,args):
             if self.stopped:
                 return
@@ -231,7 +250,7 @@ class Bridge:
         return False
 
     def start(self, *, monitor=True):
-        self._bind(_VIEW+"PostRender",self._frame,post=True)
+        self._bind(_VIEW+"PostRender",self._frame,post=True,required=not self._vps)
         self._bind(_VIEW+"InputKey",self._viewport_input,required=False)
         self._bind(_VIEW+"InputAxis",self._axis,required=False)
         self._bind("WillowGame.WillowUIInteraction:InputAxis",self._axis,required=False)
@@ -239,7 +258,7 @@ class Bridge:
         self._bind("WillowGame.FrontendGFxMovie:SharedHandleInputKey",self._frontend,required=False)
         self._bind("WillowGame.StatusMenuExGFxMovie:HandleMapInputKey",self._map_key,required=False)
         self._bind("WillowGame.FastTravelStationGFxMovie:extActivate",self._station,required=False)
-        self._bind("Engine.PlayerController:PlayerTick",self._tick,post=True)
+        self._bind("Engine.PlayerController:PlayerTick",self._player_tick,post=True,ident="_tick")
         for event in ("HandleBadassSkillActivation","SetBadassSkillDisabled",
                       "ServerSetBadassSkillDisabled","SetBadassRewardsEarned",
                       "ServerSetBadassRewardsEarned","ServerAwardBadassReward",
@@ -298,6 +317,8 @@ class Bridge:
         try:
             from .server_mode import connect
             self.server = connect(self.runtime,self._bind)
+            if getattr(self.server,"scene",None) is not None:
+                self.server.scene.weak = getattr(self.sdk,"weak",None)
         except Exception as exc:
             self.log.warning("BL2 Mod | Monitor non disponibile | "+type(exc).__name__)
 
@@ -347,6 +368,8 @@ class Bridge:
         if getattr(self.server,"client",None) is not None:
             attempt("Monitor", self.server.client.close)
         if not exiting:
+            if getattr(self.server,"scene",None) is not None:
+                attempt("Scena",self.server.scene.restore)
             attempt("Danni", self.fifth_damage.update, self._pc, self.sdk, None)
             attempt("Grado Duro", self.rank50.update, self._pc, self.sdk, False)
             attempt("Rianimazione", self.revive.update, self.sdk, False)
@@ -677,9 +700,46 @@ class Bridge:
         self._frames.section(start,"telemetria")
         self._frames.serviced(start)
 
-    def _frame(self,obj,args):
-        # The worker is polled at most once per 45 ms. The Canvas is transient
-        # and must be painted on *every* frame including the frames in between.
+    def _player_tick(self,pc,args):
+        if self._advancing:
+            return
+        now = monotonic()
+        # Normal launches keep PostRender as their clock. A monitored host
+        # can recover even if disabling its scene also silences PostRender.
+        if not self._vps and (now-self._rendered_at<.25 or getattr(self.server,"started",False) is not True):
+            return self._tick(pc,args)
+        if not _primary(pc):
+            return
+        try:
+            world = pc.WorldInfo
+            stamp = world._get_address(),float(world.RealTimeSeconds)
+        except Exception:
+            stamp = None
+        if self._tick_at is not None:
+            age = now-self._tick_at
+            if age<.001 or (stamp is not None and stamp==self._tick_stamp and age<.25):
+                return
+        self._tick_stamp,self._tick_at = stamp,now
+        self._advance(pc,args,"tick")
+
+    def _advance(self,obj,args,clock):
+        if self._advancing:
+            return
+        self._advancing = True
+        try:
+            if self._frames.clock!=clock:
+                # Discard the partial window and any pressure associated with
+                # the previous cadence. Never attribute a switch to a lag spike.
+                observe_ai = self._frames.observe_ai
+                self._frames = _HostFrames(clock)
+                self._frames.observe_ai = observe_ai
+                if getattr(self.server,"client",None) is not None:
+                    self.server.client.metrics = None
+            self._services(obj,args)
+        finally:
+            self._advancing = False
+
+    def _services(self,obj,args):
         if not self.drop_depth and self.sdk is not None and hasattr(type(self.runtime),"pump_drops"):
             start = monotonic_ns() if self._frames.start is not None else None
             try:
@@ -709,13 +769,24 @@ class Bridge:
             except Exception:
                 # Missing monitor state must never close F8 or interrupt rendering.
                 observe_ai = self._frames.observe_ai
-                self._frames = _HostFrames()
+                self._frames = _HostFrames(self._frames.clock)
                 self.runtime._active_guests = None
                 self.runtime.pressure = 0
                 self.runtime.loot_pressure = 0
                 self.runtime.skip_sweep_at = 0.
                 self._frames.observe_ai = observe_ai
                 self.menu.host_frames = ""
+
+    def _frame(self,obj,args):
+        now = self._rendered_at = monotonic()
+        # Draw every real Canvas even when PlayerTick owns gameplay. A VPS
+        # can still advance through title screens without a local controller.
+        if self._tick_at is None or now-self._tick_at>=.25:
+            self._advance(obj,args,"render" if self._vps else None)
+        elif not self._vps:
+            # This first returning frame follows work already done by the
+            # primary controller. Give the next PostRender its normal turn.
+            self._tick_at = self._tick_stamp = None
         if not self.controls.opened:
             return
         now = monotonic()
@@ -1065,6 +1136,8 @@ class Bridge:
                 if not self.server.tick(self._pc,idle):
                     self.server = None
             except Exception as exc:
+                if getattr(self.server,"scene",None) is not None:
+                    self.server.scene.restore()
                 self.server = None
                 self.log.warning("BL2 Mod | Monitor sospeso | "+type(exc).__name__)
             self._frames.section(mark,"monitor")

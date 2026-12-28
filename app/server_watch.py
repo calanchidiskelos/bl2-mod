@@ -340,7 +340,7 @@ def _last_sample(root, pid, started, now):
     row = server_performance._validated(state.get("metrics"), beat)
     if not row or row["end"]<started or now-row["end"]>_RECENT:
         return
-    keys = ("players", "playing", "fighting", "hostiles", "ping_ms", "pressure", "fps",
+    keys = ("players", "playing", "fighting", "hostiles", "ping_ms", "pressure", "fps", "clock",
             "peak_ms", "slow", "worker_ms", "mod_ms", "drop_ms", "pending_loot", "errors")
     return dict(secondi_prima=round(now-row["end"], 1), **{k:row[k] for k in keys if k in row})
 
