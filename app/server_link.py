@@ -25,7 +25,7 @@ STAT_FIELDS = (
     "rarity_orange","rarity_pearl","rarity_seraph","rarity_unknown",
     "weapon_pistol","weapon_smg","weapon_rifle","weapon_shotgun","weapon_sniper",
     "weapon_launcher","weapon_other","roll_missing","roll_blocked","roll_refused",
-    "roll_expired","roll_full","roll_pending","roll_ok","gear_peak_us")
+    "roll_expired","roll_full","roll_pending","roll_ok","gear_peak_us","roll_fallback","roll_reserved")
 _STATE_LIMIT = 4096
 _METRICS_LIMIT = 2700
 # Four later 0.6 s polls fit between an ordinary heartbeat (3 s) and expiry (7 s).

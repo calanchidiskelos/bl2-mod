@@ -405,8 +405,21 @@ class ReservedBranchTests(unittest.TestCase):
         self.blocked.update(r.ItmPoolDefinition.ident for r in self.tables[d._RARE].BalancedItems[1:])
         for count in (0,2,8):
             self.accessories(count)
-            self.assertEqual(self.select("blue"),(None,None))
+            self.assertEqual(self.select("blue"),(None,d._RESERVED_BLUE))
         self.assertEqual(self.select(),(self.launcher,None))
+
+    def test_only_verified_reserved_branches_count_as_protected(self):
+        table = self.tables[d._RARE]
+        self.blocked.update(r.ItmPoolDefinition.ident for r in table.BalancedItems)
+        self.assertEqual(self.select("blue"),(None,d._RESERVED_BLUE))
+        self.blocked.remove(self.blue.ident)
+        self.blocked.update(r.ItmPoolDefinition.ident for r in self.blue.BalancedItems)
+        with patch.object(self.blue.BalancedItems[0],"bDropOnDeath",False):
+            self.assertEqual(self.select("blue"),(None,None))
+        with patch.object(table.BalancedItems[0].Probability,"BaseValueScaleConstant",0.):
+            self.assertEqual(self.select("blue"),(None,None))
+        self.blocked.add(table.ident)
+        self.assertEqual(self.select("blue"),(None,None))
 
     def test_only_free_launcher_family_never_forced_early(self):
         self.accessories(10)
@@ -431,7 +444,23 @@ class ReservedBranchTests(unittest.TestCase):
         self.history.record("WillowArtifact",False,g.Details("blue"))
         self.blocked.update((self.blue.ident,self.alien.ident))
         self.assertIs(self.select()[0],self.tables[d._VERY_RARE].BalancedItems[2].ItmPoolDefinition)
-        self.assertIsNone(self.select("legendary")[0])
+        self.assertEqual(self.select("legendary"),
+                         (self.tables[d._VERY_RARE].BalancedItems[2].ItmPoolDefinition,d._VERY_RARE))
+
+    def test_missing_legendary_still_prefers_free_launcher_before_any_inventory_call(self):
+        self.accessories(10)
+        launcher = self.blue.BalancedItems[-1].ItmPoolDefinition
+        self.blocked.remove(launcher.ident)
+        self.assertEqual(self.select("legendary"),(launcher,d._RARE))
+
+    def test_valid_special_is_chosen_before_any_fallback_or_preference(self):
+        self.accessories(10)
+        path = g._ORANGE[0]
+        entry = next(item for item in loot_catalog.SPECIALS if item.name=="Badaboom")
+        special = self.tables[path] = pool(path,row(balance=Asset(entry.cls,entry.path)))
+        with patch.object(d,"_boss_table",side_effect=AssertionError), \
+                patch.object(self.history,"request",side_effect=AssertionError):
+            self.assertEqual(self.select("legendary"),(special,None))
 
 
 class SpecialPoolTests(unittest.TestCase):

@@ -166,7 +166,7 @@ class PanelTests(unittest.TestCase):
         totals = dict.fromkeys(perf._TOTALS, 0)
         totals.update(kills_boss=2, kills_raid=1, rarity_orange=7, rarity_purple=6,
                       gear_purple=12, roll_missing=9, roll_expired=5, roll_ok=11,
-                      roll_pending=2, weapon_launcher=3, gear_peak_us=2980)
+                      roll_pending=2, weapon_launcher=3, gear_peak_us=2980, roll_fallback=3, roll_reserved=2)
         row = dict(end=15, peak_at=10, seconds=10, zone="Ice_P", slow=0, players=5, ai=60,
                    playing=4, fighting=2, hostiles=16, fps=60, peak_ms=20, mod_ms=0, drop_ms=1)
         ui.update({}, perf._validated(dict(row, stats=totals), 15), (), "")
@@ -176,9 +176,14 @@ class PanelTests(unittest.TestCase):
             expected = "2,98 ms" if key=="gear_peak_us" else str(totals.get(key, row.get(key)))
             self.assertEqual(widget["text"], expected, key)
         self.assertEqual(ui.match_counts["gear_purple"]["text"], "12")
+        self.assertEqual(ui.combat_counts["roll_ok"]["text"], "11")
+        self.assertEqual(ui.combat_counts["roll_fallback"]["text"], "3")
+        self.assertEqual(ui.combat_counts["roll_reserved"]["text"], "2")
         self.assertEqual(ui.match_counts["playing"]["text"], "4")
         self.assertIn("10 s", ui.combat_notice["text"])
         ui.update({}, dict(stats=dict(gear_purple=3), playing=3, players=5), (), "")
+        self.assertEqual(ui.combat_counts["roll_fallback"]["text"], "—")
+        self.assertEqual(ui.combat_counts["roll_reserved"]["text"], "—")
         self.assertTrue(all(w["text"] == "—" for w in ui.combat_counts.values()))
         self.assertIn("In attesa", ui.combat_notice["text"])
 

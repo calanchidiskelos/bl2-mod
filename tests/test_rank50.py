@@ -104,7 +104,7 @@ class Rank50Tests(unittest.TestCase):
                 bIsSaving=False,bIsSpectator=False,bOnlySpectator=False,bBot=False,
                 InjuredState=0,InjuredDeadState=0)
         pc.Pawn = Actor("WillowPlayerPawn",WorldInfo=self.world,Controller=pc,PlayerReplicationInfo=pri,
-                        InjuredState=0,GetHealth=lambda:100.)
+                        InjuredState=0,GetHealth=lambda:100.,Weapon=None)
         self.world.GRI.PRIArray.append(pri)
         self.world.Game.NumPlayers += 1
         if loaded:
@@ -166,26 +166,124 @@ class Rank50Tests(unittest.TestCase):
             suffix = entry.EffectData.AttributeToModify._path_name().removeprefix("D_Attributes.")
             self.assertAlmostEqual(entry.Modifier.Value,percent*.01*rank50._STATS[suffix][1],places=5)
 
-    def test_weapon_diagnostic_requires_the_actual_primary_modifier_once(self):
-        weapon = Actor("WillowWeapon",InstantHitDamageModifierStack=[])
-        self.host.Pawn.Weapon = weapon
+    def equip(self,pc):
+        effects = {row.EffectData.AttributeToModify._path_name():row.Modifier
+                   for row in self.skill(pc).SkillEffects}
+        gun = Actor("WillowWeapon",
+                    InstantHitDamageModifierStack=[effects["D_Attributes.Weapon.WeaponDamage"]],
+                    ReloadTimeModifierStack=[effects["D_Attributes.Weapon.WeaponReloadSpeed"]])
+        pc.Pawn.Weapon = gun
+        return gun
+
+    def test_damage_and_reload_each_require_the_exact_primary_modifier_once(self):
+        gun = self.equip(self.host)
         self.settle()
-        self.assertIn("equipaggiate 0/1",self.mod._status)
-        row = next(x for x in self.skill(self.host).SkillEffects
-                   if x.EffectData.AttributeToModify._path_name()=="D_Attributes.Weapon.WeaponDamage")
-        weapon.InstantHitDamageModifierStack = [Record(Value=row.Modifier.Value,Type=999)]
+        self.assertIn("danno 1/1 · ricarica 1/1",self.mod._status)
+        hit,speed = gun.InstantHitDamageModifierStack,gun.ReloadTimeModifierStack
+        hit.insert(0,copy(hit[0]))
+        speed.append(speed[0])
         self.settle()
-        self.assertIn("equipaggiate 0/1",self.mod._status)
-        weapon.InstantHitDamageModifierStack.append(row.Modifier)
+        self.assertIn("danno 1/1 · ricarica 0/1",self.mod._status)
+        hit.append(hit[-1])
+        speed.pop()
         self.settle()
-        self.assertIn("equipaggiate 1/1",self.mod._status)
-        weapon.InstantHitDamageModifierStack.append(row.Modifier)
+        self.assertIn("danno 0/1 · ricarica 1/1",self.mod._status)
+        hit[:] = hit[:1]
+        speed[:] = [copy(speed[0])]
         self.settle()
-        self.assertIn("equipaggiate 0/1",self.mod._status)
-        self.host.Pawn.Weapon = None
-        self.settle()
+        self.assertIn("danno 0/1 · ricarica 0/1",self.mod._status)
         self.check(self.host,59)
-        self.assertEqual(len(weapon.InstantHitDamageModifierStack),3)
+
+    def test_brief_holster_and_swap_do_not_log_or_recalculate_any_bonus(self):
+        self.equip(self.host)
+        self.settle()
+        skill = self.skill(self.host)
+        effects = skill.SkillEffects
+        self.host.Pawn.Weapon = None
+        with patch.object(rank50,"_weapon_checks",wraps=rank50._weapon_checks) as checks:
+            with patch(f"{__name__}.refresh") as engine:
+                self.assertIsNone(self.tick(elapsed=1.))
+                self.assertIsNone(self.tick(elapsed=1.))
+                gun = self.equip(self.host)
+                self.assertIsNone(self.tick(elapsed=1.))
+                hit = gun.InstantHitDamageModifierStack.pop()
+                self.assertIsNone(self.tick(elapsed=1.))
+                gun.InstantHitDamageModifierStack.append(hit)
+                self.assertIsNone(self.tick(elapsed=1.))
+                self.assertEqual(checks.call_count,5)
+                engine.assert_not_called()
+        self.assertIs(skill.SkillEffects,effects)
+        self.assertIn("danno 1/1 · ricarica 1/1",self.mod._status)
+        self.check(self.host,59)
+
+    def test_persistent_weapon_change_logs_after_two_seconds_without_delaying_skill_failure(self):
+        self.equip(self.host)
+        self.settle()
+        self.host.Pawn.Weapon = None
+        self.assertIsNone(self.tick(elapsed=1.))
+        self.assertIsNone(self.tick(elapsed=1.))
+        note = self.tick(elapsed=1.)
+        self.assertIn("senza arma in mano 1",note)
+        self.assertNotIn("0/1",note)
+        self.assertIsNone(self.tick())
+        gun = self.equip(self.host)
+        gun.ReloadTimeModifierStack.clear()
+        self.assertIsNone(self.tick(elapsed=1.))
+        self.assertIn("danno 1/1 · ricarica 0/1",self.tick(elapsed=2.))
+        self.equip(self.host)
+        self.assertIsNone(self.tick(elapsed=1.))
+        self.skill(self.host).SkillEffects[0].Modifier.Value = 0.
+        note = self.tick(elapsed=1.)
+        self.assertIn("0/1 giocatori",note)
+        self.assertNotIn("danno",note)
+        self.assertIn("danno 1/1 · ricarica 1/1",self.tick(elapsed=.15))
+
+    def test_mixed_party_counts_only_observable_links_of_confirmed_players(self):
+        host = self.equip(self.host)
+        idle,guest,partial,joining = [self.add(i,9.) for i in range(201,205)]
+        self.equip(guest).InstantHitDamageModifierStack = host.InstantHitDamageModifierStack
+        del self.equip(partial).ReloadTimeModifierStack
+        self.equip(joining)
+        joining.PlayerReplicationInfo.bSaveGameLoaded = False
+        self.settle()
+        self.assertIn("4/5 giocatori",self.mod._status)
+        self.assertIn("danno 2/3 · ricarica 2/2",self.mod._status)
+        self.assertIn("dati ricarica non disponibili per 1",self.mod._status)
+        self.assertIn("senza arma in mano 1",self.mod._status)
+        self.check(idle,59)
+        self.check(joining,9)
+
+    def test_missing_weapon_property_and_unreadable_stacks_are_not_disconnections(self):
+        del self.host.Pawn.Weapon
+        self.settle()
+        for gun in (Actor("WillowWeapon"),Actor("WillowWeapon",bDeleteMe=True),
+                    Actor("OtherWeapon"),Actor("WillowWeapon",InstantHitDamageModifierStack=None,
+                                              ReloadTimeModifierStack=[None]*129)):
+            with self.subTest(gun=gun):
+                self.assertIn("dati danno non disponibili per 1",self.mod._status)
+                self.assertIn("dati ricarica non disponibili per 1",self.mod._status)
+                self.assertNotIn("senza arma",self.mod._status)
+                self.host.Pawn.Weapon = gun
+                self.assertIsNone(self.tick())
+                self.assertIsNone(self.tick())
+        self.check(self.host,59)
+
+    def test_weapon_replaced_between_stack_reads_cannot_be_reported_as_equipped(self):
+        gun = self.equip(self.host)
+        other = self.equip(self.host)
+        self.host.Pawn.Weapon = gun
+        pawn = self.host.Pawn
+        class SwitchingStack(list):
+            def __iter__(self):
+                pawn.Weapon = other
+                return super().__iter__()
+        gun.ReloadTimeModifierStack = SwitchingStack(gun.ReloadTimeModifierStack)
+        self.tick()
+        note = self.tick()
+        self.assertIn("dati danno non disponibili per 1",note)
+        self.assertIn("dati ricarica non disponibili per 1",note)
+        self.settle()
+        self.assertIn("danno 1/1 · ricarica 1/1",self.mod._status)
 
     def test_all_fourteen_bonuses_both_hands_and_inverse_stats(self):
         self.assertEqual(len(rank50._STATS),19)

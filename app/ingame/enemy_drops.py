@@ -1093,6 +1093,7 @@ def _sweep(entries,limit,*,pending=False):
 _GEAR_CAP = 48
 _GEAR_TTL = 4.
 _GEAR_INTERVAL = (0.,.020,.050)
+_RESERVED_BLUE = object()
 
 
 class _Ticket(NamedTuple):
@@ -1111,8 +1112,8 @@ class _RewardQueue:
         self.waiting = 0
         self.next_at = 0.
         self.peak = 0
-        self.counts = dict.fromkeys(("roll_missing","roll_blocked","roll_refused",
-                                     "roll_expired","roll_full","roll_ok"),0)
+        self.counts = dict.fromkeys(("roll_missing","roll_reserved","roll_blocked","roll_refused",
+                                     "roll_expired","roll_full","roll_ok","roll_fallback"),0)
 
     def stats(self):
         peak,self.peak = self.peak,0
@@ -1146,12 +1147,18 @@ class _RewardQueue:
 
     def _select(self,sdk,pc,name,stage,blocked):
         """Check alternate selectors before BL2 rolls once. No inventory retries."""
-        preference = None if name=="legendary" else self.rewards.request(stage)
-        if not preference:
+        if name=="legendary":
+            # Keep the original special draw and its validation budget. If no
+            # eligible table is resident, use the ordinary selectors below.
             special = gear_rewards.special_pool(sdk,name,stage,blocked,pc,self.rewards)
-            if special is not None or name=="legendary":
+            if special is not None:
                 return special,None
-        tiers = (_VERY_RARE,_RARE) if name=="purple" else (_RARE,)
+        preference = self.rewards.request(stage)
+        if name=="purple" and not preference:
+            special = gear_rewards.special_pool(sdk,name,stage,blocked,pc,self.rewards)
+            if special is not None:
+                return special,None
+        tiers = (_VERY_RARE,_RARE) if name in ("purple","legendary") else (_RARE,)
         tables = {}
         # With a long launcher drought and no weapons at all, try a normal
         # weapon if every safe launcher branch is absent or reserved.
@@ -1166,18 +1173,21 @@ class _RewardQueue:
                     pool = self.rewards.prefer(*tables[tier],blocked,stage,request=goal)
                     if pool is not None:
                         return pool,tier
-                if tier==_VERY_RARE and goal:
+                if name=="purple" and tier==_VERY_RARE and goal:
                     alien = gear_rewards.special_pool(sdk,name,stage,blocked,pc,self.rewards,request=goal)
                     if alien is not None:
                         return alien,None
+        if name=="blue" and tables[_RARE] and gear_rewards.reserved_blue(*tables[_RARE],blocked):
+            return None,_RESERVED_BLUE
         return None,None
 
     def _award(self,ticket,pc,sdk,history):
         draw,slot = ticket.draw,ticket.slot
         blocked = draw.rules[3]
-        pool,tier = self._select(sdk,pc,ticket.plan[slot],draw.stage,blocked)
+        requested = ticket.plan[slot]
+        pool,tier = self._select(sdk,pc,requested,draw.stage,blocked)
         if pool is None:
-            return "roll_missing"
+            return "roll_reserved" if tier is _RESERVED_BLUE else "roll_missing"
         if not _address(pool) or _address(pool) in blocked:
             return "roll_blocked"
         live = _pickups(pc)
@@ -1213,6 +1223,10 @@ class _RewardQueue:
         history.totals["gear_launchers"] += int(launcher or details.family=="launcher")
         if tier is not None:
             history.totals["gear_purple" if tier==_VERY_RARE else "gear_blue"] += 1
+            # Subset of successful drops only. The tier describes the source
+            # table. Actual colour and the orange drought use the item itself.
+            if requested=="legendary" or (requested=="purple" and tier==_RARE):
+                self.counts["roll_fallback"] += 1
         return "roll_ok"
 
     def pump(self,get_pc,sdk,rules,pressure,base,history):

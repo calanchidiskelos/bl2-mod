@@ -104,15 +104,83 @@ class HostDrops(unittest.TestCase):
         self.step()
         self.assertEqual(self.roll.call_count,1)
 
-    def test_missing_legendary_table_is_reported_without_fabricating_a_substitute(self):
+    def test_missing_legendary_uses_one_checked_purple_table_and_reports_actual_item(self):
         self.chance.return_value = .05
         self.kill(self.boss(1200.))
+        gear = [self.boss_weapon() for _ in range(3)]
+        for item in gear:
+            item.RarityLevel = "Rare"
+        self.roll.side_effect = [(True,[item]) for item in gear]
         for _ in range(3):
             self.step()
         stats = self.drops.stats()
+        self.assertEqual([call.args[0].path for call in self.roll.call_args_list],[d._VERY_RARE]*3)
+        self.assertEqual((stats["roll_ok"],stats["roll_fallback"],stats["roll_missing"]),(3,1,0))
+        self.assertEqual((stats["rarity_blue"],stats["rarity_purple"],stats["rarity_orange"]),(3,0,0))
+        self.assertEqual(self.drops._rewards.rewards.dry,1)
+        for item in gear:
+            item.DropFrom.assert_called_once()
+
+    def test_fallback_to_blue_counts_one_success_per_slot_even_from_legendary(self):
+        self.chance.return_value = .05
+        self.kill(self.boss(1200.))
+        self.pool(d._VERY_RARE).bAutoReadyItems = True
+        for _ in range(3):
+            self.step()
+        stats = self.drops.stats()
+        self.assertEqual([call.args[0].path for call in self.roll.call_args_list],[d._RARE]*3)
+        self.assertEqual((stats["roll_ok"],stats["roll_fallback"],stats["roll_missing"]),(3,3,0))
+        self.assertEqual((stats["gear_blue"],stats["gear_purple"]),(3,0))
+
+    def test_failed_or_mission_fallback_never_retries_and_never_claims_success(self):
+        self.chance.return_value = .05
+        self.kill(self.boss(1200.))
+        self.pool(d._VERY_RARE).bShopsHaveInfiniteQuantity = True
+        quest = self.boss_weapon()
+        quest.IsMissionWeapon = lambda:True
+        uncertain = self.boss_weapon()
+        uncertain.DropFrom.side_effect = RuntimeError
+        self.roll.side_effect = [(True,[quest]),(True,[uncertain]),(False,[])]
+        for _ in range(4):
+            self.step()
+        stats = self.drops.stats()
+        self.assertEqual(self.roll.call_count,3)
+        self.assertEqual((stats["roll_ok"],stats["roll_fallback"],stats["roll_missing"]),(0,0,0))
+        self.assertEqual((stats["roll_blocked"],stats["roll_refused"]),(1,2))
+        quest.DropFrom.assert_not_called()
+        uncertain.DropFrom.assert_called_once()
+
+    def test_missing_legendary_still_skips_with_no_safe_fallback(self):
+        self.chance.return_value = .05
+        self.kill(self.boss(1200.))
+        self.step()
+        self.step()
+        for tier in (d._VERY_RARE,d._RARE):
+            self.pool(tier).bShopsHaveInfiniteQuantity = True
+        self.step()
+        stats = self.drops.stats()
         self.assertEqual(stats["roll_missing"],1)
+        self.assertEqual(stats["roll_fallback"],0)
         self.assertEqual(stats["roll_ok"],2)
         self.assertEqual(self.roll.call_count,2)
+
+    def test_protected_blue_roll_in_pandorapark_never_generates_an_item(self):
+        pawn = self.boss(200.)
+        self.level.path = "PandoraPark_P.TheWorld:PersistentLevel"
+        table = self.pool(d._RARE)
+        branches = [row.ItmPoolDefinition for row in table.BalancedItems]
+        branches[0] = weapon_table("04_Rare")
+        branches[0].BalancedItems[-1].Probability.BaseValueScaleConstant = 4.
+        table.BalancedItems = [stock_row(i,branch) for i,branch in enumerate(branches)]
+        blocked = {item.addr for item in branches[1:]}
+        blocked.update(row.ItmPoolDefinition.ident for row in branches[0].BalancedItems)
+        self.rules = (*self.rules[:3],frozenset(blocked))
+        self.kill(pawn)
+        self.step()
+        stats = self.drops.stats()
+        self.assertEqual((stats["roll_reserved"],stats["roll_missing"],stats["roll_fallback"]),(1,0,0))
+        self.assertEqual((stats["roll_ok"],stats["roll_pending"]),(0,0))
+        self.roll.assert_not_called()
 
     def test_gear_queue_does_not_reuse_existing_or_mission_items(self):
         self.kill(self.boss(700.))

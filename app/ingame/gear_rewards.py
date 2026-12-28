@@ -234,6 +234,25 @@ def _families(weapons,blocked):
     return options
 
 
+def reserved_blue(pool,children,blocked):
+    """Only diagnose an exhausted, verified rare table. Never bypass the guard."""
+    try:
+        # _boss_table has already checked all five child identities. A missing
+        # row, a disabled weapon draw or an unknown family is inconclusive.
+        if not blocked or not _allowed(pool,blocked) or len(children)!=5:
+            return False
+        if not all(child._get_address() and child._get_address() in blocked for child in children[1:]):
+            return False
+        weapons = children[0]
+        if weapons._get_address() and weapons._get_address() in blocked:
+            return True
+        # _families returns None for an invalid layout and {} only when all
+        # six known, active families are reserved by mission references.
+        return _gear_row(pool.BalancedItems[0],0) and _families(weapons,blocked)=={}
+    except _ERRORS:
+        return False
+
+
 def _launcher(pool,blocked):
     """A directed launcher roll must end in an ordinary, resident BL2 balance."""
     if not _allowed(pool,blocked):

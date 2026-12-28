@@ -164,6 +164,17 @@ class ServerLinkTests(unittest.TestCase):
         self.show()
         self.assertIsNone(self.control.metrics)
 
+    def test_new_drop_counters_preserve_098_wire_positions(self):
+        self.start()
+        # 0.9.8 ended with the successful drop count and generation time.
+        old = [None] * 49 + [11, 2980]
+        values = {"roll_ok":11, "gear_peak_us":2980}
+        for vector,expected in ((old,values),(old+[3,2],dict(values,roll_fallback=3,roll_reserved=2))):
+            link._put(self.folder,"state.json",token=self.control.token,time=self.clock.return_value,
+                      message=_LABEL,candidate=_A,metrics={"stats_v1":vector})
+            self.assertEqual(self.control.status(),_LABEL)
+            self.assertEqual(self.control.metrics["stats"],expected)
+
     def test_short_counter_vector_tolerates_absent_values_and_cannot_override_status(self):
         self.start()
         first,_,_,fourth = link.STAT_FIELDS[:4]

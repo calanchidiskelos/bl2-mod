@@ -40,7 +40,9 @@ _RARITIES = (("Rarità effettiva del bonus", (("rarity_white", "Comune"), ("rari
                                            ("rarity_etech", "E-tech"), ("rarity_orange", "Leggendario"),
                                            ("rarity_pearl", "Perlaceo"), ("rarity_seraph", "Serafico"),
                                            ("rarity_unknown", "Non identificata"))),
-             ("Estrazioni", (("roll_ok", "Riuscite"),)))
+             ("Estrazioni", (("roll_ok", "Riuscite"),
+                             ("roll_fallback", "Di cui con altra tabella"),
+                             ("roll_reserved", "Saltate per tutela missioni"))))
 _RARITY_COLORS = {"rarity_white": TEXT, "rarity_green": "#92dc84", "rarity_blue": BLUE,
                   "rarity_purple": "#cbacff", "rarity_etech": "#fa90da", "rarity_orange": "#ffac6a",
                   "rarity_pearl": "#76e4ef", "rarity_seraph": "#ff9eab"}

@@ -102,23 +102,51 @@ def _target(personal, bonus):
     return target
 
 
-def _weapon_link(pc,modifier):
-    """A skill coefficient alone cannot confirm attachment to the active gun."""
+def _weapon_link(gun,field,modifier):
+    """Read one stack. An unavailable stack cannot establish a missing link."""
+    try:
+        stack = getattr(gun,field)
+        if len(stack)<=128:
+            return sum(item==modifier for item in stack)==1
+    except Exception:
+        pass
+    return None
+
+
+def _weapon_checks(pc,damage,reload):
+    """None means no primary weapon in hand. Each link can also be unreadable."""
     try:
         pawn = pc.Pawn
         gun = pawn.Weapon
-        if not gun or gun.Class.Name!="WillowWeapon" or gun.bDeleteMe:
-            return False
-        stack = gun.InstantHitDamageModifierStack
-        return (len(stack)<=128 and sum(item==modifier for item in stack)==1
-                and pc.Pawn==pawn and pawn.Weapon==gun)
+        if gun is None:
+            return None
+        if gun.Class.Name=="WillowWeapon" and not gun.bDeleteMe:
+            hit = _weapon_link(gun,"InstantHitDamageModifierStack",damage)
+            speed = _weapon_link(gun,"ReloadTimeModifierStack",reload)
+            if pc.Pawn==pawn and pawn.Weapon==gun and not gun.bDeleteMe:
+                return hit,speed
     except Exception:
-        # Some weapons are being swapped or have no accessible hit stack.
-        # A missing observation never justifies adding a second modifier.
-        return False
+        pass
+    return None,None
 
 
-def _apply(skill,layout,enable,state,disabled,linked):
+def _weapon_report(checks):
+    if not checks:
+        return ""
+    equipped = [row for row in checks if row is not None]
+    parts = []
+    for label,links in zip(("danno","ricarica"),zip(*equipped)):
+        unknown = links.count(None)
+        if len(links)>unknown:
+            parts.append(f"{label} {links.count(True)}/{len(links)-unknown}")
+        if unknown:
+            parts.append(f"dati {label} non disponibili per {unknown}")
+    if len(equipped)<len(checks):
+        parts.append(f"senza arma in mano {len(checks)-len(equipped)}")
+    return " Armi principali · "+" · ".join(parts)+"."
+
+
+def _apply(skill,layout,enable,state,disabled,checks):
     """Add to the native BAR modifier, never to the final weapon or pawn stat.
 
     A token event invalidates just that player's snapshot. Give the engine a
@@ -131,7 +159,7 @@ def _apply(skill,layout,enable,state,disabled,linked):
     native = []
     fixed = []
     confirmed = True
-    weapon = None
+    damage = reload = None
     for i,entry in enumerate(skill.SkillEffects):
         data = entry.EffectData
         path = data.AttributeToModify._path_name()
@@ -141,7 +169,9 @@ def _apply(skill,layout,enable,state,disabled,linked):
                  and data.EffectTarget==1 and data.TargetCriteria==0
                  and mod.Class.Name=="AttributeModifier")
         if path=="D_Attributes.Weapon.WeaponDamage":
-            weapon = mod
+            damage = mod
+        elif path=="D_Attributes.Weapon.WeaponReloadSpeed":
+            reload = mod
         seen.add(path)
         base = data.BaseModifierValue
         stock = original.BaseModifierValue
@@ -162,8 +192,8 @@ def _apply(skill,layout,enable,state,disabled,linked):
         if enable and not native and not state.recalculate and disabled==state.disabled:
             if not confirmed:
                 skill.bForceRefreshModifiersNextTick = True
-            elif weapon is not None and _weapon_link(skill.SkillInstigator,weapon):
-                linked.add(skill.SkillInstigator._get_address())
+            else:
+                checks.append(_weapon_checks(skill.SkillInstigator,damage,reload))
             return confirmed
         # A partially rebuilt native skill can still contain stale Modifier
         # values. Return all owned entries before the next sample.
@@ -210,7 +240,8 @@ class Rank50:
         self._next = self._last = 0.
         self._owned = {}
         self._missing = {}
-        self._status = None
+        self._status = self._summary = self._pending = None
+        self._announce = 0.
 
     def dirty(self,owner=None):
         # Post hooks merely schedule work. Never alter a skill inside a native
@@ -226,12 +257,24 @@ class Rank50:
                 instance.recalculate = True
         self._next = min(self._next,self._last+.10)
 
-    def _change(self,message):
-        if self._status!=message:
-            self._status = message
-            return message
+    def _change(self,summary,checks=()):
+        message = summary+_weapon_report(checks)
+        if message==self._status:
+            self._pending = None
+            return
+        # Debounce weapon-only log changes during swaps. Never delay a skill
+        # update, a roster change, or a failure to verify the bonus itself.
+        if checks and summary==self._summary:
+            if self._pending!=message:
+                self._pending = message
+                self._announce = self._last+2.
+            if self._last<self._announce:
+                return
+        self._pending = None
+        self._summary,self._status = summary,message
+        return message
 
-    def _player(self,key,pc,manager,definition,layout,weak,enabled,now,linked):
+    def _player(self,key,pc,manager,definition,layout,weak,enabled,now,checks):
         pri = pc.PlayerReplicationInfo
         if (not pri.bSaveGameLoaded or pri.bIsSaving or not pc.Pawn
                 or pc.Pawn.bDeleteMe or pc.Pawn.WorldInfo!=pc.WorldInfo):
@@ -273,7 +316,7 @@ class Rank50:
         if not enabled and state.created and disabled:
             manager.DeactivateSkill(pc,definition,False)
             _require(manager.GetActiveSkillForInstigatorByDefinition(pc,definition)!=skill)
-        elif not _apply(skill,layout,enabled,state,disabled,linked):
+        elif not _apply(skill,layout,enabled,state,disabled,checks):
             self._next = min(self._next,now+.10)
             return False
         if not enabled:
@@ -299,11 +342,11 @@ class Rank50:
             definition = sdk.find_object("WillowGame.SkillDefinition",_PATH)
             layout = _layout(definition)
             count = 0
-            linked = set()
+            checks = []
             failure = ""
             for key,pc in owners.items():
                 try:
-                    if self._player(key,pc,manager,definition,layout,sdk.weak,enabled,now,linked):
+                    if self._player(key,pc,manager,definition,layout,sdk.weak,enabled,now,checks):
                         count += 1
                 except Exception as exc:
                     # An incomplete join must not prevent other players updating.
@@ -311,6 +354,6 @@ class Rank50:
             if not enabled:
                 return self._change(_RETRY if self._owned else _OFF)
             return self._change(f"Grado Duro · +50% verificato sull’host per {count}/{len(owners)} giocatori."
-                                f" Effetto confermato sulle armi equipaggiate {len(linked)}/{len(owners)}."+failure)
+                                +failure,checks)
         except Exception as exc:
             return self._change((_WAIT if enabled else _RETRY)+" "+phase+" · "+type(exc).__name__)
