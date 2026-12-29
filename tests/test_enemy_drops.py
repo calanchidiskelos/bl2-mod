@@ -304,6 +304,28 @@ class EnemyDropTests(unittest.TestCase):
         pool.BalancedItems[1].bDropOnDeath = False
         self.assertIs(d._boss_pool(self.sdk,d._VERY_RARE,(),history,14),pool)
 
+    def test_repeated_grenade_fallback_has_one_native_call_and_counts_only_success(self):
+        purple,_ = self.weighted_pool(d._VERY_RARE)
+        blue,_ = self.weighted_pool(d._RARE)
+        blocked = frozenset(row.ItmPoolDefinition.addr for table in (purple,blue)
+                            for i,row in enumerate(table.BalancedItems)
+                            if i!=2 and not (table is blue and i==0))
+        draw = Record(stage=35,rules=(*self.rules[:3],blocked))
+        ticket = d._Ticket(None,draw,(4.,5.,6.),("purple",),0,0.)
+        queue = d._RewardQueue()
+        queue.rewards.record("WillowGrenadeMod",False,d.gear_rewards.Details("purple"))
+        self.player.Location = self.position
+        for ok in (False,True):
+            self.roll.reset_mock()
+            self.roll.side_effect = lambda *args:(ok,[self.boss_weapon()] if ok else [])
+            with patch.object(d.gear_rewards,"random",return_value=.99):
+                result = queue._award(ticket,self.pc,self.sdk,self.drops._gear)
+            self.assertEqual(result,"roll_ok" if ok else "roll_refused")
+            self.roll.assert_called_once_with(blue.BalancedItems[0].ItmPoolDefinition,35,0,self.pc,[],None,1.,False)
+            self.assertEqual(len(self.pickups),int(ok))
+            self.assertEqual(queue.counts["roll_fallback"],int(ok))
+            self.assertEqual(queue.rewards.last,"WillowWeapon" if ok else "WillowGrenadeMod")
+
     def test_split_boss_reference_uses_eligible_guest_median_only_as_arena_fallback(self):
         self.rules = self.party(3)
         self.pri.Team = Record(TeamIndex=2)

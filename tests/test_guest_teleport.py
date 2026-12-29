@@ -501,7 +501,7 @@ class GuestTravelTests(unittest.TestCase):
     def test_five_players_lingering_camera_can_list_and_join_after_recovery(self):
         guest = self.guest
         self.walking_party()
-        # Four teammates, including an experimental seat, on two pages.
+        # All four names fit alongside the header and the sender's command.
         for x in (4000,5300):
             player = make_player(self.world,x)
             player.Pawn.Physics = 1
@@ -518,10 +518,10 @@ class GuestTravelTests(unittest.TestCase):
         guest.SetCinematicMode.side_effect = lambda *args:self.lock_player(False)
         self.send("!tp team")
         self.finish()
-        self.assertIn("92 -",self.last_text())
-        self.send("!tp next")
-        self.finish()
-        self.assertIn("94 -",self.last_text())
+        lines = [c.args[1] for c in guest.TeamMessage.call_args_list]
+        self.assertEqual(len(lines),5)
+        for number,line in enumerate(lines[1:],91):
+            self.assertIn(f"{number} -",line)
         self.send("!tp 94")
         self.finish()
         self.assertIn(tp._REPLIES["joined"],self.last_text())
@@ -578,14 +578,16 @@ class GuestTravelTests(unittest.TestCase):
         guest.SetCinematicMode.assert_not_called()
         guest.ClientSetLocation.assert_not_called()
 
-    def test_team_skips_respawning_target_without_blocking_sender(self):
+    def test_team_shows_respawning_target_without_authorizing_a_jump(self):
         self.walking_party()
         self.other.Pawn.bIsAwaitingRespawn = True
         self.send("!tp team")
         self.finish()
-        self.assertIn("91 -",self.last_text())
+        self.assertIn("Ally_ (busy now)",self.last_text())
+        self.other.Pawn.bIsAwaitingRespawn = False
         self.send("!tp 92")
         self.assertFalse(self.queue)
+        self.assertIn(tp._REPLIES["team_selection"],self.last_text())
         self.guest.TeleportPlayer.assert_not_called()
 
     def test_stable_kismet_flags_survive_a_list_and_guest_jump_without_control_changes(self):
@@ -795,11 +797,11 @@ class GuestTravelTests(unittest.TestCase):
         extra.Pawn.GetCollisionHeight = lambda:80.
         extra.Pawn.GetCollisionRadius = lambda:40.
         extra.PlayerReplicationInfo.PlayerName = "Terzo"
-        self.send("!tp team")
+        self.send("!tp team 1")
         self.finish()
         self.assertIn("!tp team 2",self.guest.TeamMessage.call_args_list[0].args[1])
         self.assertNotIn("Terzo",str(self.guest.TeamMessage.call_args_list))
-        self.send("!tp team 2")
+        self.send("!tp next")
         self.finish()
         self.assertIn("93 - Terzo",self.last_text())
         self.send("!tp 91")
@@ -963,6 +965,159 @@ class GuestTravelTests(unittest.TestCase):
         self.tp.finish(self.get_pc,self.queue.pop(0),None)
         self.guest.TeleportPlayer.assert_not_called()
         self.assertIn(tp._REPLIES["scan"],self.last_text())
+
+    def watch_jump(self):
+        self.tp = tp.Guests()
+        self.tp.log = Mock()
+        self.tp.on_result = Mock()
+        self.world.Game.NumPlayers = len(self.world.GRI.PRIArray)
+        self.guest.ClientSetLocation.reset_mock()
+        self.guest.TeleportPlayer.reset_mock()
+        pawn = self.walking_party()
+        start = tp._xyz(pawn.Location)
+        self.send("!tp go")
+        self.finish(point(8200))
+        self.guest.ClientSetLocation.assert_called_once()
+        self.assertIn(tp._NOTES["confirmed"],str(self.tp.log.info.call_args_list))
+        return start
+
+    def movement(self,stamp,pos,owner=None):
+        x,y,z = pos
+        args = Record(TimeStamp=stamp,ClientLoc=Record(X=x,Y=y,Z=z))
+        self.tp.observe_move(owner or self.guest,args)
+        return args
+
+    def test_two_distinct_delayed_origins_resync_only_current_guest_position_and_recheck(self):
+        start = self.watch_jump()
+        self.now += .52
+        self.movement(10.,start)
+        self.tp.service_arrivals(self.get_pc,self.session)
+        self.guest.ClientSetLocation.assert_called_once()
+        args = self.movement(10.1,start)
+        args.ClientLoc.X = 99_999  # SDK parameters expire when the callback returns.
+        self.guest.ClientSetLocation.assert_called_once()
+        current = self.guest.Pawn.Location = Record(X=8250,Y=10,Z=20)
+        self.tp.service_arrivals(self.get_pc,self.session)
+        self.guest.ClientSetLocation.assert_called_with(current,self.guest.Rotation)
+        self.assertEqual(self.guest.ClientSetLocation.call_count,2)
+        self.movement(10.2,start)
+        self.movement(10.3,start)
+        self.tp.service_arrivals(self.get_pc,self.session)
+        self.assertTrue(self.tp._arrivals)
+        self.now += .6
+        self.movement(10.7,tp._xyz(current))
+        self.movement(10.8,tp._xyz(current))
+        self.tp.service_arrivals(self.get_pc,self.session)
+        self.assertFalse(self.tp._arrivals)
+        self.assertEqual(self.guest.ClientSetLocation.call_count,2)
+        self.guest.TeleportPlayer.assert_called_once()
+        self.tp.on_result.assert_called_once_with(self.guest,True)
+        log = str(self.tp.log.info.call_args_list)
+        for key in ("diverged","resent","realigned"):
+            self.assertIn(tp._NOTES[key],log)
+        for secret in ("Sender","8250","8200"):
+            self.assertNotIn(secret,log)
+        for owner in (self.host,self.other):
+            owner.ClientSetLocation.assert_not_called()
+            owner.TeleportPlayer.assert_not_called()
+
+    def test_repeated_disagreement_or_rpc_failure_never_causes_a_second_correction(self):
+        for outcome in (None,False,RuntimeError("private")):
+            with self.subTest(outcome=outcome):
+                start = self.watch_jump()
+                with patch.object(self.guest,"ClientSetLocation",side_effect=[outcome]) as send:
+                    for i in range(3):
+                        self.now += .55
+                        self.movement(10.+i,start)
+                        self.movement(10.1+i,start)
+                        self.tp.service_arrivals(self.get_pc,self.session)
+                    send.assert_called_once()
+                    self.assertFalse(self.tp._arrivals)
+                    key = "still_apart" if outcome is None else "no_sync"
+                    self.assertIn(tp._NOTES[key],str(self.tp.log.info.call_args_list))
+                    self.guest.TeleportPlayer.assert_called_once()
+
+    def test_move_reports_use_no_idle_reads_or_unconfirmed_jump_and_accept_only_current_sender(self):
+        with patch.object(tp,"monotonic") as clock,patch.object(tp.lobby,"_addr") as read:
+            self.tp.observe_move(self.guest,None)
+            clock.assert_not_called()
+            read.assert_not_called()
+        with patch.object(self.guest,"ClientSetLocation",return_value=False):
+            self.send("!tp go")
+            self.finish(point(8200))
+        self.assertFalse(self.tp._arrivals)
+        start = self.watch_jump()
+        self.movement(9.,start)
+        self.movement(9.1,start)
+        self.now += .55
+        for owner in (self.host,self.other):
+            self.movement(10.,start,owner)
+            self.movement(10.2,start,owner)
+        for stamp in (9.,9.1,-1,True,"9.7",float("nan"),float("inf")):
+            self.movement(stamp,start)
+        for pos in ((0,0,0),(1,2,3),(None,0,0),(True,1,1),(0,float("nan"),0),(0,1e9,0)):
+            self.movement(9.5,pos)
+        self.tp.observe_move(self.guest,Record(TimeStamp=9.7))
+        self.movement(10.,start)
+        self.movement(10.,start)
+        self.tp.service_arrivals(self.get_pc,self.session)
+        self.guest.ClientSetLocation.assert_called_once()
+        self.now += .4
+        self.movement(10.4,start)  # The previous sample is too old.
+        self.tp.service_arrivals(self.get_pc,self.session)
+        self.guest.ClientSetLocation.assert_called_once()
+        target = tp._xyz(self.guest.Pawn.Location)
+        self.movement(10.5,target)
+        self.movement(10.6,target)
+        self.tp.service_arrivals(self.get_pc,self.session)
+        self.assertIn(tp._NOTES["aligned"],str(self.tp.log.info.call_args_list))
+        self.assertFalse(self.tp._arrivals)
+        self.guest.ClientSetLocation.assert_called_once()
+
+    def test_correction_requires_unchanged_session_fresh_data_and_free_character_still_at_destination(self):
+        owner,body = self.guest,self.guest.Pawn
+        pri = owner.PlayerReplicationInfo
+        for obj,key,value in ((pri,"bGFxMenuOpen",1),(pri,"bIsSaving",True),(pri,"InjuredState",1),
+                              (owner,"TradeManager",object()),(owner,"bCinematicMode",True),
+                              (owner,"bIsShopping",True),(owner,"bUsingVendingMachine",True),
+                              (owner,"bIgnoreMoveInput",1),(body,"DrivenVehicle",object()),
+                              (body,"Physics",2),(body,"bBeingRevived",True),(body,"bHidden",True),
+                              (body,"id",0),(body,"GetHealth",lambda:0),(body.Velocity,"X",180.),
+                              (body,"Location",Record(X=4200,Y=5,Z=15)),(self.world.Game,"NumPlayers",2),
+                              (self.world,"CommittedPersistentLevel",Actor("Level")),
+                              (self.world,"PreparingLevelNames",["Next"]),
+                              (self.world.GRI,"PRIArray",[self.host.PlayerReplicationInfo])):
+            with self.subTest(key=key):
+                start = self.watch_jump()
+                self.now += .6
+                self.movement(1.,start)
+                self.movement(1.1,start)
+                with patch.object(obj,key,value,create=True):
+                    self.tp.service_arrivals(self.get_pc,self.session)
+                self.tp.service_arrivals(self.get_pc,self.session)
+                self.guest.ClientSetLocation.assert_called_once()
+                self.guest.TeleportPlayer.assert_called_once()
+                self.guest.SetCinematicMode.assert_not_called()
+        for session,delay in ((self.session,2.1),(None,.6),((self.session[0],object()),.6)):
+            start = self.watch_jump()
+            self.now += delay
+            self.movement(1.,start)
+            self.movement(1.1,start)
+            self.tp.service_arrivals(self.get_pc,session)
+            self.assertFalse(self.tp._arrivals)
+            self.guest.ClientSetLocation.assert_called_once()
+
+    def test_distant_unrelated_positions_and_mixed_samples_do_not_trigger_a_resync(self):
+        start = self.watch_jump()
+        self.now += .6
+        for i,pos in enumerate(((4300,10,20),(4300,10,20),start,tp._xyz(self.guest.Pawn.Location))):
+            self.movement(10.+i*.05,pos)
+            self.tp.service_arrivals(self.get_pc,self.session)
+        self.now += 2.
+        self.tp.service_arrivals(self.get_pc,self.session)
+        self.guest.ClientSetLocation.assert_called_once()
+        self.assertNotIn(tp._NOTES["aligned"],str(self.tp.log.info.call_args_list))
+        self.assertNotIn(tp._NOTES["diverged"],str(self.tp.log.info.call_args_list))
 
     def test_delayed_check_observes_once_and_never_unlocks_a_later_scene(self):
         for locked in (False,True):
@@ -1717,6 +1872,73 @@ class GuestTravelTests(unittest.TestCase):
         self.assertFalse(self.queue)
         self.guest.TeleportPlayer.assert_not_called()
 
+    def test_split_host_and_sender_are_hidden_but_all_three_other_guests_fit_even_when_busy(self):
+        self.walking_party()
+        self.host.PlayerReplicationInfo.Team = Record(TeamIndex=2)
+        self.other.Pawn.Velocity.X = 30.
+        saving = make_player(self.world,5000)
+        saving.PlayerReplicationInfo.PlayerName = "Saving"
+        saving.PlayerReplicationInfo.bIsSaving = True
+        target = make_player(self.world,7000)
+        target.PlayerReplicationInfo.PlayerName = "Ready"
+        target.Pawn.Physics = 1
+        target.Pawn.Location.Z = 80.
+        target.Pawn.GetCollisionHeight = lambda:80.
+        target.Pawn.GetCollisionRadius = lambda:40.
+        self.enterContext(patch.object(party_size,"_host",(tp.lobby._identity(self.host)[:3],5)))
+        for _ in range(2):
+            self.guest.TeamMessage.reset_mock()
+            self.send("!tp team")
+            self.finish()
+            lines = [c.args[1] for c in self.guest.TeamMessage.call_args_list]
+            self.assertEqual(len(lines),4)
+            self.assertIn("!tp N",lines[0])
+            self.assertNotIn("HostName",str(lines))
+            self.assertNotIn("Sender",str(lines))
+            self.assertIn("Ally_ (busy now)",lines[1])
+            self.assertIn("Saving (busy now)",lines[2])
+            self.assertIn("94 - Ready",lines[3])
+            self.world.GRI.PRIArray.reverse()
+        self.other.Pawn.Velocity.X = 0.
+        self.send("!tp 94")
+        self.finish()
+        self.assertIn(tp._REPLIES["joined"],self.last_text())
+        self.assertLess(tp.dist(tp._xyz(self.guest.Pawn.Location),tp._xyz(target.Pawn.Location)),256.)
+        for other in (self.host,self.other,saving,target):
+            other.TeamMessage.assert_not_called()
+            other.TeleportPlayer.assert_not_called()
+
+    def test_host_separated_after_list_cannot_serve_as_a_destination(self):
+        self.walking_party()
+        self.send("!tp team")
+        self.finish()
+        self.send("!tp 91")
+        self.host.PlayerReplicationInfo.Team = Record(TeamIndex=2)
+        self.finish()
+        self.assertIn(tp._REPLIES["stale"],self.last_text())
+        self.guest.TeleportPlayer.assert_not_called()
+
+    def test_busy_only_team_has_no_choices_and_departure_cannot_retarget_old_number(self):
+        self.walking_party()
+        self.host.PlayerReplicationInfo.Team = Record(TeamIndex=2)
+        self.other.PlayerReplicationInfo.bGFxMenuOpen = 1
+        self.send("!tp team")
+        self.finish()
+        self.assertIn("Ally_ (busy now)",self.last_text())
+        self.send("!tp 91")
+        self.assertFalse(self.queue)
+        self.other.PlayerReplicationInfo.bGFxMenuOpen = 0
+        self.send("!tp team")
+        self.finish()
+        self.assertIn("92 - Ally_",self.last_text())
+        self.world.GRI.PRIArray.remove(self.other.PlayerReplicationInfo)
+        self.other = make_player(self.world,3200)
+        self.walking_party()
+        self.send("!tp 92")
+        self.finish()
+        self.assertIn(tp._REPLIES["stale"],self.last_text())
+        self.guest.TeleportPlayer.assert_not_called()
+
     def test_stationary_target_required_at_list_and_again_on_selection(self):
         pawn = self.walking_party()
         target = self.other
@@ -1732,6 +1954,7 @@ class GuestTravelTests(unittest.TestCase):
                     self.send("!tp team")
                     self.finish()
                     self.assertNotIn("92 -",self.last_text())
+                    self.assertIn("Ally_ (busy now)",self.last_text())
                 self.send("!tp team")
                 self.finish()
                 self.send("!tp 92")

@@ -6,7 +6,7 @@ import re
 import tkinter as tk
 from tkinter.scrolledtext import ScrolledText
 
-from server_performance import _DEN_REASONS, _SECTIONS, _density, _muzzle
+from server_performance import _DEN_REASONS, _SECTIONS, _checks, _density, _muzzle
 
 
 BG, CARD, SOFT = "#10151d", "#192331", "#29394c"
@@ -56,7 +56,8 @@ _WEAPONS = (("Armi bonus", (("weapon_pistol", "Pistole"), ("weapon_smg", "Mitrag
                                        ("roll_full", "Coda piena"))))
 _SERVICES = {"teleport": "Teleport", "lobby": "Lobby", "damage": "Danni", "travel": "Viaggio",
              "quest": "Missioni", "gate": "Raduno", "dialog": "Dialoghi", "loot": "Raccolta",
-             "revive": "Rianimazione", "voice": "Voce", "rank": "Grado Duro", "bonus": "Bottino bonus"}
+             "revive": "Rianimazione", "voice": "Voce", "rank": "Grado Duro", "bonus": "Bottino bonus",
+             "onslaught": "Onslaught"}
 _FAULTS = {1: ("In pausa", GOLD), 2: ("In pausa", GOLD), 3: ("Sospeso", RED), 4: ("Verifica", RED)}
 _MODULES = {"enemies": "nemici", "loot": "bottino", "chance": "rilascio standard", "collect": "raccolta"}
 _QUALITY = {"Regolare": GREEN, "Variabile": GOLD, "Ping alto": RED, "In misura": BLUE}
@@ -498,6 +499,7 @@ class Panel:
                               "100 misure. Le attività concomitanti sono indizi da verificare.")
         self.rows = self.incidents = ()
         self.parsed = {}
+        self.check_values = {}
         self._match_layout(match, combat, px, label, cells)
         self._session_layout(session, px, label)
         self._density_layout(density, px, label, cells)
@@ -555,6 +557,17 @@ class Panel:
         if self.hit_notice["text"]!=text:
             self.hit_notice.configure(text=text, fg=color)
 
+    def _check_group(self, parent, px, label, title, start, names):
+        grid = tk.Frame(parent, bg=CARD)
+        grid.pack(fill="x")
+        grid.columnconfigure(0, weight=1)
+        label(grid, title, 15, TEXT, True).grid(row=0, column=0, columnspan=2, sticky="w")
+        for i, name in enumerate(names):
+            label(grid, name, 14).grid(row=i+1, column=0, sticky="w")
+            value = label(grid, size=14, color=TEXT, bold=True)
+            value.grid(row=i+1, column=1, sticky="e", padx=(px(12), 0))
+            self.check_values[start+i] = value
+
     def _density_layout(self, page, px, label, cells):
         label(page, "Il ×2 aumenta i limiti dei gruppi compatibili. BL2 decide quando far comparire i nemici. "
               "Il trattino indica un dato assente.", 14).pack(side="bottom", fill="x", pady=(px(6), 0))
@@ -595,6 +608,9 @@ class Panel:
             value = label(bars, size=14, color=TEXT, bold=True)
             value.grid(row=i, column=2, sticky="e")
             self.den_bars.append((value, tk.Frame(track, bg=BLUE)))
+        tk.Frame(right, bg=SOFT, height=px(1)).pack(fill="x", pady=px(6))
+        self._check_group(right, px, label, "Gruppi · Totali nella mappa", 0,
+                          ("Isolati", "Riattivati dal controllo rapido", "Già esauriti alla scoperta"))
 
     def _session_layout(self, page, px, make_label):
         def label(*args, **kwargs):
@@ -603,7 +619,7 @@ class Panel:
             return widget
 
         def card():
-            frame = tk.Frame(page, bg=CARD, padx=px(13), pady=px(9))
+            frame = tk.Frame(page, bg=CARD, padx=px(13), pady=px(6))
             frame.pack(fill="both", expand=True)
             return frame
 
@@ -644,6 +660,14 @@ class Panel:
             clock.grid(row=row, column=0, sticky="w", padx=(0, px(15)))
             text.grid(row=row, column=1, sticky="w")
             self.session_events.append((clock, text))
+        tk.Frame(recent, bg=SOFT, width=px(1)).grid(row=0, column=2, rowspan=6, sticky="ns", padx=px(14))
+        checks = tk.Frame(recent, bg=CARD)
+        checks.grid(row=0, column=3, rowspan=6, sticky="ew")
+        self._check_group(checks, px, label, "Controlli viaggio · Sessione", 3,
+                          ("Menu esclusi", "    di cui stazione dell’iniziatore", "Menu non esclusi"))
+        tk.Frame(checks, bg=SOFT, height=px(1)).pack(fill="x", pady=px(4))
+        self._check_group(checks, px, label, "Onslaught · Sessione", 6,
+                          ("Picco di copie simultanee", "Bonus velocità duplicati corretti", "Anomalie non risolte"))
         self.session_snapshot = None
 
     def _match_layout(self, parent, combat, px, make_label, cells):
@@ -821,6 +845,9 @@ class Panel:
         # the new widgets on each one-second CPU and memory poll.
         if report == self.match_snapshot:
             return
+        checks = _checks(report.get("checks"))
+        for index, widget in self.check_values.items():
+            self._set(widget, _number(checks[index] if checks is not None else None))
         self._render_density(report)
         self._render_hits(report.get("hits"))
         muzzle = _muzzle(report.get("muzzle"))

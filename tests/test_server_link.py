@@ -190,6 +190,74 @@ class ServerLinkTests(unittest.TestCase):
         self.assertEqual(self.control.status(),_LABEL)
         self.assertEqual(self.control.metrics,{"costs":{"rank":3}})
 
+    def test_section_and_fault_vectors_keep_positions_and_reject_invalid_values(self):
+        self.start()
+        for field,keys,vector,expected in (
+            ("sections",link.SECTION_FIELDS,[0,1.25,None,True,-1,60001,"guest",60000,{},2],
+             {"teleport":0,"lobby e viaggio":1.25,"monitor":60000,"bottino":2}),
+            ("faults",link.SERVICE_FIELDS,[4,2,0,True,-1,5,"guest",1.0,3,None,{},[],1],
+             {"teleport":4,"lobby":2,"revive":3,"onslaught":1}),
+        ):
+            wire = field+"_v1"
+            for values,result in ((vector,expected),([1],{"teleport":1}),([],{}),
+                                  ([1]*(len(keys)+1),None),({"teleport":1},None),("guest",None)):
+                with self.subTest(field=field,values=values):
+                    link._put(self.folder,"state.json",token=self.control.token,time=self.clock.return_value,
+                              message=_LABEL,candidate=_A,metrics={wire:values,"fps":60})
+                    self.assertEqual(self.control.status(),_LABEL)
+                    self.assertEqual(self.control.selection(),_A)
+                    clean = {"fps":60}
+                    if result is not None:
+                        clean[field] = result
+                    self.assertEqual(self.control.metrics,clean)
+        named = {"sections":{"teleport":1.5},"faults":{"bonus":3}}
+        link._put(self.folder,"state.json",token=self.control.token,time=self.clock.return_value,
+                  message=_LABEL,candidate=_A,metrics=dict(named,sections_v1=[2],faults_v1=[4]))
+        self.assertEqual(self.control.status(),_LABEL)
+        self.assertEqual(self.control.metrics,named)
+
+    def test_full_heartbeat_compacts_sections_and_faults_without_losing_control_fields(self):
+        self.clock.return_value = 10000000.12345679
+        self.start()
+        limit = 2**31-1
+        message = "\U0001f642"*360
+        self.client.network = "Solo amici online"
+        self.client.presence = (limit,1,limit,limit,1020,limit-1,1020,limit-2,1020,limit-3,1020)
+        self.client.scene = "external"
+        self.client.graphics = (100,15,2)
+        self.client.exit_ack = ("a"*32,"refused",0)
+        self.client.publish(message,_A)
+        envelope = self.state.read_bytes()
+        # Fill the remaining space with an opaque payload so the last vector
+        # is necessary even if the set of named counters changes in the future.
+        fields = (("stats",link.STAT_FIELDS,limit),("costs",link.SERVICE_FIELDS,59999.99),
+                  ("faults",link.SERVICE_FIELDS,4),("sections",link.SECTION_FIELDS,59999.99))
+        compact = {name+"_v1":[value]*len(keys) for name,keys,value in fields}
+        data = {name:dict.fromkeys(keys,value) for name,keys,value in fields}
+        compact.update(checks=[65535]*9,extra="")
+        compact["extra"] = "x"*(4096-len(envelope)-16-len(link._state_bytes(compact)))
+        data.update(checks=compact["checks"],extra=compact["extra"])
+        self.client.metrics = data
+        self.clock.return_value += 3
+        self.client.publish(message,_A)
+        raw = self.state.read_bytes()
+        self.assertLessEqual(len(raw),4096)
+        self.assertEqual(json.loads(raw),dict(json.loads(envelope),time=self.clock.return_value,metrics=compact))
+        self.assertEqual(self.control.status(),message)
+        self.assertEqual(self.control.metrics,data)
+        self.assertEqual(self.control.scene,self.client.scene)
+        self.assertEqual(self.control.graphics,self.client.graphics)
+        self.assertEqual(self.control.presence,(self.clock.return_value,self.client.presence))
+        self.assertEqual(self.control.selection(),_A)
+        # Even the shortest representation no longer fits. Preserve the
+        # save acknowledgement and roster, clearing the previous metrics.
+        self.client.metrics = dict(data,extra=data["extra"]+"x"*32)
+        self.clock.return_value += 3
+        self.client.publish(message,_A)
+        self.assertEqual(json.loads(self.state.read_bytes()),dict(json.loads(envelope),time=self.clock.return_value))
+        self.assertEqual(self.control.status(),message)
+        self.assertIsNone(self.control.metrics)
+
     def test_normal_damage_reports_keep_named_metrics_and_invalid_reports_keep_status(self):
         self.start()
         self.client.metrics = dict(stats={"kills":2},costs={"rank":1.25},hits=[1,[0]*10,None,None,None])

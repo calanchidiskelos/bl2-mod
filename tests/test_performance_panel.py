@@ -140,6 +140,26 @@ class PanelTests(unittest.TestCase):
 
     def test_density_suffix_does_not_affect_legacy_chart_or_slow_frame_detection(self):
         self.assertEqual(panel._point(record(dens=[65535]*7+[1])), panel._point(record()))
+        self.assertEqual(panel._point(record(checks=[65535]*9)), panel._point(record()))
+
+    def test_map_and_session_checks_are_independent_of_network_updates_and_density(self):
+        ui = self.dashboard()
+        data = (10,3,2,9,8,4,7,65535,0)
+        report = dict(checks=data,costs={"onslaught":1.25},faults={})
+        ui.update({}, report, (), "")
+        self.assertEqual([ui.check_values[i]["text"] for i in range(9)], list(map(str, data)))
+        self.assertEqual(ui.den_total["text"], "—")
+        self.assertEqual([w["text"] for w in ui.match_services["onslaught"]], ["1,25","OK"])
+        ui.update({}, dict(report,session={"label":"Online"}), (), "")
+        self.assertEqual(ui.check_values[7]["text"], "65535")
+        ui.update({}, dict(report,checks=(0,0,0)+data[3:]), (), "")
+        self.assertEqual(ui.check_values[0]["text"], "0")
+        self.assertEqual(ui.check_values[4]["text"], "8")
+        for older in (dict(dens=[0]*8), dict(dens=[0]*8,checks=[1]*8+[False])):
+            ui.update({}, older, (), "")
+            self.assertEqual({w["text"] for w in ui.check_values.values()}, {"—"})
+            self.assertEqual(ui.den_total["text"], "0")
+            self.assertEqual([w["text"] for w in ui.match_services["onslaught"]], ["—","—"])
 
     def test_session_shows_occupied_unmeasured_empty_and_unknown_slots_without_game_samples(self):
         ui = self.dashboard()

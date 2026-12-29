@@ -145,6 +145,7 @@ SPECIALS = (
         ("Baby Maker", "GD_Weap_SMG.A_Weapons_Legendary.SMG_Tediore_5_BabyMaker"),
         ("Badaboom", "GD_Weap_Launchers.A_Weapons_Legendary.RL_Bandit_5_BadaBoom"),
         ("Bitch", "GD_Weap_SMG.A_Weapons_Legendary.SMG_Hyperion_5_Bitch"),
+        ("Bunny", "GD_Weap_Launchers.A_Weapons_Legendary.RL_Tediore_5_Bunny"),
         ("Conference Call", "GD_Weap_Shotgun.A_Weapons_Legendary.SG_Hyperion_5_ConferenceCall"),
         ("Deliverance", "GD_Weap_Shotgun.A_Weapons_Legendary.SG_Tediore_5_Deliverance"),
         ("Emperor", "GD_Weap_SMG.A_Weapons_Legendary.SMG_Dahl_5_Emperor"),

@@ -166,6 +166,34 @@ class PerformanceTests(unittest.TestCase):
         self.assertNotIn("gruppi ×2", history[-1])
         self.assertEqual(perf.Monitor().history, history)
 
+    def test_game_checks_are_optional_independent_and_bounded(self):
+        legacy = dict(self.sample,dens=[1]*8)
+        expected = perf._validated(legacy,100.)
+        self.assertNotIn("checks",expected)
+        for data in (None,{},range(9),"123456789",[0]*8,[0]*10):
+            self.assertEqual(perf._validated(dict(legacy,checks=data),100.),expected)
+        for index in range(9):
+            for invalid in (False,True,-1,65536,1.0,"private",None):
+                data = [0]*9
+                data[index] = invalid
+                self.assertEqual(perf._validated(dict(legacy,checks=data),100.),expected)
+        self.assertEqual(perf._validated(dict(legacy,checks=(0,)*9),100.),dict(expected,checks=[0]*9))
+
+    def test_game_checks_distinguish_group_map_totals_from_session_counts_in_log(self):
+        data = [1,2,3,5,4,6,7,8,0]
+        _,row,history,_ = self.monitor.poll(11,dict(self.sample,checks=data))
+        data[0] = 0
+        self.assertEqual(row["checks"][0],1)
+        self.assertIn("Gruppi nella mappa · isolati 1, riattivati dal controllo rapido 2, "
+                      "già esauriti alla scoperta 3",history[-1])
+        self.assertIn("Controlli viaggio nella sessione · menu esclusi 5 "
+                      "(di cui stazione dell’iniziatore 4), menu non esclusi 6",history[-1])
+        self.assertIn("Onslaught nella sessione · picco copie simultanee 7, "
+                      "bonus velocità duplicati corretti 8, anomalie non risolte 0",history[-1])
+        self.monitor.poll(12,self.sample)
+        self.assertNotIn("Onslaught",history[-1])
+        self.assertEqual(perf.Monitor().history,history)
+
     def test_muzzle_counts_are_optional_strict_anonymous_totals(self):
         for value in (None,{},(),[1],[1,0,0],[1.0,0],[1,True],[False,0],[-1,0],[5,-1],
                       [3,4],[2**31,1],[1,"private"]):
@@ -193,7 +221,7 @@ class PerformanceTests(unittest.TestCase):
                       pings=[[1020,1020]]*4,playing=4,fighting=4,hostiles=256,dens=[65535]*7+[1],
                       sections=dict.fromkeys(perf._SECTIONS,59999.99),
                       stats={key:2**31-1-i for i,key in enumerate(perf._TOTALS)},
-                      hits=[1]+[peak]*4,muzzle=[limit,limit],
+                      hits=[1]+[peak]*4,muzzle=[limit,limit],checks=[65535]*9,
                       costs=dict.fromkeys(perf._SERVICES,59999.99),
                       missing=["loot","enemies","chance","collect"],
                       faults=dict.fromkeys(perf._SERVICES,4),errors=2**31-1,recoveries=2**31-1)
@@ -213,6 +241,7 @@ class PerformanceTests(unittest.TestCase):
         _,row,history,_ = self.monitor.poll(11,state["metrics"])
         self.assertEqual(row["stats"],sample["stats"])
         self.assertEqual(row["muzzle"],sample["muzzle"])
+        self.assertEqual(row["checks"],sample["checks"])
         self.assertLessEqual(len((history[-1]+"\n").encode("utf-8")),perf._LINE_LIMIT)
         self.assertIn("ospiti in lotta 4 · nemici attivi 256",history[-1])
         self.assertIn("gruppi ×2 gestiti 65535 · scansione parziale",history[-1])

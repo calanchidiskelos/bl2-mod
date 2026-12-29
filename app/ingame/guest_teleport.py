@@ -9,6 +9,7 @@ import teleport
 import travel_floor
 from . import lobby
 from .coop import guest_pawn, respawning, valid_size
+from .session_tools import connections_ready
 
 
 _FILTERS = {"quest":"objective","echo":"echo","fast":"fast","exit":"exit","ride":"ride"}
@@ -21,6 +22,9 @@ _HELP = ("!tp go !tp list !tp quest !tp team !back !stuck",
          "!tp N !tp next !tp prev !tp list 2 !stats !mods")
 _TTL = 35.
 _BACK_TTL = 120.
+_MOVE_WINDOW = 2.
+_MOVE_GRACE = .5
+_MOVE_FRESH = .3
 _PAGE = 2
 _LABELS = {"obiettivo attivo":"Objective", "consegna":"Turn in", "consegna missione":"Turn in quest",
            "uscita":"Exit", "uscita a piedi":"Exit", "viaggio rapido":"Fast travel",
@@ -48,7 +52,8 @@ _REPLIES = {
     "empty":"No destinations here. Use !tp help.",
     "first":"Already on the first page.",
     "last":"Already on the last page.",
-    "alone":"No teammate standing still. Retry !tp team.",
+    "alone":"No other teammates here.",
+    "team_selection":"Teammate unavailable. Retry !tp team.",
     "stale":"Teammate moved or left. Use !tp team.",
     "near":"You are already near that teammate.",
     "joined":"Teleported near your teammate.",
@@ -134,6 +139,12 @@ _NOTES = {
     "probe_api":"Verifica host. Comandi di movimento o verifica non disponibili.",
     "ally_spot":"Nessun punto libero con terreno verificato vicino al compagno.",
     "confirmed":"Posizione confermata dal server.",
+    "aligned":"Dopo il salto i movimenti ricevuti dall’ospite concordano con la posizione sul server.",
+    "diverged":"Dopo il salto l’ospite segnala ancora la partenza mentre il server lo vede all’arrivo.",
+    "resent":"Posizione attuale del server reinviata una volta. Attendo i prossimi movimenti.",
+    "realigned":"Dopo il reinvio i movimenti ricevuti concordano con la posizione sul server.",
+    "still_apart":"Dopo il reinvio l’ospite segnala ancora la partenza. Nessun altro invio.",
+    "no_sync":"Confronto con i movimenti dell’ospite non disponibile.",
     "restored":"Terminata la modalità cinematografica attivata dal salto.",
     "controls_ok":"Dopo il salto il personaggio è visibile e i comandi sono attivi sul server.",
     "controls_locked":"Dopo il salto BL2 segnala ancora un blocco dei comandi o della visuale.",
@@ -164,6 +175,22 @@ class Request:
     kismet: tuple
     selected: tuple | _Ally = ()
     respawn_camera: bool = False
+
+
+@dataclass
+class _Arrival:
+    session: tuple
+    host: tuple
+    guest: tuple
+    origin: tuple
+    destination: tuple
+    kismet: tuple
+    respawn_camera: bool
+    started: float
+    controls_checked: bool = False
+    timestamp: float = 0.
+    samples: tuple = ()
+    resent: float | None = None
 
 
 @dataclass(frozen=True)
@@ -327,18 +354,21 @@ def _ally(pc,owner,pri):
         return
 
 
+def _separate_host(pc,pri):
+    return pri==pc.PlayerReplicationInfo and getattr(getattr(pri,"Team",None),"TeamIndex",None)==2
+
+
 def _allies(pc,owner):
-    # Ally IDs 91-95 are reserved across all pages and filters.
+    # Reserve 91 for a playing host. Keep a busy guest's slot when the list
+    # refreshes, even if BL2 reorders the roster. Only a live token permits a jump.
     number = 91
-    for pri in lobby._members(pc):
-        if pri==owner.PlayerReplicationInfo:
+    for pri in sorted(lobby._members(pc),key=lobby._addr):
+        if pri==owner.PlayerReplicationInfo or _separate_host(pc,pri):
             continue
         host = pri==pc.PlayerReplicationInfo
         if not host:
             number += 1
         token = _ally(pc,owner,pri)
-        if token is None:
-            continue
         name = getattr(pri,"PlayerName","")
         clean = "".join(c for c in name[:64] if c.isalnum() or c in " ._-").strip()[:16] if type(name) is str else ""
         yield (91 if host else number), ("Host "+clean if host else clean or "Teammate").strip(), token
@@ -346,7 +376,7 @@ def _allies(pc,owner):
 
 def _resolve(pc,owner,selected):
     for pri in lobby._members(pc):
-        if lobby._addr(pri)==selected.identity[0]:
+        if lobby._addr(pri)==selected.identity[0] and not _separate_host(pc,pri):
             live = _ally(pc,owner,pri)
             if (live and live.identity==selected.identity and live.size==selected.size
                     and dist(live.position,selected.position)<16):
@@ -680,6 +710,7 @@ class Guests:
 
     def _move(self,pc,owner,pawn,job,spot):
         _ready(pc,owner,pawn,job)
+        self._arrivals.pop(job.guest[1],None)
         # An on-foot jump within the same map is not a respawn. Suppress
         # NotifyTeleported and the tunnel effect, both of which use travel state.
         try:
@@ -713,7 +744,8 @@ class Guests:
             self._back[job.guest] = monotonic()+_BACK_TTL,job.host,origin
             if len(self._back)>8:
                 del self._back[next(iter(self._back))]
-        self._arrivals[job.guest] = job.session,monotonic()+.4
+        self._arrivals[job.guest[1]] = _Arrival(job.session,job.host,job.guest,origin,
+            _xyz(pawn.Location),job.kismet,job.respawn_camera,monotonic())
         self.note("confirmed")
         self._reply(pc,owner,reply)
         return True
@@ -742,6 +774,70 @@ class Guests:
             if stale or now>=self._back[key][0]:
                 del self._back[key]
 
+    def observe_move(self,owner,args):
+        """Copy only primitive movement samples. Never send RPCs from a movement hook."""
+        if not self._arrivals:
+            return
+        try:
+            watch = self._arrivals.get(lobby._addr(owner))
+            if watch is None or watch.session is not self._session:
+                return
+            now = monotonic()
+            if not 0<=now-watch.started<_MOVE_WINDOW:
+                return
+            stamp = args.TimeStamp
+            if type(stamp) not in (int,float) or not watch.timestamp<stamp<2**31:
+                return  # Duplicate delivery, reordered move or a clock reset.
+            pos = _xyz(args.ClientLoc)
+            if (any(type(x) not in (int,float) for x in pos) or not teleport._vector(pos)
+                    or pos==(1,2,3)):
+                return  # A bundled move may contain a placeholder instead of a position.
+            watch.timestamp = stamp
+            since = watch.started if watch.resent is None else watch.resent
+            if now-since<_MOVE_GRACE:
+                return  # Track ordering during replication, never use these as evidence.
+            watch.samples = (*watch.samples[-1:],(now,pos))
+        except Exception:
+            return
+
+    def _compare_arrival(self,pc,pawn,watch,now):
+        """Return true to retire this watch. Only the server's current position can be sent."""
+        samples = watch.samples
+        watch.samples = samples[-1:]
+        if not 0<=now-samples[0][0]<=_MOVE_FRESH:
+            return False
+        owner = pawn.Controller
+        world = pc.WorldInfo
+        current = _check(pc,owner,watch.session)
+        if (not current or current[:2]!=(watch.host,watch.guest)
+                or not connections_ready(world,world.GRI.PRIArray)
+                or not _walking(pawn) or not _free(owner,pawn)
+                or getattr(owner,"bIsShopping",False) or getattr(owner,"bUsingVendingMachine",False)
+                or _scene(pc,owner,pawn,watch,after_jump=True)
+                or dist(current[2],watch.destination)>192):
+            return True
+        if all(dist(pos,current[2])<192 for _,pos in samples):
+            self.note("aligned" if watch.resent is None else "realigned")
+            return True
+        if not all(dist(pos,watch.origin)<192 and dist(pos,current[2])>640 for _,pos in samples):
+            return False
+        if watch.resent is not None:
+            self.note("still_apart")
+            return True
+        self.note("diverged")
+        # Claim the single correction before the native call. A failed or
+        # ambiguous call must not allow another attempt or a second jump.
+        watch.resent = now
+        watch.samples = ()
+        if (self._session is not watch.session or self._arrivals.get(watch.guest[1]) is not watch
+                or guest_pawn(pc,watch.guest)!=pawn
+                or _xyz(pawn.Location)!=current[2] or monotonic()-watch.started>=_MOVE_WINDOW
+                or owner.ClientSetLocation(pawn.Location,owner.Rotation) is False):
+            self.note("no_sync")
+            return True
+        self.note("resent")
+        return False
+
     def service_arrivals(self,get_pc,session):
         """Check arrivals after replication and retire old command data even while idle."""
         if not (self._arrivals or self._last or self._lists or self._orders or self._back):
@@ -751,21 +847,32 @@ class Guests:
             self._prune(session,now)
         if not self._arrivals:
             return
-        for identity,(stamp,due) in tuple(self._arrivals.items()):
-            if stamp is session and now<due:
+        for key,watch in tuple(self._arrivals.items()):
+            if watch.session is not session or self._session is not session:
+                del self._arrivals[key]
                 continue
-            del self._arrivals[identity]
-            if stamp is not session or now-due>2:
+            if not 0<=now-watch.started<_MOVE_WINDOW:
+                del self._arrivals[key]
+                self.note("no_sync")
+                continue
+            controls = not watch.controls_checked and now-watch.started>=.4
+            compare = len(watch.samples)==2
+            if not controls and not compare:
                 continue
             try:
                 pc = get_pc()
-                if lobby._identity(pc)[:4]!=stamp[0]:
+                pawn = guest_pawn(pc,watch.guest) if lobby._identity(pc)[:4]==session[0] else None
+                if pawn is not None and controls:
+                    watch.controls_checked = True
+                    free = _free(pawn.Controller,pawn)
+                    self.note("controls_ok" if free else "controls_locked")
+                    if not free:
+                        pawn = None
+                if pawn is not None and (not compare or not self._compare_arrival(pc,pawn,watch,now)):
                     continue
-                pawn = guest_pawn(pc,identity)
-                if pawn is not None:
-                    self.note("controls_ok" if _free(pawn.Controller,pawn) else "controls_locked")
             except Exception:
-                self.note("controls_unknown")
+                self.note("no_sync" if watch.controls_checked else "controls_unknown")
+            self._arrivals.pop(key,None)
 
     def probe(self,get_pc,session):
         """Once per host session on the game thread. Never move the host."""
@@ -871,6 +978,7 @@ class Guests:
                 self._lists.clear()
                 self._orders.clear()
                 self._back.clear()
+                self._arrivals.clear()
                 self._next = 0.
                 self._session = session
             now = monotonic()
@@ -936,7 +1044,8 @@ class Guests:
             options = self._lists.pop(guest,None) if action not in _LOCAL else None
             if action.isdecimal():
                 if options is None or int(action) not in options.choices:
-                    self._reply(pc,owner,"selection")
+                    team = options is not None and options.kind=="team" and 91<=int(action)<=95
+                    self._reply(pc,owner,"team_selection" if team else "selection")
                     return True
                 selected = options.choices[int(action)]
             queued = submit(Request(session,now,host,guest,origin,action,_kismet(pc,owner),selected,camera))
@@ -1192,26 +1301,32 @@ class Guests:
             yield number,f"{prefix}{label} ({p.distance} u)",_token(p)
 
     def _offer(self,pc,owner,job,points):
-        # BL2 shows six chat messages. Leave room for the command and wrapping.
+        # Six visible messages fit the command, header and four short names.
+        # Explicit team pages and longer map labels still use two rows.
         kind,_,arg = job.action.partition(" ")
         if kind=="go":
             kind = "list"
         page = int(arg or 1)
-        start = (page-1)*_PAGE
+        full_team = kind=="team" and not arg
+        size = 4 if full_team else _PAGE
+        start = (page-1)*size
         rows = (sorted(_allies(pc,owner)) if kind=="team"
                 else list(self._map_rows(job,points,kind)))
         if not rows:
             return self._reply(pc,owner,"alone" if kind=="team" else "empty")
-        pages = (len(rows)+_PAGE-1)//_PAGE
+        pages = (len(rows)+size-1)//size
         if page>pages:
             return self.tell(pc,owner,f"No such page. Use !tp {kind}.")
         more = f" | !tp {kind} {page+1}" if page<pages else ""
-        if not self.tell(pc,owner,f"{page}/{pages} | !tp N (35s){more} | !tp help"):
+        header = "Team | !tp N (35s)" if full_team else f"{page}/{pages} | !tp N (35s){more} | !tp help"
+        if not self.tell(pc,owner,header):
             return
         options = {}
-        for number,label,token in rows[start:start+_PAGE]:
-            if not self.tell(pc,owner,f"{number} - {label}"):
+        for number,label,token in rows[start:start+size]:
+            text = f"{number} - {label}" if token is not None else f"{label} (busy now)"
+            if not self.tell(pc,owner,text):
                 return
-            options[number] = token
+            if token is not None:
+                options[number] = token
         self._lists[job.guest] = _Page(monotonic()+_TTL,job.host,options,kind,page,pages)
         self.note("list")

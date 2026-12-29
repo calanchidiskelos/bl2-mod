@@ -143,6 +143,27 @@ class BridgeTests(unittest.TestCase):
         self.movie = Mock()
         self.canvas = Record(SizeX=1600, SizeY=900)
 
+    def test_anonymous_checks_reach_heartbeat_and_bad_sample_is_optional(self):
+        server = self.ui.server = Record(last=Record(),client=Record())
+        source = ModuleType("_bridge_test.server_mode")
+        source.performance_context = lambda *_:{}
+        self.runtime.scan_metrics.return_value = {}
+        self.runtime.worker_peak.return_value = 0.
+        with patch.dict(sys.modules,{source.__name__:source}), \
+                patch.object(type(self.runtime),"diagnostics",create=True) as readings:
+            self.ui.onslaught.diagnostics = lambda:(7,8,9)
+            readings.return_value = (1,2,3,4,5,6)
+            self.ui._performance({"end":10.,"seconds":2.})
+            self.assertEqual(server.client.metrics["checks"],list(range(1,10)))
+            readings.return_value = (True,2,3,4,5,6)
+            self.ui._performance({"end":12.,"seconds":2.})
+            self.assertNotIn("checks",server.client.metrics)
+            readings.side_effect = ValueError
+            self.ui._performance({"end":14.,"seconds":2.})
+            self.assertNotIn("checks",server.client.metrics)
+            self.assertEqual(server.client.metrics["end"],14.)
+        self.ui.server = None
+
     def tearDown(self):
         self.ui.shutdown()
         self.log.error.assert_not_called()
@@ -294,6 +315,28 @@ class BridgeTests(unittest.TestCase):
         self.ui.revive.on_recovered.assert_called_once_with(pawn)
         self.assertEqual([phase for (name,phase,_,_),_ in self.driver.watch.call_args_list
                           if name==path],[self.phase.POST])
+
+    def test_guest_move_samples_pass_through_without_editing_or_blocking(self):
+        self.runtime.guest_tp.observe_move.return_value = self.block
+        for path in ("Engine.PlayerController:ServerMove","Engine.PlayerController:DualServerMove",
+                     "WillowGame.WillowPlayerController:ShortServerMove"):
+            args = Record(ClientLoc=object(),TimeStamp=1.)
+            self.assertIsNone(self.events[path](self.pc,args))
+            self.runtime.guest_tp.observe_move.assert_called_with(self.pc,args)
+        self.assertEqual(self.runtime.guest_tp.observe_move.call_count,3)
+
+    def test_vendor_refill_only_installs_with_unconditional_cleanup(self):
+        self.ui.vendors = Mock()
+        self.ui.vendors.begin.return_value = self.ui.vendors.end.return_value = None
+        for event in ("GenerateInventory","ResetInventory"):
+            pairs = [(phase,handler) for (name,phase,_,handler),_ in self.driver.watch.call_args_list
+                     if name=="WillowGame.WillowVendingMachine:"+event]
+            self.assertEqual([phase for phase,_ in pairs],[self.phase.POST_UNCONDITIONAL,self.phase.PRE])
+            vm = object()
+            self.assertIsNone(pairs[1][1](vm,None))
+            self.ui.vendors.begin.assert_called_with(vm,self.ui._pc,self.sdk,self.runtime.vendor_rules())
+            self.assertIsNone(pairs[0][1](vm,None))
+        self.assertEqual(self.ui.vendors.end.call_count,2)
 
     def test_pickup_uses_unconditional_cleanup_and_does_not_block_bl2(self):
         calls = [(phase,handler) for (name,phase,_,handler),_ in self.driver.watch.call_args_list

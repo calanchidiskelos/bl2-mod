@@ -3,6 +3,7 @@ from dataclasses import dataclass
 from time import monotonic
 
 from .coop import guest_pawn, respawning, valid_size
+from .session_tools import connections_ready
 
 
 FACTOR = 32.
@@ -43,7 +44,7 @@ def _game(pc,ticket):
         return pc.WorldInfo.Game
 
 
-def _observed_route(pc,game,*,host_menu=False):
+def _observed_route(pc,game,*,host_menu=False,check_trade=False):
     """Watch native guest travel and level exits without an on-foot host ticket."""
     origin,station = game.TravelInstigator,game.TravelStationDef
     if (not _address(station) or game.Class.Name!="WillowCoopGameInfo" or game.TravelPostCountdownTime):
@@ -58,7 +59,8 @@ def _observed_route(pc,game,*,host_menu=False):
             return None
     elif _address(origin)==_address(pc) and kind!="LevelTravelStationDefinition":
         return None
-    group = _group(pc,game,origin,host_menu,level_exit=kind=="LevelTravelStationDefinition")
+    group = _group(pc,game,origin,host_menu,level_exit=kind=="LevelTravelStationDefinition",
+                   check_trade=check_trade)
     # HostMenu also calls _group before BL2 starts a countdown. Require
     # native timing here only, for every observed initiator.
     if group and game.TravelCountdownInProcess() is True and game.TravelPostCountdownInProcess() is False:
@@ -112,7 +114,56 @@ def _occupant(pc,pri,owner,pawn):
     return driver,_address(vehicle),index
 
 
-def _group(pc,game,origin,host_menu,*,level_exit=False):
+def _station_user(pc,players,name,args):
+    """Recognize only a guest's own single fast-travel screen before countdown.
+
+    CheckMapChangeConditions supplies no destination. The host's station
+    flag can identify the interaction even when the movie lives only on the
+    guest PC. TravelStationDef can still refer to an earlier trip.
+    """
+    if name not in ("CheckMapChangeConditions","InitiateTravel"):
+        return None
+    origin = _address(getattr(args,"InstigatingPlayer",None))
+    if not origin or origin==_address(pc):
+        return None
+    pri = next((p for p in players if _address(p.Owner)==origin),None)
+    if pri is None or type(pri.bGFxMenuOpen) is not int or pri.bGFxMenuOpen!=1:
+        return None
+    owner = pri.Owner
+    if (getattr(owner,"bUsingFastTravelStation",False) is not True
+            or getattr(owner,"bUsingVehicleSpawnStation",False)
+            or getattr(owner,"bCinematicMode",False) or getattr(owner,"bIsTyping",False)
+            or not connections_ready(pc.WorldInfo,players)):
+        return None
+    station = getattr(args,"StationDefinition",None)
+    if station is not None and (not _address(station) or station.Class.Name!="FastTravelStationDefinition"
+                                or getattr(station,"bSendOnly",False)):
+        return None
+    movie = owner.CurrentThirdPersonMovie
+    if movie is not None and (getattr(getattr(movie,"Class",None),"Name",None)!="FastTravelStationGFxMovie"
+                              or not _address(movie) or _address(getattr(movie,"WPCOwner",None))!=origin
+                              or getattr(movie,"bClosing",True)):
+        return None
+    return origin,_address(station),_address(movie)
+
+
+def _shopping(owner):
+    return (getattr(owner,"bIsShopping",False) is True
+            or getattr(owner,"bUsingVendingMachine",False) is True)
+
+
+def _settled(world,players):
+    # connections_ready intentionally rejects an active countdown. During its
+    # native callback we still need a stable roster and no outstanding joins.
+    if not world.Game.TravelCountdownTime:
+        return connections_ready(world,players)
+    connections = getattr(getattr(world,"NetDriver",None),"ClientConnections",None)
+    return ((connections is None or len(connections)==len(players)-1)
+            and not any(getattr(world.Game,name,0) for name in (
+                "NumTravellingPlayers","NumPendingPlayers","NumSpectators","NumBots")))
+
+
+def _group(pc,game,origin,host_menu,*,level_exit=False,station_user=None,check_trade=False):
     session = _session(pc)
     if (not session or not all(session) or session[-1]!=_address(game) or pc.IsPaused()
             or not host_menu and (pc.CurrentThirdPersonMovie is not None or pc.bViewingThirdPersonMenu)):
@@ -131,11 +182,29 @@ def _group(pc,game,origin,host_menu,*,level_exit=False):
                 or pri.InjuredState or pri.InjuredDeadState):
             return None
         owner = pri.Owner
-        if owner is None or owner.TradeManager is not None:
+        if owner is None:
             return None
         pawn = owner.Pawn
         depth = pri.bGFxMenuOpen
-        allow = host_menu and _address(owner)!=_address(origin) and depth in (1,2)
+        trading = owner.TradeManager is not None
+        shop = _shopping(owner)
+        if trading and (not check_trade or owner==pc or shop):
+            return None
+        if _address(owner)==_address(origin):
+            if trading or shop:
+                return None
+            allow = host_menu and station_user is not None and station_user[0]==_address(owner) and depth==1
+        elif shop or trading:
+            if (not host_menu or not _settled(world,players) or pawn is None
+                    or pawn.Class.Name!="WillowPlayerPawn" or getattr(owner,"bCinematicMode",False)
+                    or getattr(owner,"bUsingFastTravelStation",False)
+                    or getattr(owner,"bUsingVehicleSpawnStation",False)):
+                return None
+            # A vendor can stack several purchase, sale or buyback screens.
+            # A trade is admitted ONLY for validating a possible cancellation.
+            allow = type(depth) is int and 1<=depth<=255
+        else:
+            allow = host_menu and depth in (1,2)
         if (pawn is None or type(depth) is not int or (depth!=0 and not allow)
                 or getattr(owner,"bReturningToMenu",False)):
             return None
@@ -166,7 +235,7 @@ def _group(pc,game,origin,host_menu,*,level_exit=False):
                 and (owner.CurrentThirdPersonMovie is not None or owner.bViewingThirdPersonMenu
                      or body.bViewingThirdPersonMenu)):
             return None
-        members.append((*identity,_address(body),vehicle,seat))
+        members.append((*identity,_address(body),vehicle,seat,depth if shop else None))
     # Leave ordinary host requests to the worker. Vehicle exits are native
     # countdowns and cannot produce an on-foot input ticket.
     if host_request and not occupied:
@@ -181,6 +250,83 @@ def _group(pc,game,origin,host_menu,*,level_exit=False):
         return session,tuple(members)
 
 
+def _trade_route(pc,game,name,args,*,check_trade):
+    """Require the actual request or an active native countdown, never a preflight."""
+    if name=="InitiateTravel":
+        origin = getattr(args,"InstigatingPlayer",None)
+        station = getattr(args,"StationDefinition",None)
+        if (game.TravelCountdownTime or game.TravelCountdownInProcess() is not False
+                or game.TravelPostCountdownInProcess() is not False):
+            return None
+    elif name=="TravelCountdown" and 1<=game.TravelCountdownTime<=5:
+        origin,station = game.TravelInstigator,game.TravelStationDef
+    else:
+        return None
+    if (not _address(origin) or _address(origin)==_address(pc)
+            or game.TravelPostCountdownTime or pc.bReturningToMenu or pc.IsLoadingMoviePlaying()):
+        return None
+    players = pc.WorldInfo.GRI.PRIArray
+    if not _settled(pc.WorldInfo,players):
+        return None
+    user = _station_user(pc,players,name,args)
+    if station is None:
+        # InitiateTravel accepts either the definition or an FName. A name
+        # alone is insufficient unless its sender is using the travel station.
+        destination = getattr(args,"StationDefinitionName",None)
+        if (name!="InitiateTravel" or not user or type(destination) is not str
+                or not 1<=len(destination)<=255 or destination.casefold()=="none"
+                or not destination[0].isalnum()
+                or not all(c.isalnum() or c in "._-" for c in destination)):
+            return None
+    else:
+        destination = _address(station)
+        if not destination or station.Class.Name not in _STATIONS or getattr(station,"bSendOnly",False):
+            return None
+    if name=="TravelCountdown":
+        route = _observed_route(pc,game,host_menu=True,check_trade=check_trade)
+        if not route or route.initiator!=_address(origin) or route.station!=_address(station):
+            return None
+        group = route.session,route.members
+    else:
+        level_exit = station is not None and station.Class.Name=="LevelTravelStationDefinition"
+        group = _group(pc,game,origin,True,level_exit=level_exit,
+                       station_user=user,check_trade=check_trade)
+        if not group:
+            return None
+    return *group,_address(origin),destination,user
+
+
+def _open_offer(pc,players):
+    """One reciprocal guest pair, in TMS_Trading with no mutual commitment."""
+    pair = [p for p in players if p.Owner.TradeManager is not None]
+    if len(pair)!=2:
+        return None
+    pair.sort(key=_address)
+    managers = tuple(p.Owner.TradeManager for p in pair)
+    keys = tuple(map(_address,managers))
+    if not all(keys) or keys[0]==keys[1]:
+        return None
+    for i,m in enumerate(managers):
+        other = pair[1-i]
+        # bAccepted can describe the invitation itself. Check the live states
+        # of both offers. Neither duels nor two TradeReady sides are eligible.
+        status,stance,partner = m.Status,m.Stance,m.PartnerStance
+        if (any(not isinstance(v,int) or isinstance(v,bool) for v in (status,stance,partner))
+                or status!=3 or stance not in (0,1) or partner not in (0,1)
+                or stance==partner==1 or partner!=managers[1-i].Stance):
+            return None
+        if (m.Class.Name!="WillowTradeManager" or getattr(m,"bDeleteMe",False)
+                or getattr(m,"WorldInfo",pc.WorldInfo)!=pc.WorldInfo
+                or getattr(m,"Owner",pair[i].Owner)!=pair[i].Owner
+                or _address(m.Partner)!=keys[1-i] or _address(m.PartnerPRI)!=_address(other)
+                or _address(m.PartnerWPC)!=_address(other.Owner) or m.DuelInfo is not None
+                or m.bInitialized is not True
+                or m.UnresolvedFlags!=0 or m.IsTradeInitialized() is not True
+                or m.IsDueling() is not False or m.IsResolving() is not False):
+            return None
+    return tuple(zip(map(_address,pair),keys)),managers[0]
+
+
 class HostMenu:
     """Exclude teammates' menu depths only during BL2's synchronous travel check.
 
@@ -189,10 +335,56 @@ class HostMenu:
     """
     def __init__(self):
         self.stack = []
+        self._masked = self._station = self._skipped = 0
+        self._outcome = None
+        self._pending_trade = None
+        self._cancelling = False
+
+    def diagnostics(self):
+        """Outer menu checks only. A mask never implies that travel succeeded."""
+        return self._masked,self._station,self._skipped
+
+    def _cancel_offer(self,name,get_pc,game,args,allowed,pc):
+        # No player references survive this callback. A delayed cancellation
+        # must not be submitted a second time, even through a nested hook.
+        try:
+            route = _trade_route(pc,game,name,args,check_trade=True)
+            if not route:
+                return False
+            initial = _open_offer(pc,pc.WorldInfo.GRI.PRIArray)
+            if not initial or self._pending_trade==(route[0],initial[0]) or allowed() is not True:
+                return False
+            pc = get_pc()
+            if _trade_route(pc,game,name,args,check_trade=True)!=route:
+                return False
+            offer = _open_offer(pc,pc.WorldInfo.GRI.PRIArray)
+            if not offer or offer[0]!=initial[0]:
+                return False
+            keys,manager = offer
+            stamp = route[0],keys
+            if self._pending_trade==stamp:
+                return False
+            self._pending_trade = stamp
+            self._cancelling = True
+            try:
+                manager.CancelTrade()
+            finally:
+                self._cancelling = False
+            # The native action can synchronously change both menus or may
+            # still be pending. Do not hide a menu until both managers detach.
+            if allowed() is not True or _trade_route(get_pc(),game,name,args,check_trade=False)!=route:
+                return False
+            self._pending_trade = None
+            return True
+        except Exception:
+            return False
 
     def begin(self, name, get_pc, game, args, allowed):
+        if not self.stack:
+            self._outcome = None
         self.stack.append((name,None))
-        if allowed() is not True:
+        if (self._cancelling or name not in ("InitiateTravel","CheckMapChangeConditions","TravelCountdown")
+                or allowed() is not True):
             return
         pc = get_pc()
         world = pc.WorldInfo
@@ -202,8 +394,25 @@ class HostMenu:
                 or any(pri is None for pri in players)):
             return
         depths = tuple(p.bGFxMenuOpen for p in players)
-        if not any(depths) or pc.bReturningToMenu or pc.IsLoadingMoviePlaying():
+        trading = any(p.Owner is not None and p.Owner.TradeManager is not None for p in players)
+        if not trading:
+            self._pending_trade = None
+        if not any(depths) and not trading:
             return
+        if self._outcome is None and any(depths):
+            self._outcome = "skipped"
+        if pc.bReturningToMenu or pc.IsLoadingMoviePlaying():
+            return
+        if trading:
+            if not self._cancel_offer(name,get_pc,game,args,allowed,pc):
+                return
+            pc = get_pc()
+            world = pc.WorldInfo
+            players = tuple(world.GRI.PRIArray)
+            depths = tuple(p.bGFxMenuOpen for p in players)
+            if not any(depths):
+                return
+        station_user = None
         station = getattr(args,"StationDefinition",None)
         if station is not None and (not _address(station) or station.Class.Name not in _STATIONS):
             return
@@ -212,7 +421,8 @@ class HostMenu:
         # accept that native request with an explicit level-exit definition.
         exit_request = (name=="InitiateTravel" and station is not None
                         and station.Class.Name=="LevelTravelStationDefinition")
-        if name=="TravelCountdown" or (origin is None and not exit_request):
+        countdown = name=="TravelCountdown" or (origin is None and not exit_request)
+        if countdown:
             if not 1<=game.TravelCountdownTime<=5:
                 return
             route = _observed_route(pc,game,host_menu=True)
@@ -220,28 +430,43 @@ class HostMenu:
                 return
             session,members = route.session,route.members
         else:
+            station_user = _station_user(pc,players,name,args)
             level_exit = (station.Class.Name=="LevelTravelStationDefinition" if station is not None
-                          else name=="CheckMapChangeConditions")
-            group = _group(pc,game,origin,True,level_exit=level_exit)
+                          else name=="CheckMapChangeConditions" and not station_user)
+            group = _group(pc,game,origin,True,level_exit=level_exit,station_user=station_user)
             if not group:
                 return
             session,members = group
         roster = tuple(map(_address,players))
-        if (allowed() is not True or _session(pc)!=session or roster!=tuple(m[0] for m in members)
-                or tuple(map(_address,world.GRI.PRIArray))!=roster
-                or tuple(p.bGFxMenuOpen for p in players)!=depths):
+        if allowed() is not True or _session(pc)!=session:
             return
-        stamp = tuple(map(_address,(pc,world,world.GRI,game)))
+        if station_user or any(member[-1] is not None for member in members):
+            if countdown:
+                if (not 1<=game.TravelCountdownTime<=5 or _observed_route(pc,game,host_menu=True)!=route):
+                    return
+            elif (_station_user(pc,players,name,args)!=station_user
+                    or _group(pc,game,origin,True,level_exit=level_exit,
+                              station_user=station_user)!=(session,members)):
+                return
+        if (roster!=tuple(m[0] for m in members)
+                or tuple(map(_address,world.GRI.PRIArray))!=roster
+                or tuple(p.bGFxMenuOpen for p in players)!=depths or _session(pc)!=session):
+            return
+        stamp = tuple(map(_address,(pc,world,world.GRI,game,world.CommittedPersistentLevel)))
         changed = []
         self.stack[-1] = name,(stamp,changed)
         try:
-            for pri,depth in zip(players,depths):
+            for pri,depth,member in zip(players,depths,members):
                 if not depth:
                     continue
-                changed.append((_address(pri),_address(pri.Owner),depth))
+                changed.append((_address(pri),_address(pri.Owner),depth,member[-1] is not None))
                 pri.bGFxMenuOpen = 0
                 if pri.bGFxMenuOpen!=0:
                     raise ValueError("Stato del menu non confermato.")
+            if station_user:
+                self._outcome = "station"
+            elif self._outcome!="station":
+                self._outcome = "masked"
         except Exception:
             # Keep the stack entry for the unconditional post-hook.
             self._restore(get_pc,stamp,changed)
@@ -252,6 +477,14 @@ class HostMenu:
         if not self.stack or self.stack[-1][0]!=name:
             return
         _,change = self.stack.pop()
+        if not self.stack and self._outcome is not None:
+            if self._outcome=="skipped":
+                self._skipped = min(65535,self._skipped+1)
+            else:
+                self._masked = min(65535,self._masked+1)
+                if self._outcome=="station":
+                    self._station = min(65535,self._station+1)
+            self._outcome = None
         if change is not None:
             self._restore(get_pc,*change)
             return len(change[1])
@@ -260,17 +493,17 @@ class HostMenu:
     def _restore(get_pc,stamp,changed):
         pc = get_pc()
         world = pc.WorldInfo
-        if stamp!=tuple(map(_address,(pc,world,world.GRI,world.Game))):
+        if stamp!=tuple(map(_address,(pc,world,world.GRI,world.Game,world.CommittedPersistentLevel))):
             return
         # Resolve live records again. A player can leave during the native call.
         players = {_address(p):p for p in world.GRI.PRIArray if p is not None}
         failed = None
-        for player,controller,depth in changed:
+        for player,controller,depth,shop in changed:
             try:
                 pri = players.get(player)
                 if (pri is None or pri.bDeleteMe or _address(pri.Owner)!=controller
                         or pri.Owner.bDeleteMe or _address(pri.Owner.PlayerReplicationInfo)!=player
-                        or pri.bGFxMenuOpen!=0):
+                        or pri.bGFxMenuOpen!=0 or shop and not _shopping(pri.Owner)):
                     continue
                 pri.bGFxMenuOpen = depth
                 if pri.bGFxMenuOpen!=depth:

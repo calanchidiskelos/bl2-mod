@@ -29,7 +29,9 @@ STAT_FIELDS = (
     "weapon_launcher","weapon_other","roll_missing","roll_blocked","roll_refused",
     "roll_expired","roll_full","roll_pending","roll_ok","gear_peak_us","roll_fallback","roll_reserved")
 SERVICE_FIELDS = ("teleport","lobby","damage","travel","quest","gate","dialog","loot",
-                  "revive","voice","rank","bonus")
+                  "revive","voice","rank","bonus","onslaught")
+SECTION_FIELDS = ("teleport","lobby e viaggio","missioni e raduno","dialoghi",
+                  "raccolta","menu e rianimazione","grado duro","monitor","telemetria","bottino")
 _STATE_LIMIT = 4096
 _METRICS_LIMIT = 2700
 # Start spacing out retries after four polls. Never block the game on a file.
@@ -109,10 +111,14 @@ def _get(folder, name):
         values = metrics.pop("stats_v1", None)
         if type(values) is list and len(values)<=len(STAT_FIELDS) and "stats" not in metrics:
             metrics["stats"] = {k:v for k,v in zip(STAT_FIELDS,values) if type(v) is int and 0<=v<2**31}
-        values = metrics.pop("costs_v1", None)
-        if type(values) is list and len(values)<=len(SERVICE_FIELDS) and "costs" not in metrics:
-            metrics["costs"] = {k:v for k,v in zip(SERVICE_FIELDS,values)
-                                if type(v) in (int,float) and 0<=v<=60000}
+        for field,keys in (("costs",SERVICE_FIELDS),("sections",SECTION_FIELDS)):
+            values = metrics.pop(field+"_v1",None)
+            if type(values) is list and len(values)<=len(keys) and field not in metrics:
+                metrics[field] = {k:v for k,v in zip(keys,values)
+                                  if type(v) in (int,float) and 0<=v<=60000}
+        values = metrics.pop("faults_v1",None)
+        if type(values) is list and len(values)<=len(SERVICE_FIELDS) and "faults" not in metrics:
+            metrics["faults"] = {k:v for k,v in zip(SERVICE_FIELDS,values) if type(v) is int and 1<=v<=4}
     return record
 
 
@@ -510,7 +516,8 @@ class Client:
                     # Preserve named JSON on ordinary reports. Four damage
                     # rows can require a second vector even after stats_v1.
                     # Only the writer compacts the snapshot, never PlayerTick.
-                    for field,keys in (("stats",STAT_FIELDS),("costs",SERVICE_FIELDS)):
+                    for field,keys in (("stats",STAT_FIELDS),("costs",SERVICE_FIELDS),
+                                       ("faults",SERVICE_FIELDS),("sections",SECTION_FIELDS)):
                         if size<=budget:
                             break
                         if type(metrics.get(field)) is dict:

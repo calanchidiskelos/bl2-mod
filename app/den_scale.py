@@ -5,8 +5,10 @@ definitions, encounter scripts, spawn counters or random selection weights.
 Field names were checked against https://github.com/RobChiocchio/BL2-SDK/tree/master/bl2-sdk
 and actual 9218157 metadata. Offsets in older headers differ from this build.
 """
+from collections import OrderedDict
 import ctypes as ct
 from dataclasses import dataclass, field
+from itertools import chain
 import re
 import threading
 from time import monotonic
@@ -96,6 +98,11 @@ _BLOCK = 2048
 # Background worker wall time, not a frame budget. Yield between blocks.
 _DISCOVERY_SECONDS = (.075, .050, .025)
 _DISCOVERY_BLOCKS = (16, 12, 8)
+# Disabled dens are cheap to revisit by slot. Limit both the light checks
+# and the expensive revalidation (one new candidate per worker poll).
+_WATCH_LIMIT = 512
+_WATCH_CHECKS = (16, 10, 6)
+_WATCH_SECONDS = (.006, .004, .002)
 _MEMBER_LIMIT = 128
 _OFF = "Moltiplicatore disattivato."
 _STALE = "La partita o i gruppi sono cambiati. Riprova in singolo o come host."
@@ -112,6 +119,10 @@ class _Excluded(PatchError):
     def __init__(self,reason):
         super().__init__(_STALE)
         self.reason = reason
+
+
+class _Exhausted(_Excluded):
+    """A structurally eligible den already used its entire native budget."""
 
 
 def _require(value,reason):
@@ -409,7 +420,9 @@ def _baseline(f, group):
     live_count = s._uint(den + f.counter("NumActiveActors"))
     _check(max(normal, threatened) <= _MEMBER_LIMIT and active in (normal, threatened)
            and live_count <= spawned)
-    _require(2<=total<=128 and max(normal,threatened)>0 and spawned<total,_PROTECTED_GROUP)
+    _require(2<=total<=128 and max(normal,threatened)>0,_PROTECTED_GROUP)
+    if spawned>=total:
+        raise _Exhausted(_PROTECTED_GROUP)
     return caps
 
 
@@ -417,6 +430,7 @@ def _baseline(f, group):
 class _Record:
     group: _Group
     original: tuple
+    quick: bool = False
     applied: list = field(init=False)
     active_base: int = field(init=False)
     active_since: float | None = field(default=None, init=False)
@@ -579,6 +593,9 @@ class DenScale:
         self._records = {}
         self._reasons = {}
         self._excluded = [0]*7
+        self._watch = OrderedDict()
+        self._examined = set()
+        self._diagnostics = (0,0,0)
         self._scan_at = 0.
         self._scan_until = None
         self._discovery_load = 0
@@ -632,6 +649,11 @@ class DenScale:
         # Only worker-local slot numbers survive between discovery pages.
         if not self._fixed:
             return
+        if reason==_DISABLED:
+            if len(self._watch)<_WATCH_LIMIT:
+                self._watch[slot] = None
+        else:
+            self._watch.pop(slot,None)
         previous = self._reasons.pop(slot,None)
         if previous:
             self._excluded[previous] -= 1
@@ -656,6 +678,53 @@ class DenScale:
     def metrics(self):
         """Immutable snapshot of waiting full groups and discovery time in ms."""
         return self._metrics
+
+    def diagnostics(self):
+        """Per-map retirements, confirmed fast adoptions and late first sightings."""
+        return self._diagnostics
+
+    def _count(self,index):
+        values = list(self._diagnostics)
+        values[index] = min(65535,values[index]+1)
+        self._diagnostics = tuple(values)
+
+    def _awakened(self,f,removed):
+        # Carry only slot numbers across handles. A fresh actor at a reused
+        # slot has to pass the exact same checks as a first discovery.
+        s = f.s
+        level = max(self._pressure,self._discovery_load)
+        deadline = monotonic()+_WATCH_SECONDS[level]
+        for _ in range(min(len(self._watch),_WATCH_CHECKS[level])):
+            if monotonic()>=deadline or (self._queue_empty is not None and not self._queue_empty()):
+                break
+            slot = self._watch.popitem(last=False)[0]
+            try:
+                den = s._object(slot) if slot<s.count and slot not in removed else 0
+                if (den and den not in self._records and s._uint(den+0x20)==slot
+                        and s._uint(den+0x34)==f.types[_DEN] and s._uint(den+0xE0)==self._player[2]
+                        and not s._uint(den+0xB8)&16):
+                    if not f.flag(den,"PopulationOpportunity","IsEnabled"):
+                        self._watch[slot] = None
+                        continue
+                    if not s._name(den).startswith("Default__"):
+                        return den
+            except PatchError:
+                pass  # Let normal discovery revalidate an unavailable slot.
+            self._classify(slot,None)
+
+    def _new_record(self,f,group,quick):
+        # 'First' refers to the first eligible budget check, not the first
+        # time a disabled group happened to be loaded. Do not reopen a wave.
+        try:
+            original = _baseline(f,group)
+        except _Exhausted:
+            if self._fixed and group.index not in self._examined and len(self._examined)<65535:
+                self._examined.add(group.index)
+                self._count(2)
+            raise
+        if self._fixed and len(self._examined)<65535:
+            self._examined.add(group.index)
+        return _Record(group,original,quick=quick)
 
     def _choose(self):
         """One shared turn for the oldest full den. No catch-up after a stall."""
@@ -734,7 +803,7 @@ class DenScale:
         # A full discovery pass walks all loaded objects. Recheck the small
         # set of already scaled groups every poll, but space out discovery.
         discover = self._scan_until is not None or monotonic() >= self._scan_at
-        if not discover and not self._records:
+        if not discover and not self._records and not self._watch:
             return [], None, 0.
         f = _Fields(s)
         pending = []
@@ -750,8 +819,17 @@ class DenScale:
             # are confirmed. Keep every other eligibility check in force.
             enabled = f.flag(group.den,"PopulationOpportunity","IsEnabled")
             members = [] if guests else None
-            _check(group == _group(f, group.den, self._player, self._randomize, enabled=enabled,
-                                   champions=self._fixed,members=members))
+            try:
+                _check(group == _group(f, group.den, self._player, self._randomize, enabled=enabled,
+                                       champions=self._fixed,members=members))
+            except _Excluded:
+                if not self._fixed:
+                    raise
+                # A native script or new protected member can invalidate a
+                # single den. Recheck on the write handle before retiring it.
+                record.waiting_since = record.active_since = record.contacts = None
+                pending.append(record)
+                continue
             record.verify(s)
             if self._adaptive and enabled:
                 record.proximity(s,guests or (),members,self._pressure)
@@ -759,13 +837,15 @@ class DenScale:
                 record.waiting_since = None
             if not enabled or record.applied != record.target(f,multiplier):
                 pending.append(record)
-        if discover:
+        if discover or self._watch:
             started = monotonic()
-            if self._scan_until is None:
+            if discover and self._scan_until is None:
                 self._reasons.clear()
                 self._excluded = [0]*7
             visited = set()
-            for den in self._discover(s, started):
+            quick = self._awakened(f,removed) if self._watch else None
+            regular = self._discover(s,started) if discover else ()
+            for den in chain((quick,) if quick else (),regular):
                 if den in self._records or den in visited:
                     continue
                 visited.add(den)
@@ -774,7 +854,7 @@ class DenScale:
                     if group.index in removed:
                         self._classify(group.index,_UNKNOWN)
                         continue  # Do not adopt a recycled slot in the same pass.
-                    pending.append(_Record(group, _baseline(f, group)))
+                    pending.append(self._new_record(f,group,den==quick))
                 except PatchError as exc:
                     if self._fixed:
                         try:
@@ -792,6 +872,21 @@ class DenScale:
         if selected is not None and selected not in pending:
             pending.append(selected)
         return pending, selected, scan_ms
+
+    def _retire(self,f,record,reason):
+        # A local exclusion is recoverable only with unchanged ownership and
+        # an exact rollback. Any doubt here takes the normal global stop path.
+        s,group = f.s,record.group
+        _check(self._records.get(group.den) is record and group.same(f))
+        _check(live.authority(s)==self._player)
+        record.verify(s)
+        record.restore(f)
+        _check(group.same(f) and _limits(s,group.den)==
+               (*record.original[:3],record.active_base),_INCOMPLETE)
+        del self._records[group.den]
+        self._classify(group.index,reason)
+        if self._fixed and reason!=_DISABLED:
+            self._count(0)
 
     def tick(self, steam):
         with self._lock:
@@ -826,27 +921,34 @@ class DenScale:
                                 self._classify(record.group.index,_DISABLED)
                                 continue
                             members = [] if self._adaptive else None
-                            _check(record.group == _group(f, den, self._player, self._randomize,
-                                                         enabled=enabled,champions=self._fixed,members=members))
-                            if den not in self._records:
-                                _check(_baseline(f,record.group) == record.original)
+                            new = den not in self._records
+                            try:
+                                _check(record.group == _group(f, den, self._player, self._randomize,
+                                                             enabled=enabled,champions=self._fixed,members=members))
+                                if new:
+                                    _check(_baseline(f,record.group) == record.original)
+                            except _Excluded as exc:
+                                if not self._fixed:
+                                    raise
+                                if new:
+                                    self._classify(record.group.index,exc.reason)
+                                else:
+                                    self._retire(f,record,exc.reason)
+                                continue
+                            if new:
                                 self._records[den] = record
                                 self._classify(record.group.index,None)
                             _check(self._records[den] is record)
                             if not enabled:
-                                _check(live.authority(s) == self._player)
-                                record.verify(s)
-                                record.restore(f)
-                                _check(record.group.same(f) and _limits(s,den) ==
-                                       (*record.original[:3],record.active_base), _INCOMPLETE)
-                                del self._records[den]
-                                self._classify(record.group.index,_DISABLED)
+                                self._retire(f,record,_DISABLED)
                                 continue
                             if self._adaptive:
                                 record.verify(s)
                                 record.proximity(s,self._fighters(size) or (),members,self._pressure)
                             if record.update(f,self._player,multiplier,grant=record is selected):
                                 self._last_slot = record.active_since
+                            if new and record.quick:
+                                self._count(1)
                         _check(live.authority(s) == self._player)
                 self._metrics = (sum(r.waiting_since is not None for r in self._records.values()), scan_ms)
                 total = fighting = None

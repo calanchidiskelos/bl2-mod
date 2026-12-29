@@ -8,6 +8,8 @@ from .events import BLOCK, Events, Phase
 from .driver import Driver
 from .objects import GameObjects
 from .fifth_damage import FifthDamage
+from .onslaught import Onslaught
+from .vendors import Vendors
 from .damage_watch import DamageWindow
 from .menu import Page, travel_notice
 from .version import VERSION
@@ -28,6 +30,10 @@ _CLONE = "WillowGame.WillowPlayerController:CloneAndGiveToCoopPawns"
 _TRAVEL = "WillowGame.WillowGameInfo:"
 _TRAVEL_EVENTS = ("CheckMapChangeConditions","InitiateTravel","TravelCountdown")
 _TRAVEL_METHODS = frozenset(_TRAVEL+name for name in _TRAVEL_EVENTS)
+_REFILL = ("WillowGame.WillowVendingMachine:GenerateInventory",
+           "WillowGame.WillowVendingMachine:ResetInventory")
+_MOVES = ("Engine.PlayerController:ServerMove","Engine.PlayerController:DualServerMove",
+          "WillowGame.WillowPlayerController:ShortServerMove")
 _DROP_RANKS = ("Comune","Élite o Badass","Super Badass","Ultimate Badass")
 
 
@@ -219,11 +225,13 @@ class Bridge:
         self.voice = Voice()
         self.rank50 = Rank50()
         self.fifth_damage = FifthDamage()
+        self.onslaught = Onslaught()
+        self.vendors = Vendors()
         self.damage_available = False
 
     def _bind(self,name,call,*,post=False,required=True,ident=None):
         phase = Phase.POST if post else Phase.PRE
-        if (name in (_DAMAGE,_DEATH,_PICKUP,_CLONE) or name in _TRAVEL_METHODS) and post:
+        if (name in (_DAMAGE,_DEATH,_PICKUP,_CLONE) or name in _TRAVEL_METHODS or name in _REFILL) and post:
             phase = Phase.POST_UNCONDITIONAL
         ident = "bl2_mod."+(ident or call.__name__)
         def guarded(obj,args):
@@ -280,6 +288,8 @@ class Bridge:
             self._bind("WillowGame.WillowPlayerPawn:KilledEnemy",self._wind_kill,required=False),
             self._bind("WillowGame.WillowPawn:SetSecondWindReason",self._wind_started,required=False)))
         self.runtime.guest_tp.log = self.log
+        for event in _MOVES:
+            self._bind(event,self._guest_move,required=False)
         chat = (("Engine.PlayerController:ServerSay",self._guest_chat),
                 ("Engine.PlayerController:ServerTeamSay",self._guest_chat),
                 ("Engine.GameInfo:Broadcast",self._broadcast),
@@ -298,6 +308,8 @@ class Bridge:
                                  and self._bind(_DAMAGE,self._before_damage,required=False))
         for event in _TRAVEL_EVENTS:
             self._travel_hooks(event)
+        for event in _REFILL:
+            self._vendor_hooks(event)
         early = self._bind("WillowGame.WillowPlayerController:ServerInitClientFlags",
                            self._joined,required=False)
         late = self._bind("WillowGame.WillowCoopGameInfo:PostLogin",
@@ -322,6 +334,21 @@ class Bridge:
                 self.server.scene.weak = getattr(self.sdk,"weak",None)
         except Exception as exc:
             self.log.warning("BL2 Mod | Monitor non disponibile | "+type(exc).__name__)
+
+    def _vendor_hooks(self,event):
+        paired = False
+        def finish(vm,args):
+            if paired:
+                note = self.vendors.end()
+                if note:
+                    self.log.warning("BL2 Mod | "+note)
+        def begin(vm,args):
+            rules = self.runtime.vendor_rules()
+            note = self.vendors.begin(vm,self._pc,self.sdk,rules)
+            if note:
+                self.log.info("BL2 Mod | "+note)
+        if self._bind(event,finish,post=True,required=False,ident="shop_end"):
+            paired = self._bind(event,begin,required=False,ident="shop_begin")
 
     def _travel_hooks(self,event):
         def finish(game,args):
@@ -369,6 +396,7 @@ class Bridge:
         if getattr(self.server,"client",None) is not None:
             attempt("Monitor", self.server.client.close)
         if not exiting:
+            attempt("Distributori", self.vendors.close)
             if getattr(self.server,"scene",None) is not None:
                 attempt("Scena",self.server.scene.restore)
             attempt("Danni", self.fifth_damage.update, self._pc, self.sdk, None)
@@ -482,6 +510,10 @@ class Bridge:
         except Exception:
             self.runtime.guest_tp.note("hook")
         return BLOCK if block else None
+
+    def _guest_move(self,owner,args):
+        # Observation only. The ordinary service tick handles corrections.
+        self.runtime.guest_tp.observe_move(owner,args)
 
     def _guest_chat(self,owner,args):
         return self._route_chat("rpc",owner,args)
@@ -698,6 +730,13 @@ class Bridge:
                 report["dens"] = list(dens)
             report["stats"] = totals
             report["missing"] = list(getattr(self.server.last,"farm_missing",()))
+        if hasattr(type(self.runtime),"diagnostics"):
+            try:
+                checks = [*self.runtime.diagnostics(),*self.onslaught.diagnostics()]
+                if len(checks)==9 and all(type(n) is int and 0<=n<=65535 for n in checks):
+                    report["checks"] = checks
+            except Exception:
+                pass  # Optional counters must never suppress the heartbeat.
         graphics = getattr(self.server,"graphics",None)
         if graphics is not None:
             report["muzzle"] = [graphics.guard.shots,graphics.guard.stalls]
@@ -1130,6 +1169,10 @@ class Bridge:
         if note:
             self.log.info("BL2 Mod | "+note)
         mark = self._frames.section(mark,"menu e rianimazione")
+        note = call("onslaught",self.onslaught.update,self._pc,self.runtime.lobby,
+                    enabled and state.role=="host")
+        if note:
+            self.log.info("BL2 Mod | "+note)
         note = call("rank",self.rank50.update,self._pc,self.sdk,self.runtime.rank50 is True,
                     restore=lambda:self.rank50.update(self._pc,self.sdk,False))
         if note:

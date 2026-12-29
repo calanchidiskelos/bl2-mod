@@ -367,6 +367,11 @@ class Runtime:
                 result.update(module.stats())
         return result
 
+    def diagnostics(self):
+        enemies = getattr(self._core,"_mods",{}).get("enemies")
+        groups = enemies.diagnostics() if hasattr(type(enemies),"diagnostics") else (0,0,0)
+        return (*groups,*self._host_menu.diagnostics())
+
     def guest_command(self,get_pc,owner,text):
         if self._party_session is None or self._role=="waiting" or self._closing or self._stopping:
             if self._party_session is None and self._party_resume is None and not (self._closing or self._stopping):
@@ -748,6 +753,10 @@ class Runtime:
         if (not self._closing and not self._stopping and not self._interrupt.is_set()
                 and self._role in ("solo","host") and self._busy not in ("farm","repair_farm")):
             return self._drop_rules
+
+    def vendor_rules(self):
+        if self._hosting is not None and not self._hosting.waiting_until and self._core.farm_active:
+            return self._active_drops()
 
     def prepare_drops(self,pawn,get_pc,sdk):
         rules = self._active_drops()

@@ -411,7 +411,7 @@ class History:
             # Prefer the native weights unless a family is reserved.
             return weapons if len(options)==6 else choice(tuple(options.values()))
 
-    def prefer(self,pool,children,blocked,stage,*,request=None):
+    def prefer(self,pool,children,blocked,stage,*,request=None,exclude=None):
         # The caller already matched the exact five child paths. Keep indices
         # aligned even when a mission reserves some of the five branches.
         directed = bool(request)
@@ -419,7 +419,8 @@ class History:
         try:
             if (len(children)!=5 or len(pool.BalancedItems)!=5 or not _allowed(pool,blocked)):
                 return
-            free = [i for i,child in enumerate(children) if _allowed(child,blocked)]
+            free = [i for i,child in enumerate(children)
+                    if _KINDS[i]!=exclude and _allowed(child,blocked)]
             if not free:
                 return
             high = type(stage) is int and 12<=stage<=100
@@ -495,7 +496,11 @@ def _checked(pool,root,stage,play,zone,blocked,budget,depth=0):
                 or not _valid(row.Probability.BaseValueScaleConstant)):
             return False
         if child is not None:
-            if (not _special_child(_path(child),root)
+            # Some combined tables retain All_06_Legendary as an intermediate
+            # selector. Its children must match that exact parent's families.
+            parent = (_ORANGE[0] if root==_PEARL and depth==1
+                      and _path(pool)==_ORANGE[0].casefold() else root)
+            if (not _special_child(_path(child),parent)
                     or not _checked(child,root,stage,play,zone,blocked,budget,depth+1)):
                 return False
             continue
@@ -524,6 +529,84 @@ def _checked(pool,root,stage,play,zone,blocked,budget,depth=0):
     return True
 
 
+def _weapon_leaf(pool,family,tier,stage,play,zone,blocked,budget,*,mixed=False):
+    """Validate every leaf of the selected family, including the optional pearl child."""
+    if not _allowed(pool,blocked):
+        return False
+    rows = pool.BalancedItems
+    if not 1<=len(rows)<=min(budget[0],16) or (mixed and len(rows)<2):
+        return False
+    budget[0] -= len(rows)
+    for i,row in enumerate(rows):
+        child,balance = row.ItmPoolDefinition,row.InvBalanceDefinition
+        if mixed and i==len(rows)-1:
+            p = row.Probability
+            if (child is None or balance is not None or row.bDropOnDeath is not True
+                    or _path(child)!=_path(pool).replace("legendarypluspearl","pearl")
+                    or p.BaseValueAttribute is not None or p.BaseValueConstant!=0.
+                    or p.BaseValueScaleConstant!=1.
+                    or p.InitializationDefinition.Class.Name!="AttributeInitializationDefinition"
+                    or _path(p.InitializationDefinition)!="gd_balance.weighting.weight_0_verycommon"
+                    or not _weapon_leaf(child,family,"pearlescent",stage,play,zone,blocked,budget)):
+                return False
+            continue
+        path = _path(balance)
+        entry = _CATALOG.get(path)
+        if (child is not None or balance is None or not balance._get_address()
+                or balance._get_address() in blocked or not _gear_row(row,0)
+                or not _matches(entry,balance.Class.Name,_ORANGE[0]) or entry.tier!=tier
+                or _family(path)!=family):
+            return False
+        if tier=="legendary":
+            if not path.startswith("gd_weap_") or ".a_weapons_legendary." not in path:
+                return False
+        elif not _expansion_balance(path,entry,stage,play,zone):
+            return False
+    return True
+
+
+def _gladiolus(sdk,pool,stage,play,zone,blocked,budget,pearl):
+    """BL2 can redirect all six orange rows to DLC selectors even in TVHM.
+
+    Use a resident pure family on ordinary rolls. Never change the shared
+    table or pass a mixed selector to the engine on an ineligible roll.
+    """
+    if (not _allowed(pool,blocked) or len(pool.BalancedItems)!=6 or budget[0]<6):
+        return
+    budget[0] -= 6
+    options = []
+    for row,(suffix,weight),family in zip(pool.BalancedItems,_WEAPONS,_FAMILIES):
+        child = row.ItmPoolDefinition
+        path = _PEARL.replace("_All_","_"+suffix+"_")
+        if (not _active(row) or row.InvBalanceDefinition is not None
+                or row.Probability.BaseValueConstant!=weight or row.Probability.BaseValueScaleConstant!=1.
+                or not _allowed(child,()) or _path(child)!=path.casefold()):
+            return
+        if child._get_address() not in blocked:
+            options.append((weight,suffix,family,child))
+    # Preserve the relative family weights. At most six lookups, no inventory
+    # creation until a single fully verified selector has been chosen.
+    while options and budget[0]:
+        draw = random()*sum(opt[0] for opt in options)
+        for index,(weight,suffix,family,child) in enumerate(options):
+            draw -= weight
+            if draw<0:
+                break
+        options.pop(index)
+        try:
+            if pearl:
+                candidate = child
+            else:
+                name = _ORANGE[0].replace("_All_","_"+suffix+"_")
+                candidate = sdk.find_object("WillowGame.ItemPoolDefinition",name)
+                if _path(candidate)!=name.casefold():
+                    continue
+            if _weapon_leaf(candidate,family,"legendary",stage,play,zone,blocked,budget,mixed=pearl):
+                return candidate
+        except _ERRORS:
+            continue
+
+
 def special_pool(sdk,tier,stage,blocked,pc,history,*,request=None):
     """Prefer an E-tech alternative or a validated special selector if present."""
     if type(stage) is not int or not 1<=stage<=100 or tier not in ("purple","legendary"):
@@ -539,13 +622,15 @@ def special_pool(sdk,tier,stage,blocked,pc,history,*,request=None):
             return
     except _ERRORS:
         return
+    pearl = False
     if tier=="purple":
         names = (_ETECH,)
     else:
         first = choice(_ORANGE)
         names = (first,*(name for name in _ORANGE if name!=first))
         if play==2 and stage>=50 and random()<.20:
-            names = (_PEARL,*names)
+            pearl = True
+            names = (_PEARL,*_ORANGE)
     # A single aggregate cap applies even if several loaded candidates are
     # malformed. No map-wide enumeration or mutation and no draw here.
     budget = [72]
@@ -553,6 +638,12 @@ def special_pool(sdk,tier,stage,blocked,pc,history,*,request=None):
         try:
             pool = sdk.find_object("WillowGame.ItemPoolDefinition",name)
             if _path(pool)!=name.casefold():
+                continue
+            if (name==_ORANGE[0] and len(pool.BalancedItems)==6
+                    and _path(pool.BalancedItems[0].ItmPoolDefinition).endswith("_07_legendarypluspearl")):
+                family = _gladiolus(sdk,pool,stage,play,zone,blocked,budget,pearl)
+                if family is not None:
+                    return family
                 continue
             if name==_ETECH and request:
                 if request=="launcher":

@@ -102,6 +102,31 @@ class RuntimeTest(unittest.TestCase):
         self.addCleanup(self.app.close,2)
         self.received = []
 
+    def test_vendor_rules_require_host_and_current_loot_session(self):
+        self.app._role = "host"
+        self.core.farm_active = True
+        self.app._drop_rules = ("session",2,(),frozenset())
+        self.assertIsNone(self.app.vendor_rules())
+        with patch.object(self.app,"_hosting",SimpleNamespace(waiting_until=0)):
+            self.assertIs(self.app.vendor_rules(),self.app._drop_rules)
+            self.app._hosting.waiting_until = 1.
+            self.assertIsNone(self.app.vendor_rules())
+            self.app._hosting.waiting_until = 0
+            self.core.farm_active = False
+            self.assertIsNone(self.app.vendor_rules())
+            self.core.farm_active = True
+            self.app._interrupt.set()
+            self.assertIsNone(self.app.vendor_rules())
+
+    def test_monitor_diagnostics_order_and_inactive_enemies(self):
+        self.assertEqual(self.app.diagnostics(),(0,)*6)
+        class Groups:
+            def diagnostics(self):
+                return 3,2,1
+        self.core._mods = {"enemies":Groups()}
+        with patch.object(self.app._host_menu,"diagnostics",return_value=(5,4,6)):
+            self.assertEqual(self.app.diagnostics(),(3,2,1,5,4,6))
+
     def wait(self,action):
         until = monotonic()+2
         while monotonic()<until:

@@ -430,7 +430,7 @@ class _LauncherMix:
                and all(self._scale(s,i)==1. for i in range(5)))
 
 
-def _launcher_changes(s,sources,guard):
+def _launcher_changes(s,sources,guard,*,fixed=False):
     if _WEAPON_DRAWS.keys().isdisjoint(sources):
         return ()
     try:
@@ -450,7 +450,8 @@ def _launcher_changes(s,sources,guard):
                              for i,(family,_) in enumerate(_WEAPON_ROWS))
             mix = _LauncherMix(table,children)
             mix.verify(s,guard,1.)
-            changes.append(_Change(mix,5,1.,4.))
+            # The server already has a separate drought recovery for bonus rolls.
+            changes.append(_Change(mix,5,1.,2. if fixed else 4.))
         except (KeyError,*live._ERRORS):
             continue
     return tuple(changes)
@@ -676,7 +677,8 @@ class GearPools:
             if self._mix:
                 parts.append(f"Reliquie e mod di classe · {len(self._mix)//2} tabelle, livello richiesto invariato")
             if self._launchers:
-                parts.append(f"Lanciarazzi · peso 80 in {len(self._launchers)}/4 tabelle")
+                weight = int(_WEAPON_ROWS[5][1]*self._launchers[0].wanted)
+                parts.append(f"Lanciarazzi · peso {weight} in {len(self._launchers)}/4 tabelle")
             if _DUMPSTER in self._lockers:
                 guns = _containers_verified(s,weapons,self._lockers,dumpster=True)
                 parts.append("Armi nei cassonetti ✓" if guns else "Armi nei cassonetti parziali")
@@ -781,7 +783,7 @@ class GearPools:
                     lockers = {}
                     guard = mission_loot.Guard.scan(s,player[2])
                     changes = plan(s, quantity, blue, lockers,guard)
-                    launchers = _launcher_changes(s,lockers,guard) if blue else ()
+                    launchers = _launcher_changes(s,lockers,guard,fixed=self._fixed) if blue else ()
                     # The verified enemy lists also feed the per-kill resource
                     # multiplier, even if no gear selector needs an edit.
                     money = standard_money.plan(s,guard) if quantity>1 and blue else ()

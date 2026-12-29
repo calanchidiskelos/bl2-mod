@@ -268,6 +268,21 @@ class GearPoolTests(unittest.TestCase):
         self.assertEqual(self.mod.stop(),gp._STOP)
         self.assertEqual(s.memory,before)
 
+    def test_fixed_server_halves_mix_weight_and_undo_restores_the_exact_bytes(self):
+        self.mod = gp.GearPools(fixed=True)
+        s = self.s
+        pools = [s.weapon_draw(t) for t in ("01_Common","02_Uncommon","04_Rare","05_VeryRare")]
+        s.rewards((),(pools[3],))
+        before = bytes(s.memory)
+        expected = bytearray(before)
+        for pool in pools[:3]:
+            struct.pack_into("<f",expected,s.arrays[pool]+28*5+20,2.)
+        self.assertIn("peso 40 in 3/4",self.mod.start(self.steam,2,True))
+        self.assertEqual(s.memory,expected)
+        self.assertIn("peso 40 in 3/4",self.mod.tick(self.steam))
+        self.assertEqual(self.mod.stop(),gp._STOP)
+        self.assertEqual(s.memory,before)
+
     def test_launcher_weight_skips_duplicates_other_tiers_and_inactive_profile(self):
         s = self.s
         for tier in ("01_Common","01_Common","05_VeryRare_Alien","06_Legendary"):

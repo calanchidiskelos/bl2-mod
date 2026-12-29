@@ -30,6 +30,9 @@ class TestRuntimeBuild(unittest.TestCase):
             self.assertIn("bl2_mod/loot_filter.py",z.namelist())
             self.assertIn("bl2_mod/map_target.py",z.namelist())
             self.assertIn("bl2_mod/rank50.py",z.namelist())
+            self.assertIn("bl2_mod/onslaught.py",z.namelist())
+            self.assertIn("bl2_mod/vendors.py",z.namelist())
+            self.assertIn("bl2_mod/shop_pools.py",z.namelist())
             self.assertIn("bl2_mod/fifth_damage.py",z.namelist())
             self.assertIn("bl2_mod/damage_watch.py",z.namelist())
             for name in z.namelist():

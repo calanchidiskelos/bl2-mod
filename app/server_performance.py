@@ -16,10 +16,7 @@ _OLD = "prestazioni-precedenti.log"
 _HEADER = b"BL2 Mod Server - prestazioni v1\n"
 _LIMIT = 1024 * 1024
 _LINE_LIMIT = 3072
-_SECTIONS = ("teleport","lobby e viaggio","missioni e raduno","dialoghi",
-             "raccolta","menu e rianimazione","grado duro","monitor","telemetria","bottino")
-
-
+_SECTIONS = server_link.SECTION_FIELDS
 _SERVICES = server_link.SERVICE_FIELDS
 _TOTALS = server_link.STAT_FIELDS
 _HIT_FIELDS = ("events","applied","protected","flat","unknown","raw","hp","shield","ping","streak")
@@ -36,6 +33,13 @@ def _density(value):
     if (type(value) is list and len(value)==8 and
             all(type(n) is int and 0<=n<=65535 for n in value) and value[-1]<=1):
         return value[:]
+
+
+def _checks(value):
+    """Optional map totals for groups, then session counters for travel and Onslaught."""
+    if (type(value) in (list,tuple) and len(value)==9 and
+            all(type(n) is int and 0<=n<=65535 for n in value)):
+        return list(value)
 
 
 def _muzzle(value):
@@ -135,6 +139,9 @@ def _validated(data,now):
     dens = _density(data.get("dens"))
     if dens is not None:
         clean["dens"] = dens
+    checks = _checks(data.get("checks"))
+    if checks is not None:
+        clean["checks"] = checks
     for key in ("errors","recoveries"):
         if type(data.get(key)) is int and 0<=data[key]<2**31:
             clean[key] = data[key]
@@ -214,6 +221,14 @@ def _line(row):
         scan = "parziale" if pending else "completa"
         detail += f" · gruppi ×2 gestiti {groups} · scansione {scan} · esclusioni "
         detail += ", ".join(f"{name.lower()} {n}" for name,n in zip(_DEN_REASONS,counts))
+    if "checks" in row:
+        isolated,restored,spent,excluded,station,kept,peak,fixed,unresolved = row["checks"]
+        detail += (f" · Gruppi nella mappa · isolati {isolated}, riattivati dal controllo rapido {restored}, "
+                   f"già esauriti alla scoperta {spent}"
+                   f" · Controlli viaggio nella sessione · menu esclusi {excluded} "
+                   f"(di cui stazione dell’iniziatore {station}), menu non esclusi {kept}"
+                   f" · Onslaught nella sessione · picco copie simultanee {peak}, "
+                   f"bonus velocità duplicati corretti {fixed}, anomalie non risolte {unresolved}")
     if "muzzle" in row:
         changes,stalls = row["muzzle"]
         detail += f" · Origine spari dall’avvio · campioni {changes} · blocchi {stalls}"

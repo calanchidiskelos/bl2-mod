@@ -499,6 +499,358 @@ class GuestTravelTests(_TravelScene):
     def depths(self):
         return tuple(pri.bGFxMenuOpen for pri in self.gri.PRIArray)
 
+    def station_open(self):
+        guard,args = self.team_menus()
+        self.game.remaining = 0
+        self.game.TravelCountdownInProcess.return_value = False
+        self.guest.bUsingFastTravelStation = True
+        self.guest.bUsingVehicleSpawnStation = False
+        self.guest.PlayerReplicationInfo.bGFxMenuOpen = 1
+        args.StationDefinition.bSendOnly = False
+        return guard,args
+
+    def test_five_players_allow_station_guest_and_other_menus_before_countdown(self):
+        guard,args = self.station_open()
+        self.addCleanup(party_size.authorize,None)
+        self.add_player()
+        party_size.authorize((14,16,17))
+        # No remote movie or station argument exists on the early check.
+        precheck = Record(InstigatingPlayer=self.guest)
+        for i,(event,params) in enumerate((("CheckMapChangeConditions",precheck),
+                                           ("InitiateTravel",args)),1):
+            guard.begin(event,self.get_pc,self.game,params,lambda:True)
+            self.assertEqual(self.depths(),(0,0,0,0,0))
+            self.assertIs(self.guest.bUsingFastTravelStation,True)
+            self.assertEqual(guard.end(event,self.get_pc),3)
+            self.assertEqual(self.depths(),(0,1,1,2,0))
+            self.assertEqual(guard.diagnostics(),(i,i,0))
+        self.assertEqual(self.game.TravelCountdownTime,0)
+        self.untouched()
+
+    def test_station_nested_checks_count_once_and_preserve_new_menu(self):
+        guard,args = self.station_open()
+        movie = obj(820,Class=Record(Name="FastTravelStationGFxMovie"),
+                    WPCOwner=self.guest,bClosing=False)
+        self.guest.CurrentThirdPersonMovie = movie
+        guard.begin("InitiateTravel",self.get_pc,self.game,args,lambda:True)
+        guard.begin("CheckMapChangeConditions",self.get_pc,self.game,
+                    Record(InstigatingPlayer=self.guest),lambda:True)
+        self.assertEqual(self.depths(),(0,0,0,0))
+        guard.end("CheckMapChangeConditions",self.get_pc)
+        self.assertEqual(guard.diagnostics(),(0,0,0))
+        self.guest.PlayerReplicationInfo.bGFxMenuOpen = 2
+        guard.end("InitiateTravel",self.get_pc)
+        self.assertEqual(guard.diagnostics(),(1,1,0))
+        self.assertEqual(self.depths(),(0,2,1,2))
+        self.assertIs(self.guest.CurrentThirdPersonMovie,movie)
+        self.assertFalse(movie.bClosing)
+
+    def test_station_without_party_authorization_or_after_travel_never_edits_new_map(self):
+        guard,args = self.station_open()
+        self.addCleanup(party_size.authorize,None)
+        self.add_player()
+        party_size.authorize(None)
+        guard.begin("InitiateTravel",self.get_pc,self.game,args,lambda:True)
+        self.assertEqual(self.depths(),(0,1,1,2,0))
+        self.assertIsNone(guard.end("InitiateTravel",self.get_pc))
+        party_size.authorize((14,16,17))
+        guard.begin("InitiateTravel",self.get_pc,self.game,args,lambda:True)
+        self.assertEqual(self.depths(),(0,0,0,0,0))
+        self.world.CommittedPersistentLevel = obj(772)
+        guard.end("InitiateTravel",self.get_pc)
+        self.assertEqual(self.depths(),(0,0,0,0,0))
+        self.assertEqual(guard.diagnostics(),(1,1,1))
+
+    def test_station_mask_ends_before_unrelated_guest_menu_or_countdown(self):
+        guard,args = self.station_open()
+        guard.begin("InitiateTravel",self.get_pc,self.game,args,lambda:True)
+        self.assertEqual(guard.end("InitiateTravel",self.get_pc),3)
+        self.guest.bUsingFastTravelStation = False
+        guard.begin("CheckMapChangeConditions",self.get_pc,self.game,
+                    Record(InstigatingPlayer=self.guest),lambda:True)
+        self.assertEqual(self.depths(),(0,1,1,2))
+        self.assertIsNone(guard.end("CheckMapChangeConditions",self.get_pc))
+        self.game.remaining = 4
+        self.game.TravelCountdownInProcess.return_value = True
+        guard.begin("TravelCountdown",self.get_pc,self.game,Record(),lambda:True)
+        self.assertEqual(self.depths(),(0,1,1,2))
+        self.assertIsNone(guard.end("TravelCountdown",self.get_pc))
+        self.assertEqual(guard.diagnostics(),(1,1,2))
+
+    def test_station_check_rejects_ambiguous_or_unsafe_group_before_writing(self):
+        guard,args = self.station_open()
+        other = self.gri.PRIArray[-1]
+        self.guest.CurrentThirdPersonMovie = movie = obj(
+            820,Class=Record(Name="FastTravelStationGFxMovie"),WPCOwner=self.guest,bClosing=False)
+        invalid = (
+            (self.guest,"bUsingFastTravelStation",False),
+            (self.guest,"bUsingFastTravelStation",1),
+            (self.guest,"bUsingVehicleSpawnStation",True),
+            (self.guest,"bCinematicMode",True),
+            (self.guest,"TradeManager",obj(905)),
+            (self.guest.PlayerReplicationInfo,"bGFxMenuOpen",2),
+            (self.guest.PlayerReplicationInfo,"bGFxMenuOpen",True),
+            (self.guest.PlayerReplicationInfo,"bIsSaving",True),
+            (movie.Class,"Name","InventoryMovie"),
+            (movie,"WPCOwner",self.pc),
+            (movie,"bClosing",True),
+            (args.StationDefinition,"bSendOnly",True),
+            (args.StationDefinition.Class,"Name","LevelTravelStationDefinition"),
+            (args,"InstigatingPlayer",self.pc),
+            (args,"InstigatingPlayer",None),
+            (other,"bIsSaving",True),
+            (other,"InjuredState",2),
+            (other.Owner,"TradeManager",obj(818)),
+            (self.game,"NumPendingPlayers",1),
+            (self.game,"remaining",3))
+        for target,field,value in invalid:
+            with self.subTest(field=field), patch.object(target,field,value,create=True):
+                original = self.depths()
+                guard.begin("InitiateTravel",self.get_pc,self.game,args,lambda:True)
+                self.assertEqual(self.depths(),original)
+                self.assertIsNone(guard.end("InitiateTravel",self.get_pc))
+                self.assertEqual(self.depths(),original)
+        self.assertEqual(guard.diagnostics(),(0,0,len(invalid)))
+        self.untouched()
+
+    def test_station_rechecks_owner_and_team_after_validation(self):
+        for what in ("station","saving","destination","level"):
+            with self.subTest(what=what):
+                guard,args = self.station_open()
+                first = True
+                def allowed():
+                    nonlocal first
+                    if first:
+                        first = False
+                    elif what=="station":
+                        self.guest.bUsingFastTravelStation = False
+                    elif what=="saving":
+                        self.gri.PRIArray[-1].bIsSaving = True
+                    elif what=="destination":
+                        args.StationDefinition = obj(962,Class=Record(Name="FastTravelStationDefinition"))
+                    else:
+                        self.world.CommittedPersistentLevel = obj(976)
+                    return True
+                before = self.depths()
+                guard.begin("InitiateTravel",self.get_pc,self.game,args,allowed)
+                self.assertEqual(self.depths(),before)
+                guard.end("InitiateTravel",self.get_pc)
+                self.assertEqual(guard.diagnostics(),(0,0,1))
+                self.gri.PRIArray = self.gri.PRIArray[:2]
+
+    def test_vendors_keep_nested_screens_and_balances_on_all_checks(self):
+        guard,args = self.team_menus((3,5))
+        left,right = (p.Owner for p in self.gri.PRIArray[2:])
+        left.bIsShopping = right.bUsingVendingMachine = True
+        left.Money,right.Money = 94,365
+        for event in ("CheckMapChangeConditions","InitiateTravel","TravelCountdown"):
+            active = event=="TravelCountdown"
+            self.game.remaining = 4 if active else 0
+            self.game.TravelCountdownInProcess.return_value = active
+            guard.begin(event,self.get_pc,self.game,Record() if active else args,lambda:True)
+            self.assertEqual(self.depths(),(0,0,0,0))
+            self.assertEqual(guard.end(event,self.get_pc),2)
+            self.assertEqual(self.depths(),(0,0,3,5))
+            self.assertIs(left.bIsShopping,True)
+            self.assertIs(right.bUsingVendingMachine,True)
+            self.assertEqual((left.Money,right.Money),(94,365))
+        self.fast.host_menu = True
+        self.tick()
+        self.assertIn("ridotto a 1",self.tick())
+        self.assertEqual(self.depths(),(0,0,3,5))
+        self.assertEqual(guard.diagnostics(),(3,0,0))
+
+    def test_vending_guard_rechecks_vendor_and_never_revives_a_closed_shop(self):
+        guard,args = self.team_menus((4,))
+        buyer = self.gri.PRIArray[-1].Owner
+        buyer.bIsShopping = True
+        for target,key,value in (
+                (buyer,"bIsShopping",1),(buyer,"bUsingVehicleSpawnStation",True),
+                (buyer.PlayerReplicationInfo,"bGFxMenuOpen",-1),
+                (buyer.PlayerReplicationInfo,"bGFxMenuOpen",256),
+                (buyer.PlayerReplicationInfo,"bIsSaving",True),
+                (buyer,"TradeManager",obj(901)),(self.game,"NumPendingPlayers",1),
+                (self.guest,"bUsingVendingMachine",True)):
+            with self.subTest(key=key),patch.object(target,key,value,create=True):
+                initial = self.depths()
+                guard.begin("TravelCountdown",self.get_pc,self.game,Record(),lambda:True)
+                self.assertEqual(self.depths(),initial)
+                self.assertIsNone(guard.end("TravelCountdown",self.get_pc))
+        def stop_shopping():
+            buyer.bIsShopping = False
+            return True
+        guard.begin("TravelCountdown",self.get_pc,self.game,Record(),lambda:True)
+        self.assertEqual(self.depths(),(0,0,0))
+        stop_shopping()
+        guard.end("TravelCountdown",self.get_pc)
+        self.assertEqual(self.depths(),(0,0,0))
+        buyer.PlayerReplicationInfo.bGFxMenuOpen = 4
+        buyer.bIsShopping = True
+        checks = iter((lambda:True,stop_shopping))
+        guard.begin("InitiateTravel",self.get_pc,self.game,args,lambda:next(checks)())
+        self.assertEqual(self.depths(),(0,0,4))
+        self.assertIsNone(guard.end("InitiateTravel",self.get_pc))
+
+    def offer(self):
+        guard,args = self.station_open()
+        pair = self.gri.PRIArray[2:]
+        for i,pri in enumerate(pair):
+            pri.Owner.TradeManager = obj(
+                908+i,Class=Record(Name="WillowTradeManager"),Owner=pri.Owner,WorldInfo=self.world,
+                PartnerPRI=pair[1-i],PartnerWPC=pair[1-i].Owner,DuelInfo=None,
+                IsResolving=lambda:False,IsDueling=lambda:False,IsTradeInitialized=lambda:True,
+                Status=3,Stance=i,PartnerStance=1-i,
+                bInitialized=True,bAccepted=True,UnresolvedFlags=0,CancelTrade=Mock(),
+                ServerCancelTrade=Mock())
+        first,second = (pri.Owner.TradeManager for pri in pair)
+        first.Partner,second.Partner = second,first
+        def close():
+            for pri in pair:
+                pri.Owner.TradeManager = None
+                pri.bGFxMenuOpen = 0
+        first.CancelTrade.side_effect = close
+        return guard,args,first,second
+
+    def test_request_cancels_reciprocal_offer_once_then_rechecks_menu_depths(self):
+        guard,args,first,second = self.offer()
+        self.addCleanup(party_size.authorize,None)
+        party_size.authorize((14,16,17))
+        shopper = self.add_player()
+        shopper.bIsShopping = True
+        shopper.PlayerReplicationInfo.bGFxMenuOpen = 4
+        guard.begin("CheckMapChangeConditions",self.get_pc,self.game,args,lambda:True)
+        self.assertIsNone(guard.end("CheckMapChangeConditions",self.get_pc))
+        self.assertEqual(self.depths(),(0,1,1,2,4))
+        first.CancelTrade.assert_not_called()
+        guard.begin("InitiateTravel",self.get_pc,self.game,args,lambda:True)
+        first.CancelTrade.assert_called_once_with()
+        self.assertEqual(self.depths(),(0,0,0,0,0))
+        self.assertEqual(guard.end("InitiateTravel",self.get_pc),2)
+        self.assertEqual(self.depths(),(0,1,0,0,4))
+        second.CancelTrade.assert_not_called()
+        first.ServerCancelTrade.assert_not_called()
+        self.assertEqual(guard.diagnostics(),(1,1,1))
+        self.untouched()
+
+    def test_named_destination_needs_verified_station_before_cancelling_offer(self):
+        guard,args,first,second = self.offer()
+        args.StationDefinition = None
+        for name in (None,"","None","NONE"," travel","bad!name",19):
+            args.StationDefinitionName = name
+            guard.begin("InitiateTravel",self.get_pc,self.game,args,lambda:True)
+            self.assertIsNone(guard.end("InitiateTravel",self.get_pc))
+        args.StationDefinitionName = "Sanctuary_P"
+        with patch.object(self.guest,"bUsingFastTravelStation",False):
+            guard.begin("InitiateTravel",self.get_pc,self.game,args,lambda:True)
+            self.assertIsNone(guard.end("InitiateTravel",self.get_pc))
+        first.CancelTrade.assert_not_called()
+        guard.begin("InitiateTravel",self.get_pc,self.game,args,lambda:True)
+        self.assertEqual(guard.end("InitiateTravel",self.get_pc),1)
+        first.CancelTrade.assert_called_once_with()
+        second.CancelTrade.assert_not_called()
+
+    def test_native_countdown_can_cancel_offer_but_passive_observer_cannot(self):
+        guard,args,first,second = self.offer()
+        self.game.remaining = 3
+        self.guest.PlayerReplicationInfo.bGFxMenuOpen = 0
+        self.game.TravelCountdownInProcess.return_value = True
+        self.fast.host_menu = True
+        self.tick()
+        self.tick()
+        self.untouched()
+        first.CancelTrade.assert_not_called()
+        self.pc.PlayerReplicationInfo.bGFxMenuOpen = 1
+        guard.begin("TravelCountdown",self.get_pc,self.game,Record(),lambda:True)
+        self.assertEqual(self.depths(),(0,0,0,0))
+        first.CancelTrade.assert_called_once_with()
+        second.CancelTrade.assert_not_called()
+        guard.end("TravelCountdown",self.get_pc)
+        self.assertEqual(self.depths(),(1,0,0,0))
+
+    def test_pending_offer_never_resubmitted_or_hidden_during_nested_calls(self):
+        guard,args,first,second = self.offer()
+        def pending():
+            guard.begin("InitiateTravel",self.get_pc,self.game,args,lambda:True)
+            guard.end("InitiateTravel",self.get_pc)
+        first.CancelTrade.side_effect = pending
+        for _ in range(2):
+            guard.begin("InitiateTravel",self.get_pc,self.game,args,lambda:True)
+            self.assertIsNone(guard.end("InitiateTravel",self.get_pc))
+            self.gri.PRIArray.reverse()
+        self.assertEqual(self.depths(),(0,1,1,2))
+        first.CancelTrade.assert_called_once_with()
+        second.CancelTrade.assert_not_called()
+        self.assertEqual(guard.stack,[])
+
+    def test_only_verified_non_resolving_trades_are_cancellable(self):
+        guard,args,first,second = self.offer()
+        for target,key,value in (
+                (first,"Partner",first),(second,"Partner",None),(first,"PartnerPRI",self.pc.PlayerReplicationInfo),
+                (second,"PartnerWPC",self.guest),(first,"Owner",self.pc),(second,"bInitialized",False),
+                (first,"IsDueling",lambda:True),(second,"IsResolving",lambda:True),
+                (second,"IsTradeInitialized",lambda:False),(first,"DuelInfo",obj(833)),
+                (second,"Status",2),(first,"Status",4),(first,"Status",5),
+                (second,"Stance",0),(first,"Stance",False),(first,"PartnerStance",True),
+                (first,"Stance",2),(second,"Stance",3),
+                (first,"UnresolvedFlags",1),(first,"bDeleteMe",True),
+                (first.Owner,"TradeManager",None),(first.Owner,"bIsShopping",True),
+                (first.Owner.PlayerReplicationInfo,"bIsSaving",True),
+                (args,"InstigatingPlayer",first.Owner),(args,"InstigatingPlayer",None),
+                (args.StationDefinition,"bSendOnly",True),(self.game,"NumPendingPlayers",1),
+                (self.gri,"ActiveDuels",[True]),(self.game,"TravelPostCountdownTime",1)):
+            with self.subTest(key=key),patch.object(target,key,value,create=True):
+                guard.begin("InitiateTravel",self.get_pc,self.game,args,lambda:True)
+                self.assertIsNone(guard.end("InitiateTravel",self.get_pc))
+                first.CancelTrade.assert_not_called()
+                second.CancelTrade.assert_not_called()
+                self.assertEqual(self.depths(),(0,1,1,2))
+        first.Stance = second.PartnerStance = 1
+        guard.begin("InitiateTravel",self.get_pc,self.game,args,lambda:True)
+        self.assertIsNone(guard.end("InitiateTravel",self.get_pc))
+        first.CancelTrade.assert_not_called()
+        self.untouched()
+
+    def test_trade_changed_before_action_or_partly_closed_never_masks_other_menus(self):
+        guard,args,first,second = self.offer()
+        original = second._get_address
+        def replaced():
+            second._get_address = lambda: 974
+            return True
+        checks = iter((lambda:True,replaced))
+        guard.begin("InitiateTravel",self.get_pc,self.game,args,lambda:next(checks)())
+        self.assertIsNone(guard.end("InitiateTravel",self.get_pc))
+        first.CancelTrade.assert_not_called()
+        second._get_address = original
+        def partial():
+            first.Owner.TradeManager = None
+            first.Owner.PlayerReplicationInfo.bGFxMenuOpen = 0
+        first.CancelTrade.side_effect = partial
+        guard.begin("InitiateTravel",self.get_pc,self.game,args,lambda:True)
+        first.CancelTrade.assert_called_once_with()
+        second.CancelTrade.assert_not_called()
+        self.assertEqual(self.depths(),(0,1,0,2))
+        self.assertIsNone(guard.end("InitiateTravel",self.get_pc))
+        self.assertEqual(self.depths(),(0,1,0,2))
+
+    def test_diagnostics_exclude_idle_and_disabled_checks_and_saturate(self):
+        guard,args = self.team_menus(())
+        for enabled in (True,False):
+            self.pc.PlayerReplicationInfo.bGFxMenuOpen = int(not enabled)
+            guard.begin("InitiateTravel",self.get_pc,self.game,args,lambda:enabled)
+            guard.end("InitiateTravel",self.get_pc)
+        self.assertEqual(guard.diagnostics(),(0,0,0))
+        guard.begin("InitiateTravel",self.get_pc,self.game,args,lambda:True)
+        guard.end("InitiateTravel",self.get_pc)
+        self.assertEqual(guard.diagnostics(),(1,0,0))
+        guard._masked = guard._station = guard._skipped = 65535
+        self.game.remaining = 0
+        self.guest.PlayerReplicationInfo.bGFxMenuOpen = 1
+        for using in (False,True):
+            self.guest.bUsingFastTravelStation = using
+            guard.begin("InitiateTravel",self.get_pc,self.game,args,lambda:True)
+            guard.end("InitiateTravel",self.get_pc)
+        self.assertEqual(guard.diagnostics(),(65535,65535,65535))
+
     def test_guest_request_masks_only_other_players_menus_during_each_native_call(self):
         guard,args = self.team_menus()
         for host in (0,1):

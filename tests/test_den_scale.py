@@ -921,6 +921,190 @@ class DenTests(unittest.TestCase):
         for den in s.editable:
             self.assertEqual(ds._limits(s,den),s.original)
 
+    def fixed_pair(self):
+        second = self.two_groups()
+        self.mod.stop()
+        self.mod = ds.DenScale(fixed=True)
+        self.s.players = 5
+        self.s.writes.clear()
+        return self.s.den,second
+
+    def test_server_mission_link_only_retires_affected_den(self):
+        s = self.s
+        first,second = self.fixed_pair()
+        for den,limits in ((first,(2,2,2,2)),(second,(5,3,3,3))):
+            s.memory.update({den+k:v for k,v in zip(ds._LIMITS,limits)})
+        self.members(3,den=second)
+        self.mod.start(self.steam,2,True)
+        self.mod.set_combat(None)
+        self.assertIn("7 → 14",self.advance())
+        s.memory[second+0x194] = 0
+        s.memory[second+0x20C] = s.actor
+        self.assertIn("2 → 4",self.advance())
+        self.assertEqual(ds._limits(s,first),(4,2,2,2))
+        self.assertEqual(ds._limits(s,second),(5,3,3,3))
+        self.assertEqual(self.mod.diagnostics(),(1,0,0))
+        self.assertEqual(self.mod.combat_metrics()["dens"],[1,0,0,1,0,0,0,0])
+        s.memory[second+0x194] = 1
+        self.advance(21.)
+        self.assertEqual(ds._limits(s,second),(5,3,3,3))
+        self.assertEqual(self.mod.diagnostics(),(1,0,0))
+        self.assertEqual(self.mod.stop(),ds._OFF)
+        self.assertEqual(ds._limits(s,first),(2,2,2,2))
+        self.assertEqual(self.mod.diagnostics(),(0,0,0))
+
+    def test_server_isolation_rechecks_writable_snapshot_and_cannot_adopt_scripted_den(self):
+        s = self.s
+        first,second = self.fixed_pair()
+        s.memory[second+0x194] = 0
+        self.mod.start(self.steam,2,True)
+        s.memory[second+0x194] = 1
+        def transition(session,player):
+            if session.change:
+                session.memory[second+0x20C] = s.actor
+            return session.party_size(player)
+        with patch.object(ds.live,"party_size",side_effect=transition):
+            self.advance()
+        self.assertEqual(self.mod.diagnostics(),(0,0,0))
+        self.assertEqual(ds._limits(s,first),(16,1,3,1))
+        self.assertEqual(ds._limits(s,second),s.original)
+        self.assertEqual(self.mod.combat_metrics()["dens"],[1,0,0,1,0,0,0,0])
+        s.memory[second+0x20C] = 0
+        self.advance(21.)
+        s.memory[second+0x194] = 0
+        with patch.object(ds.live,"party_size",side_effect=transition):
+            self.advance()
+        self.assertEqual(self.mod.diagnostics(),(1,0,0))
+        self.assertEqual(ds._limits(s,first),(16,1,3,1))
+        self.assertEqual(ds._limits(s,second),s.original)
+
+    def test_server_uncertain_isolation_still_stops_globally(self):
+        s = self.s
+        first,second = self.fixed_pair()
+        for failure in ("foreign","rollback","authority","population"):
+            with self.subTest(failure=failure),patch.dict(s.memory):
+                self.mod.start(self.steam,2,True)
+                s.memory[second+0x20C] = s.actor
+                if failure=="foreign":
+                    s.memory[second+0x250] = 71
+                elif failure=="rollback":
+                    s.reject = second+0x250
+                elif failure=="population":
+                    s.memory[second+0x214] = s.actor
+                def transition(session,player):
+                    if session.change and failure=="authority":
+                        raise PatchError("not host")
+                    return session.party_size(player)
+                with patch.object(ds.live,"party_size",side_effect=transition):
+                    note = self.advance()
+                s.reject = None
+                self.assertFalse(self.mod.active)
+                self.assertEqual(ds._limits(s,first),s.original)
+                if failure=="foreign":
+                    self.assertEqual(ds._limits(s,second)[0],71)
+                elif failure=="rollback":
+                    self.assertEqual(note,ds._INCOMPLETE)
+                elif failure=="population":
+                    self.assertEqual(ds._limits(s,second)[0],16)
+                self.assertEqual(self.mod.diagnostics(),(0,0,0))
+
+    def test_disabled_slot_rechecked_before_rescan_with_one_admission_per_poll(self):
+        s = self.s
+        first,second = self.fixed_pair()
+        self.scan.reset_mock()
+        for den in (first,second):
+            s.memory[den+0x194] = 0
+        self.mod.start(self.steam,2,True)
+        for den in (first,second):
+            s.memory[den+0x194] = 1
+            self.members(1,den=den)
+        self.mod.set_discovery(2,lambda:False)
+        self.advance()
+        self.assertFalse(s.writes)
+        self.mod.set_discovery(2,lambda:True)
+        self.advance()
+        self.assertEqual(self.mod.diagnostics(),(0,1,0))
+        self.assertEqual(ds._limits(s,first),(16,1,3,1))
+        self.assertEqual(ds._limits(s,second),s.original)
+        self.advance()
+        self.assertEqual(self.mod.diagnostics(),(0,2,0))
+        self.assertEqual(ds._limits(s,second),(16,1,3,1))
+        self.scan.assert_called_once()
+        self.assertEqual(self.mod.combat_metrics()["dens"],[2,0,0,0,0,0,0,0])
+
+    def test_quick_checks_rotate_and_drop_a_recycled_slot(self):
+        s = self.s
+        first,second = self.fixed_pair()
+        for den in (first,second):
+            s.memory[den+0x194] = 0
+        self.mod.start(self.steam,2,True)
+        s.memory[second+0x194] = 1
+        with patch.object(ds,"_WATCH_CHECKS",(1,1,1)):
+            self.advance()
+            self.assertFalse(s.writes)
+            self.advance()
+            self.assertEqual(ds._limits(s,second)[0],16)
+        s.table[s.memory[first+0x20]] = s.actor
+        s.memory[first+0x194] = 1
+        self.advance()
+        self.assertEqual(ds._limits(s,first),s.original)
+        self.assertFalse(self.mod._watch)
+        self.assertEqual(self.mod.diagnostics(),(0,1,0))
+
+    def test_quick_checks_share_a_wall_time_budget_and_bound_retained_slots(self):
+        s = self.s
+        first,second = self.fixed_pair()
+        for den in (first,second):
+            s.memory[den+0x194] = 0
+        self.mod.start(self.steam,2,True)
+        s.memory[second+0x194] = 1
+        self.mod.set_pressure(2)
+        resolve = s._object
+        def delayed(slot):
+            self.clock.return_value += ds._WATCH_SECONDS[2]+.0001
+            return resolve(slot)
+        with patch.object(s,"_object",side_effect=delayed):
+            self.advance()
+        self.assertFalse(s.writes)
+        self.advance()
+        self.assertEqual(ds._limits(s,second)[0],16)
+        for slot in range(1000,1000+ds._WATCH_LIMIT*2):
+            self.mod._classify(slot,ds._DISABLED)
+        self.assertEqual(len(self.mod._watch),ds._WATCH_LIMIT)
+        self.mod.stop()
+        self.assertFalse(self.mod._watch)
+
+    def test_server_diagnostics_clamp_counts_without_truncating_to_zero(self):
+        self.mod = ds.DenScale(fixed=True)
+        self.mod._diagnostics = (65534,65534,65534)
+        for i in range(3):
+            self.mod._count(i)
+            self.mod._count(i)
+        self.assertEqual(self.mod.diagnostics(),(65535,65535,65535))
+
+    def test_exhausted_at_first_eligible_sighting_is_counted_once_without_reopening(self):
+        s = self.s
+        first,second = self.fixed_pair()
+        s.memory[first+0x194] = 0
+        self.mod.start(self.steam,2,True)
+        s.memory[first+0x194] = 1
+        s.memory[second+0x194] = 0
+        for den in (first,second):
+            self.members(0,8,den=den)
+        self.advance()
+        self.assertEqual(self.mod.diagnostics(),(0,0,1))
+        s.memory[second+0x194] = 1
+        for _ in range(3):
+            self.advance(21.)
+            self.assertEqual(self.mod.diagnostics(),(0,0,1))
+            for den in (first,second):
+                self.assertEqual(ds._limits(s,den),s.original)
+                self.assertEqual(s.memory[den+0x274],8)
+        self.assertTrue(self.mod.active)
+        self.mod.stop()
+        self.assertEqual(self.mod.diagnostics(),(0,0,0))
+        self.assertFalse(self.mod._watch or self.mod._examined)
+
     def test_reject_wrong_build_guest_and_invalid_settings(self):
         for value in (0, True, 4, 1.5):
             self.mod.start(self.steam, value, False)
@@ -1121,7 +1305,11 @@ class DenTests(unittest.TestCase):
         self.assertEqual(ds._limits(s,s.den),(16,1,3,1))
         s.memory[s.den+0x1B0] = s.actor
         self.advance()
-        self.assertFalse(self.mod.active)
+        # Even the last group is retired locally on a server. Continue to
+        # discover other groups without keeping any grant on a scripted den.
+        self.assertTrue(self.mod.active)
+        self.assertFalse(self.mod._records)
+        self.assertEqual(self.mod.diagnostics(),(1,0,0))
         self.assertEqual(ds._limits(s,s.den),s.original)
 
     def test_outwash_hyperion_mix_requires_all_variants_and_checked_native_action(self):

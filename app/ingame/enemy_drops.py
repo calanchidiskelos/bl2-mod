@@ -1165,18 +1165,33 @@ class _RewardQueue:
         goals = [preference] if preference else []
         if preference=="launcher" and self.rewards.no_weapon>=2:
             goals.append("weapon")
+        repeated = None
         for goal in (*goals,""):
             for tier in tiers:
                 if tier not in tables:
                     tables[tier] = _boss_table(sdk,tier,blocked)
-                if tables[tier]:
-                    pool = self.rewards.prefer(*tables[tier],blocked,stage,request=goal)
+                table = tables[tier]
+                if table:
+                    pool = self.rewards.prefer(*table,blocked,stage,request=goal,
+                            exclude="WillowGrenadeMod" if repeated is not None else None)
+                    # Only a reduced selector can explicitly repeat a grenade
+                    # mod here. Keep a full native draw intact. Look for other
+                    # safe purple items before allowing a blue alternative.
+                    if (not goal and name=="purple" and tier==_VERY_RARE
+                            and self.rewards.last=="WillowGrenadeMod" and pool is table[1][2]
+                            and type(stage) is int and 12<=stage<=100):
+                        repeated = pool
+                        pool = self.rewards.prefer(*table,blocked,stage,request="",exclude="WillowGrenadeMod")
                     if pool is not None:
                         return pool,tier
-                if name=="purple" and tier==_VERY_RARE and goal:
-                    alien = gear_rewards.special_pool(sdk,name,stage,blocked,pc,self.rewards,request=goal)
-                    if alien is not None:
-                        return alien,None
+            # Directed E-tech bypasses the ordinary 12% chance. Exhaust the
+            # matching ordinary families in both tiers before that recovery.
+            if name=="purple" and goal:
+                alien = gear_rewards.special_pool(sdk,name,stage,blocked,pc,self.rewards,request=goal)
+                if alien is not None:
+                    return alien,None
+        if repeated is not None:
+            return repeated,_VERY_RARE
         if name=="blue" and tables[_RARE] and gear_rewards.reserved_blue(*tables[_RARE],blocked):
             return None,_RESERVED_BLUE
         return None,None

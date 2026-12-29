@@ -343,9 +343,18 @@ class ReservedBranchTests(unittest.TestCase):
             kind = "WillowGrenadeMod" if i%2 else "WillowArtifact"
             self.history.record(kind,False,g.Details("purple"))
 
-    def test_third_bonus_after_accessories_uses_a_free_etech_family(self):
+    def test_third_bonus_tries_normal_purple_then_blue_before_etech(self):
         self.accessories(2)
         self.assertEqual(self.history.misses,0)
+        self.blocked.remove(self.purple.ident)
+        self.assertEqual(self.select(),(self.purple,d._VERY_RARE))
+        self.blocked.add(self.purple.ident)
+        normal = [r.ItmPoolDefinition for r in self.blue.BalancedItems[:5]]
+        for _ in range(12):
+            picked,tier = self.select()
+            self.assertIn(picked,normal)
+            self.assertEqual(tier,d._RARE)
+        self.blocked.add(self.blue.ident)
         free = [r.ItmPoolDefinition for r in self.alien.BalancedItems[1:]]
         for _ in range(12):
             picked,tier = self.select()
@@ -358,10 +367,44 @@ class ReservedBranchTests(unittest.TestCase):
 
     def test_tenth_miss_targets_only_an_unreserved_fully_checked_launcher(self):
         self.accessories(10)
+        blue = self.blue.BalancedItems[5].ItmPoolDefinition
+        self.blocked.remove(blue.ident)
+        self.blocked.remove(self.purple.ident)
+        self.assertEqual(self.select(),(self.purple.BalancedItems[5].ItmPoolDefinition,d._VERY_RARE))
+        self.blocked.add(self.purple.ident)
+        self.assertEqual(self.select(),(blue,d._RARE))
+        self.blocked.add(blue.ident)
         self.assertEqual(self.select(),(self.launcher,None))
         self.assertEqual(self.history.misses,0)
         self.history.record("WillowWeapon",True,g.Details("etech","launcher"))
         self.assertEqual((self.history.no_launcher,self.history.misses,self.history.no_weapon),(0,0,0))
+
+    def test_repeat_preserves_purple_alternatives_then_uses_only_safe_blue(self):
+        self.history.record("WillowGrenadeMod",False,g.Details("purple"))
+        purple = self.tables[d._VERY_RARE].BalancedItems
+        blue = self.tables[d._RARE].BalancedItems
+        with patch.object(g,"choice",side_effect=lambda options:options[0]):
+            self.assertEqual(self.select(),(purple[4].ItmPoolDefinition,d._VERY_RARE))
+            self.blocked.add(purple[4].ItmPoolDefinition.ident)
+            self.assertEqual(self.select(),(self.blue.BalancedItems[0].ItmPoolDefinition,d._RARE))
+            self.blocked.add(self.blue.ident)
+            self.assertEqual(self.select(),(blue[4].ItmPoolDefinition,d._RARE))
+            self.blocked.add(blue[4].ItmPoolDefinition.ident)
+            self.assertEqual(self.select(),(purple[2].ItmPoolDefinition,d._VERY_RARE))
+            self.assertEqual(self.select("blue"),(blue[2].ItmPoolDefinition,d._RARE))
+        self.assertEqual((self.history.no_weapon,self.history.run),(1,1))
+
+    def test_grenade_repeat_leaves_natural_etech_and_full_native_selector_intact(self):
+        self.history.record("WillowGrenadeMod",False,g.Details("purple"))
+        self.blocked.clear()
+        purple = self.tables[d._VERY_RARE]
+        for entry in purple.BalancedItems:
+            entry.bDropOnDeath = True
+            entry.ItmPoolDefinition.bAutoReadyItems = False
+        with patch.object(g,"random",return_value=.119):
+            self.assertEqual(self.select(),(self.alien,None))
+        with patch.object(g,"random",return_value=.12):
+            self.assertEqual(self.select(),(purple,d._VERY_RARE))
 
     def test_rejects_unsafe_launcher_rows_and_never_targets_restricted_root(self):
         self.accessories(10)
@@ -395,6 +438,8 @@ class ReservedBranchTests(unittest.TestCase):
         self.blocked.add(self.alien.ident)
         self.tables[d._RARE].BalancedItems[0].Probability.InitializationDefinition.path = "Changed"
         table.BalancedItems[4].Probability.BaseValueScaleConstant = 0.
+        self.assertEqual(self.select(),(self.tables[d._RARE].BalancedItems[4].ItmPoolDefinition,d._RARE))
+        self.blocked.add(self.tables[d._RARE].BalancedItems[4].ItmPoolDefinition.ident)
         self.assertIs(self.select()[0],table.BalancedItems[2].ItmPoolDefinition)
         self.blocked.add(table.BalancedItems[2].ItmPoolDefinition.ident)
         self.blocked.add(self.tables[d._RARE].ident)
@@ -522,6 +567,81 @@ class SpecialPoolTests(unittest.TestCase):
             self.assertIsNone(self.select())
         self.put(g._ORANGE[0],"The Sham")
         self.assertIsNone(self.select())
+
+    def redirected(self):
+        """The live All_06 weapon root names six mixed families, even in TVHM."""
+        parent = self.pools[g._ORANGE[0]] = pool(g._ORANGE[0])
+        names = (("Hornet","Unforgiven"),("Veruc","Sawbar"),("Bitch","Avenger"),
+                 ("Conference Call","Butcher"),("Invader","Storm"),("Bunny","Tunguska"))
+        entries = {e.name:e for e in loot_catalog.SPECIALS}
+        def weapon(label):
+            e = entries[label]
+            return stock_row(0,balance=Asset(e.cls,e.path))
+        for (suffix,weight),(orange,pearl) in zip(g._WEAPONS,names):
+            name = g._ORANGE[0].replace("_All_","_"+suffix+"_")
+            self.pools[name] = pool(name,weapon(orange))
+            path = g._PEARL.replace("_All_","_"+suffix+"_")
+            child = pool(path.replace("LegendaryPlusPearl","Pearl"),weapon(pearl))
+            link = stock_row(0,child)
+            link.Probability.InitializationDefinition.path = "GD_Balance.Weighting.Weight_0_VeryCommon"
+            parent.BalancedItems.append(row(pool(path,weapon(orange),link),weight=weight))
+        return parent
+
+    def test_tvhm_all_six_resident_pure_families_including_bunny(self):
+        root = self.redirected()
+        self.pc.GetCurrentPlaythrough = lambda:1
+        for i,(suffix,_) in enumerate(g._WEAPONS):
+            with self.subTest(family=suffix):
+                blocked = {r.ItmPoolDefinition.ident for j,r in enumerate(root.BalancedItems) if j!=i}
+                pure = self.pools[g._ORANGE[0].replace("_All_","_"+suffix+"_")]
+                self.assertIs(self.select(stage=42,blocked=blocked),pure)
+                self.assertIsNone(self.select(blocked=blocked|{pure.ident}))
+                self.assertIsNone(self.select(blocked=blocked|{pure.BalancedItems[0].InvBalanceDefinition.ident}))
+        self.assertIsNone(self.select(blocked=(root.ident,)))
+
+    def test_mixed_family_only_on_uvhm_pearl_draw_and_checked_to_last_leaf(self):
+        root = self.redirected()
+        pure = self.pools[g._ORANGE[0].replace("_All_","_Pistols_")]
+        mixed = root.BalancedItems[0].ItmPoolDefinition
+        blocked = {r.ItmPoolDefinition.ident for r in root.BalancedItems[1:]}
+        self.assertIs(self.select(stage=49,blocked=blocked),pure)
+        self.assertIs(self.select(stage=50,blocked=blocked),mixed)
+        with patch.object(g,"random",return_value=.25):
+            self.assertIs(self.select(stage=50,blocked=blocked),pure)
+        child = mixed.BalancedItems[-1].ItmPoolDefinition
+        leaf = child.BalancedItems[0].InvBalanceDefinition
+        for obj in (child,leaf):
+            self.assertIsNone(self.select(blocked=blocked|{obj.ident}))
+        with patch.object(leaf,"path","GD_Quest.Mission.Reward"):
+            self.assertIsNone(self.select(blocked=blocked))
+        with patch.object(child,"path",child.path.replace("Pistols","Launchers")):
+            self.assertIsNone(self.select(blocked=blocked))
+
+    def test_no_substitute_from_invalid_shop_or_unknown_weight(self):
+        root = self.redirected()
+        self.pc.GetCurrentPlaythrough = lambda:1
+        for target,field,value in ((root,"bAutoReadyItems",True),
+                                   (root.BalancedItems[0],"bDropOnDeath",False),
+                                   (root.BalancedItems[4].Probability,"BaseValueConstant",54.)):
+            with patch.object(target,field,value):
+                self.assertIsNone(self.select())
+        rifles = self.pools[g._ORANGE[0].replace("_All_","_AssaultRifles_")]
+        for name in tuple(self.pools):
+            if name!=g._ORANGE[0]:
+                self.pools[name] = rifles
+        self.assertIs(self.select(),rifles)
+        rifles.BalancedItems[0].InvBalanceDefinition.path = next(
+            e.path for e in loot_catalog.SPECIALS if e.name=="Bunny")
+        self.assertIsNone(self.select())
+
+    def test_nested_orange_family_in_legacy_pearl_root(self):
+        parent,_ = self.put(g._PEARL,"Avenger")
+        orange,_ = self.put(g._ORANGE[0],"Badaboom")
+        launcher = pool(orange.path.replace("_All_","_Launchers_"),*orange.BalancedItems)
+        orange.BalancedItems = [row(launcher)]
+        parent.BalancedItems.append(row(orange))
+        self.assertIs(self.select(),parent)
+        self.assertIsNone(self.select(blocked=(launcher.ident,)))
 
     def test_etech_table_only_when_eligible(self):
         bal = Asset("WeaponBalanceDefinition","GD_Weap_SMG.A_Weapons.SMG_05_VeryRare_Alien")
