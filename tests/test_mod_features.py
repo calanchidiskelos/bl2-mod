@@ -21,7 +21,7 @@ class FeatureTests(unittest.TestCase):
             ("farm", ("Nemici e bottino", menu._FARM)),
             ("missions", ("Missioni in dialogo", True)),
             ("party_tp", ("Teleport per tutti", True)),
-            ("rank50", ("Bonus Grado Duro +50%", True)),
+            ("rank50", ("Bonus Grado Duro +100%", True)),
             ("exit_key", ("Viaggio con E", True)),
         ]
         self.assertEqual(list(server_mode._PLAN.items()), expected)

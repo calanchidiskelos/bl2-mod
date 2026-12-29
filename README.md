@@ -1,18 +1,18 @@
-# BL2 Mod Server 0.10.6
+# BL2 Mod Server 0.10.7
 
 Il Monitor avvia una partita pubblica o riservata agli amici su **Borderlands 2 per Steam, Windows x64, build 9218157**. L’host occupa un posto separato e può accogliere fino a quattro ospiti. Gli ospiti entrano con il gioco normale e possono usare i comandi `!tp` in chat.
 
 ## Download per il PC host
 
-| File della [release 0.10.6](https://github.com/calanchidiskelos/bl2-mod/releases/tag/server-v0.10.6) | A cosa serve |
+| File della [release 0.10.7](https://github.com/calanchidiskelos/bl2-mod/releases/tag/server-v0.10.7) | A cosa serve |
 | --- | --- |
-| [BL2-Mod-Server-0.10.6.exe](https://github.com/calanchidiskelos/bl2-mod/releases/download/server-v0.10.6/BL2-Mod-Server-0.10.6.exe) | Installa la mod, avvia BL2 tramite Steam e monitora la partita. |
-| [Updater-Server.exe](https://github.com/calanchidiskelos/bl2-mod/releases/download/server-v0.10.6/Updater-Server.exe) | Verifica gli aggiornamenti e scarica il Monitor nella stessa cartella. |
-| [BL2-Indipendente-0.3.0.zip](https://github.com/calanchidiskelos/bl2-mod/releases/download/server-v0.10.6/BL2-Indipendente-0.3.0.zip) | Componente facoltativo con il driver nativo compatibile e la console di verifica. |
+| [BL2-Mod-Server-0.10.7.exe](https://github.com/calanchidiskelos/bl2-mod/releases/download/server-v0.10.7/BL2-Mod-Server-0.10.7.exe) | Installa la mod, avvia BL2 tramite Steam e monitora la partita. |
+| [Updater-Server.exe](https://github.com/calanchidiskelos/bl2-mod/releases/download/server-v0.10.7/Updater-Server.exe) | Verifica gli aggiornamenti e scarica il Monitor nella stessa cartella. |
+| [BL2-Indipendente-0.3.0.zip](https://github.com/calanchidiskelos/bl2-mod/releases/download/server-v0.10.7/BL2-Indipendente-0.3.0.zip) | Componente facoltativo con il driver nativo compatibile e la console di verifica. |
 
 Tieni i due EXE nella stessa cartella con i nomi originali. Se hai già un personaggio abbinato, segui la [procedura di aggiornamento](#aggiornare-il-monitor-da-github). Per una nuova installazione crea prima un salvataggio in BL2 e poi segui il [primo avvio](#primo-avvio-e-abbinamento).
 
-**Distributori nella 0.10.6** — il profilo controlla anche il primo assortimento dei tre negozi standard. Cerca armi, scudi, mod di classe e mod granata dal blu in su e un’offerta leggendaria. Se il negozio è già in uso o le tabelle non sono verificabili, conserva la merce del gioco. Le cure e le munizioni restano disponibili.
+**Distributori** — il profilo controlla anche il primo assortimento dei tre negozi standard. Cerca armi, scudi, mod di classe e mod granata dal blu in su e un’offerta leggendaria. Se il negozio è già in uso o le tabelle non sono verificabili, conserva la merce del gioco. Le cure e le munizioni restano disponibili.
 
 ## Gestione dell’host
 
@@ -42,6 +42,16 @@ Premi **Avvia host** nel Monitor. Con il personaggio già abbinato, la mod ricon
 Se il Monitor segnala che l’avvio è fermo al titolo, premi **Mostra BL2**. Se il filmato dimostrativo è già partito, usa **Esc** per tornare al titolo. Premi **Invio** sulla schermata **Premi qualsiasi tasto** e poi **Nascondi BL2** nel Monitor.
 
 Se premi **Continua** a mano, il monitor può riconoscere la partita solo nella copia di BL2 che ha avviato. Prima di attivare il profilo verifica il personaggio, il salvataggio e la modalità **Solo amici online** o **Pubblica online**. Se la verifica resta in attesa, chiudi F8 e gli altri menu, torna a piedi e controlla il messaggio nel monitor. Il monitor lascia a te la scelta della rete.
+
+### Avvio all’accesso a Windows
+
+Con il personaggio abbinato e **Pubblica online all’avvio** selezionato, attiva **Avvia host all’accesso a Windows**. La scelta vale per l’utente Windows corrente. Togli la spunta per tornare all’avvio manuale dal prossimo accesso. Una partita già aperta prosegue.
+
+Windows avvia il Monitor registrato con `--on-logon`. Il programma attende la connessione di Steam per un massimo di dieci minuti. Se Steam è assente dopo 45 secondi, ne richiede l’avvio in background. In caso di richiesta di Steam Guard intervieni direttamente sul server. Il programma cerca il Monitor più recente nella stessa cartella e controlla che la mod installata sia della stessa versione prima di avviare la partita. Dopo un aggiornamento usa la casella nella nuova versione prima di rimuovere il vecchio eseguibile. Conserva gli eseguibili in una cartella locale fidata.
+
+In `%LOCALAPPDATA%\BL2 Mod\Server`, `avvio.log` registra la connessione a Steam. Per la partita verifica `auto-host.json` e il processo attuale. Lo stato `public` richiede rete pubblica, squadra confermata e mod pronte. La conferma proviene dall’host. La visibilità tramite matchmaking dipende anche dai filtri dell’ospite.
+
+La casella non cambia la modalità di accesso a Windows, non memorizza password e non modifica le preferenze di Steam. [Microsoft Autologon](https://learn.microsoft.com/it-it/sysinternals/downloads/autologon) si configura e disattiva separatamente. Chi ha privilegi amministrativi sul PC può recuperare la password usata da Autologon.
 
 ### Avvio in background
 
@@ -82,7 +92,7 @@ Se il monitor sospende il profilo dopo un ripristino incerto, controlla **F8 →
 
 ### Aggiornare il monitor da GitHub
 
-1. Scarica [Updater-Server.exe](https://github.com/calanchidiskelos/bl2-mod/releases/download/server-v0.10.6/Updater-Server.exe) una volta sul PC host. Tienilo nella stessa cartella di **BL2-Mod-Server-0.10.6.exe** e conserva i nomi originali. Se manca il monitor, puoi scaricarlo anche da una cartella vuota con il solo updater.
+1. Scarica [Updater-Server.exe](https://github.com/calanchidiskelos/bl2-mod/releases/download/server-v0.10.7/Updater-Server.exe) una volta sul PC host. Tienilo nella stessa cartella di **BL2-Mod-Server-0.10.7.exe** e conserva i nomi originali. Se manca il monitor, puoi scaricarlo anche da una cartella vuota con il solo updater.
 2. Apri **Updater-Server.exe**. Il controllo usa il profilo GitHub CLI del PC host con accesso al repository privato. Per accedere, apri un nuovo terminale sul server e usa [gh auth login](https://cli.github.com/manual/gh_auth_login) con `gh auth login --hostname github.com --web`. In alternativa seleziona **Usa token temporaneo** e inserisci sul server un token GitHub fine-grained limitato a `calanchidiskelos/bl2-mod`, con **Contents** in sola lettura. Premi **Verifica**. L’updater tiene il token in memoria per questa operazione. Evita di condividere il token o di salvarlo nella cartella del programma.
 3. Confronta la versione locale con quella disponibile. **Aggiorna** scarica il nuovo monitor accanto al precedente, verifica dimensioni e SHA-256 e conserva gli altri file. Questo passaggio si può fare anche durante una partita. Il controllo parte solo quando apri l’updater o premi **Verifica**.
 4. Premi **Apri monitor** quando l’host è solo. Se stai passando da una versione precedente, prima usa **Salva ed esci** in BL2, chiudi il gioco e il vecchio Monitor. Se necessario, conferma **Aggiorna BL2 Mod** per aggiornare anche i file della mod in Steam. Il personaggio rimane abbinato. Quando compare **BL2 Mod verificato**, premi **Avvia host**.
@@ -145,7 +155,7 @@ I rapporti locali in `Server\Arresti` distinguono l'ultima lettura della lobby d
 
 Se Windows blocca temporaneamente la lettura della sessione o la scrittura dello stato, la mod riprova nei successivi quattro controlli. Verifica di nuovo la sessione e invia dati aggiornati senza ripetere il comando di avvio.
 
-Il monitor riconosce alcuni arresti anomali e chiede a Steam fino a tre riavvii, dopo 15, 45 e 120 secondi. Una chiusura volontaria, un blocco senza uscita, il ritorno al menu o una disconnessione richiedono un intervento. **Ferma monitor** lascia aperto BL2 con le mod correnti. Per spegnerle usa **F8 → 5 → 3**. Se Windows viene riavviato, accedi e riapri il monitor. Avviando il gioco direttamente da Steam le mod partono spente.
+Il Monitor può riavviare il gioco dopo un arresto riconosciuto o un blocco confermato per almeno cinque minuti. Per un blocco verifica che la finestra di BL2 non risponda e che la stessa sessione abbia smesso di produrre dati. Un calo di FPS o un avviso di Telegram da solo non provoca la chiusura. Il recupero forzato può scollegare gli ospiti e perdere progressi successivi all’ultimo salvataggio. Sono previsti fino a tre tentativi con attese di 15, 45 e 120 secondi. Durante gli aggiornamenti e dopo una chiusura volontaria il recupero resta sospeso. **Ferma monitor** lascia aperto BL2. Per disattivare le mod usa **F8 → 5 → 3**.
 
 Il monitor conserva l’impronta del personaggio abbinato in `%LOCALAPPDATA%\BL2 Mod\Server`. Il collegamento locale con BL2 non richiede password, porte aggiuntive o un servizio di rete. Host permanente controlla tutti i salvataggi dei personaggi locali, anche se ci sono più profili, all’attivazione e ogni 15 minuti per tutta la sessione. Se la copia periodica fallisce, il Monitor e F8 mostrano l’avviso fino a una verifica riuscita. Il server riprova dopo un minuto e il bot già configurato segnala il problema se persiste per 20 secondi. Conserva una copia separata dei salvataggi importanti.
 
@@ -241,11 +251,11 @@ Le tabelle condivise modificate dall’host si applicano anche se il colpo final
 
 ### Grado Duro aggiuntivo
 
-Il Monitor abilita **Bonus Grado Duro +50%** per l’host e gli ospiti. Un avvio manuale del gioco senza Monitor mantiene il comportamento originale finché l’host non attiva il bonus. La scelta con **F8 → 5 → 2 → 5** vale anche durante i cambi mappa della stessa sessione.
+Il Monitor abilita **Bonus Grado Duro +100%** per l’host e gli ospiti. Un avvio manuale del gioco senza Monitor mantiene il comportamento originale finché l’host non attiva il bonus. La scelta con **F8 → 5 → 2 → 5** vale anche durante i cambi mappa della stessa sessione.
 
-Il bonus temporaneo si somma ai coefficienti che BL2 ha calcolato per le 14 categorie e i 19 effetti, compresi quelli della seconda arma. La mod applica il segno previsto per tempi, rinculo e dispersione. Abilità, scudi e armi continuano a contribuire al calcolo di BL2. Il bonus sul danno dell’arma non garantisce un aumento del 50% sul colpo finale. Anche capacità e velocità di ricarica dello scudo possono aumentare nella stessa proporzione e lasciare invariato il tempo da vuoto a pieno.
+Il bonus temporaneo si somma ai coefficienti che BL2 ha calcolato per le 14 categorie e i 19 effetti, compresi quelli della seconda arma. La mod applica il segno previsto per tempi, rinculo e dispersione. Abilità, scudi e armi continuano a contribuire al calcolo di BL2. Il +100% si aggiunge ai bonus personali. Il danno finale dipende anche dall’arma, dalle abilità e dal bersaglio. Anche capacità e velocità di ricarica dello scudo possono aumentare nella stessa proporzione e lasciare invariato il tempo da vuoto a pieno.
 
-Con i bonus personali disabilitati, la mod prova ad applicare solo il bonus temporaneo senza cambiare la preferenza del giocatore. La spesa di gettoni richiede un nuovo calcolo di BL2 per il personaggio interessato. La mod attende il completamento del caricamento o del salvataggio e usa i nuovi valori personali senza accumulare più volte il +50%. Quando si disattiva, BL2 ricalcola gli effetti dal profilo corrente.
+Con i bonus personali disabilitati, la mod prova ad applicare solo il bonus temporaneo senza cambiare la preferenza del giocatore. La spesa di gettoni richiede un nuovo calcolo di BL2 per il personaggio interessato. La mod attende il completamento del caricamento o del salvataggio e usa i nuovi valori personali senza accumulare più volte il +100%. Quando si disattiva, BL2 ricalcola gli effetti dal profilo corrente.
 
 Cerca **Grado Duro** in `Binaries/Win32/Plugins/unrealsdk.log` sull’host. Il primo conteggio indica quanti giocatori hanno tutti gli effetti confermati. I conteggi di danno e ricarica indicano quante armi principali hanno il rispettivo modificatore del giocatore collegato una sola volta, sul totale delle armi verificabili per quella voce. Sono separati i casi senza arma in mano e i dati temporaneamente illeggibili. Un cambiamento persistente di questi soli conteggi compare dopo almeno due secondi. La diagnosi non forza il ricalcolo dei bonus quando cambi arma. Il registro non misura i danni sul bersaglio. La mod non scrive nei profili, non cambia la schermata Grado Duro degli ospiti e non invia loro percentuali in chat.
 

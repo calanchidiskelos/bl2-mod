@@ -87,9 +87,9 @@ internal static class Setup
         }
     }
 
-    static int Run(string root, bool check)
+    static int Run(string root, bool check, bool autoHost)
     {
-        string options = check ? " --check" : "";
+        string options = check ? " --check" : autoHost ? " --auto-host" : "";
 #if !UPDATER
         if (!Redist.Ready()) options = " --vc-needed" + options;
 #endif
@@ -142,18 +142,26 @@ internal static class Setup
     static int Main(string[] args)
     {
         bool check = args.Length == 1 && args[0] == "--check";
-        if (!check && args.Length != 0) return 2;
+        bool autoHost = false;
+#if SERVER_MONITOR
+        if (args.Length == 1 && (args[0] == "--on-logon" || args[0] == "--check-steam")) {
+            try { return SteamBoot.Boot(args[0] == "--check-steam"); }
+            catch (Exception) { return 1; }
+        }
+        autoHost = args.Length == 1 && args[0] == "--auto-host";
+#endif
+        if (!check && !autoHost && args.Length != 0) return 2;
         try {
             string root = Path.Combine(Path.GetTempPath(), "BL2-Setup-" + Guid.NewGuid().ToString("N"));
             if (Directory.Exists(root) || root.StartsWith(@"\\"))
                 throw new IOException("Cartella temporanea non disponibile.");
             Unpack(DirectoryFor(root));
-            int result = Run(root, check);
+            int result = Run(root, check, autoHost);
             if (check) return result;
 #if !UPDATER
             if (result == 73) {
                 if (!Redist.Offer()) return 1;
-                result = Run(root, false);
+                result = Run(root, false, false);
             }
 #endif
             if (result != 0) throw new InvalidOperationException("Impossibile avviare il pannello.");

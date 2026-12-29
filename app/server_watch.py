@@ -1,7 +1,8 @@
 """Foreground supervisor for one local BL2 Steam session, started on request.
 
 Run server_watch.py --run <absolute path to Borderlands2.exe> or call watch().
-Ctrl+C or the caller's Event detaches. Nothing closes Steam or the game.
+Ctrl+C or the caller's Event detaches. Only the paired Monitor can request
+recovery of a confirmed five-minute freeze. Standalone monitoring never does.
 """
 from contextlib import contextmanager
 import ctypes as ct
@@ -20,6 +21,10 @@ _STEAM = "steam.exe"
 _HASH = "1231b384aea791bc51286664627d03e27d6a77ffd4ec3bb5001186c136504c17"
 _START_TIMEOUT = 120
 _BACKOFF = (15, 45, 120)
+_FREEZE_SECONDS = 300
+_PROBE_INTERVAL = 10
+_FREEZE_EXIT = 0xE0424C32
+_FROZEN = object()  # Never infer a watchdog intervention from an exit code alone.
 WINDOW_SIZES = ((1280, 720), (1024, 576), (960, 540), (800, 600))
 # Specific fatal exceptions. In particular, do not interpret End Task, logoff,
 # a Steam error, or every nonzero exit as permission to relaunch the game.
@@ -116,6 +121,7 @@ class _Windows:
         self._session = bind("ProcessIdToSessionId", boolean, dword, out)
         self._wait = bind("WaitForSingleObject", dword, handle, dword)
         self._exit = bind("GetExitCodeProcess", boolean, handle, out)
+        self._terminate = bind("TerminateProcess", boolean, handle, dword)
 
     @contextmanager
     def lock(self):
@@ -162,10 +168,14 @@ class _Windows:
         return session.value
 
     @contextmanager
-    def process(self, pid, path):
-        # Query and wait only. Keep the handle across polling and callbacks
+    def process(self, pid, path, *, frozen=False):
+        # Keep the ordinary query/wait handle across polling and callbacks
         # so a later process with the same name cannot supply the exit code.
-        handle = self._open(0x00101000, False, pid)  # SYNCHRONIZE | QUERY_LIMITED_INFORMATION
+        access = 0x00101000  # SYNCHRONIZE | QUERY_LIMITED_INFORMATION
+        if frozen:
+            _require(path.name.casefold() == _GAME, _PATH)
+            access |= 1  # PROCESS_TERMINATE only for the final recheck
+        handle = self._open(access, False, pid)
         if not handle:
             raise ct.WinError(ct.get_last_error())
         try:
@@ -188,6 +198,97 @@ class _Windows:
         if state != 0 or not self._exit(handle, ct.byref(code)):
             raise ct.WinError(ct.get_last_error())
         return code.value
+
+    def recover_frozen(self, game, pid, exe, confirm):
+        # The original handle must still be alive after opening the second
+        # one. This also excludes a recycled PID pointing to a new process.
+        _check_game(exe)
+        with self.process(pid, exe, frozen=True) as target:
+            if self.exit_code(game) is not None or not confirm() or self.exit_code(game) is not None:
+                return False
+            if not self._terminate(target, _FREEZE_EXIT):
+                raise ct.WinError(ct.get_last_error())
+            return True
+
+
+def _hung_window(pid):
+    """Double-check the hidden game window. A failed lookup is not a timeout."""
+    import server_background
+    api = server_background._Windows(pid, monitor_input=False)
+    try:
+        hwnd = api.find(pid)
+        hung = api.u.IsHungAppWindow
+        hung.argtypes, hung.restype = (w.HWND,), w.BOOL
+        send = api.u.SendMessageTimeoutW
+        send.argtypes = (w.HWND, w.UINT, w.WPARAM, w.LPARAM, w.UINT, w.UINT, ct.POINTER(ct.c_size_t))
+        send.restype = ct.c_ssize_t
+        if not hwnd or not api.alive() or not api.matches(hwnd, pid) or not hung(hwnd):
+            return None
+        # WM_NULL never changes focus or sends player input. Require a real
+        # timeout, then recheck process, window owner/class and Windows state.
+        ct.set_last_error(0)
+        if send(hwnd, 0, 0, 0, 0x20, 1000, ct.byref(ct.c_size_t())):  # SMTO_ERRORONEXIT
+            return None
+        if (ct.get_last_error() == 1460 and api.alive() and api.matches(hwnd, pid)
+                and hung(hwnd) and not api.u.GetSystemMetrics(0x2000)):  # SM_SHUTTINGDOWN
+            return hwnd
+    finally:
+        api.k.CloseHandle(api.process)
+
+
+class _FreezeGuard:
+    """A new guard per monitored process, called on the worker, never on Tk."""
+    def __init__(self, sample, started):
+        self.sample, self.started = sample, started
+        self.identity = None
+        self.due = self.last = self.since = started
+        self.requested = self.warned = False
+
+    def _evidence(self, pid):
+        beat = self.sample(pid)
+        if (type(beat) is not tuple or len(beat) != 2 or type(beat[0]) is not str
+                or not re.fullmatch("[0-9a-f]{32}", beat[0]) or type(beat[1]) not in (int, float)
+                or not self.started <= beat[1] <= monotonic() - 7):
+            return None
+        hwnd = _hung_window(pid)
+        if hwnd:
+            return pid, hwnd, beat
+
+    def poll(self, win, game, pid, exe, stop, can_restart, log):
+        now = monotonic()
+        if self.requested or now < self.due:
+            return
+        self.due = now + _PROBE_INTERVAL
+        try:
+            current = self._evidence(pid)
+            now = monotonic()
+            if current is None or stop.is_set():
+                self.identity = None
+                return
+            # A sleep/resume or a delayed poll cannot count as five minutes
+            # of continuous evidence. Any new heartbeat starts a new interval.
+            if current != self.identity or now-self.last > 2*_PROBE_INTERVAL:
+                self.identity, self.since = current, now
+            self.last = now
+            if now-self.since < _FREEZE_SECONDS:
+                return
+            self.identity = None
+
+            def confirm():
+                return (self._evidence(pid) == current and can_restart()
+                        and self.sample(pid) == current[2] and not stop.is_set()
+                        and monotonic()-now <= _PROBE_INTERVAL)
+
+            if can_restart() and not stop.is_set():
+                self.requested = win.recover_frozen(game, pid, exe, confirm)
+                if self.requested:
+                    log("BL2 bloccato da almeno 5 minuti. Chiusura richiesta per il ripristino.")
+        except Exception:
+            # A diagnostic failure must never detach the ordinary supervisor.
+            self.identity = None
+            if not self.warned:
+                self.warned = True
+                log("Controllo del blocco di BL2 non disponibile. Nessuna chiusura automatica.")
 
 
 def _check_window(window):
@@ -417,15 +518,20 @@ def _save_crash(exe, pid, code, started):
     return name
 
 
-def _observe(win, game, pid, stop, log, on_started, on_ended, exe, started, on_crash=None, on_poll=None):
+def _observe(win, game, pid, stop, log, on_started, on_ended, exe, started, on_crash=None,
+             on_poll=None, can_restart=None):
     try:
         _notify(on_started, pid)
+        sample = getattr(getattr(on_poll, "__self__", None), "freeze_sample", None)
+        guard = _FreezeGuard(sample, started) if callable(sample) and can_restart else None
         log("BL2 in esecuzione. Attendi la conferma della partita nel Monitor.")
         while not stop.is_set():
             code = win.exit_code(game)
             if on_poll is not None:
                 on_poll(pid,code)
             if code is not None:
+                if guard and guard.requested and code == _FREEZE_EXIT:
+                    return _FROZEN
                 if code in _CRASHES:
                     if on_crash is not None:
                         try:
@@ -442,6 +548,8 @@ def _observe(win, game, pid, stop, log, on_started, on_ended, exe, started, on_c
                     else:
                         log("Rapporto locale salvato in Server\\Arresti\\"+report)
                 return code
+            if guard and not stop.is_set():
+                guard.poll(win, game, pid, exe, stop, can_restart, log)
             stop.wait(1)
     finally:
         _notify(on_ended)
@@ -487,13 +595,20 @@ def _run(win, exe, stop, log, on_started, on_ended, *, window=None, on_crash=Non
                     break
                 if window is not None and not retries and _minimize_steam(win,steam,clients[0]):
                     log("Steam ridotto a icona. Puoi riaprirlo dalla barra delle applicazioni.")
-                code = _observe(win, game, pid, stop, log, on_started, on_ended, exe, started, on_crash, on_poll)
+                def can_restart():
+                    return ((retries < len(_BACKOFF) or monotonic()-started >= 3600)
+                            and win.processes() == ([pid], clients)
+                            and win.exit_code(client) is None and _steam_exe() == steam)
+
+                code = _observe(win, game, pid, stop, log, on_started, on_ended, exe, started,
+                                on_crash, on_poll, can_restart)
             if stop.is_set():
                 break
             if code == 0:
                 log("BL2 chiuso normalmente. Monitoraggio terminato.")
                 return
-            _require(code in _CRASHES, f"Uscita di BL2 non riconosciuta (0x{code:08X}). Nessun riavvio.")
+            if code is not _FROZEN:
+                _require(code in _CRASHES, f"Uscita di BL2 non riconosciuta (0x{code:08X}). Nessun riavvio.")
             # After one uninterrupted hour, a later crash begins a new series.
             # Never restart an open process, a normal exit or an unknown failure.
             uptime = monotonic()-started
@@ -511,7 +626,9 @@ def _run(win, exe, stop, log, on_started, on_ended, *, window=None, on_crash=Non
             _require(retries < len(_BACKOFF), "Raggiunto il limite di riavvii. Controlla BL2.")
             delay = _BACKOFF[retries]
             retries += 1
-            log(f"Arresto anomalo di BL2 (0x{code:08X}). Riavvio {retries}/{len(_BACKOFF)} tra {delay} s.")
+            reason = ("Blocco confermato di BL2 (5 minuti)." if code is _FROZEN else
+                      f"Arresto anomalo di BL2 (0x{code:08X}).")
+            log(f"{reason} Riavvio {retries}/{len(_BACKOFF)} tra {delay} s.")
             if stop.wait(delay):
                 break
     log(_STOPPED)
@@ -522,7 +639,8 @@ def watch(exe, stop, log, *, on_started=None, on_ended=None, window=None, on_cra
 
     stop is a threading.Event. log(text), on_started(pid), on_ended() run on
     this thread. on_ended runs even if on_started fails. Returning False from
-    either lifecycle callback prevents any restart. No credentials are needed.
+    either lifecycle callback prevents any restart. A bound Monitor on_poll
+    with freeze_sample(pid) also enables five-minute freeze recovery.
     Pass a (width, height) pair from WINDOW_SIZES for a windowed host, including
     any crash restarts. The default leaves the game's video settings alone.
     """

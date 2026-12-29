@@ -76,7 +76,7 @@ class CounterTests(unittest.TestCase):
         self.assertTrue(all(len(row)<=50 for row in normal))
         rt.rank50 = True
         self.assertEqual(info("mods"),normal)
-        self.assertNotRegex(" ".join(normal).lower(),r"rank|grado|50%")
+        self.assertNotRegex(" ".join(normal).lower(),r"rank|grado|50%|100%")
         rt.service_paused = lambda k:k=="teleport"
         self.assertIn("TP PAUSED",info("mods")[0])
         info("ammo")

@@ -104,6 +104,7 @@ _PROBLEMS = {
 }
 _REQUEST = "Avvio di Borderlands 2 richiesto a Steam."
 _RETRY = re.compile(r"Arresto anomalo di BL2 \(0x[0-9A-F]{8}\)\. Riavvio ([123])/3 tra (15|45|120) s\.")
+_FROZEN = re.compile(r"Blocco confermato di BL2 \(5 minuti\)\. Riavvio ([123])/3 tra (15|45|120) s\.")
 _UNKNOWN = re.compile(r"Uscita di BL2 non riconosciuta \(0x[0-9A-F]{8}\)\. Nessun riavvio\.")
 _LIMIT = "Raggiunto il limite di riavvii. Controlla BL2."
 _STOP = {
@@ -293,12 +294,14 @@ class Alerts:
             self._requested = True
             return ()
         if self._ended:
-            match = _RETRY.fullmatch(message)
+            frozen = _FROZEN.fullmatch(message)
+            match = frozen or _RETRY.fullmatch(message)
             if match:
                 attempt, delay = map(int, match.groups())
                 if delay == (15, 45, 120)[attempt - 1]:
                     self._retry, self._ended = True, False
-                    return (_HEADER + f"BL2 si è arrestato in modo anomalo. "
+                    cause = "BL2 non risponde da 5 minuti. " if frozen else "BL2 si è arrestato in modo anomalo. "
+                    return (_HEADER + cause +
                             f"Tentativo di riavvio {attempt}/3 tra {delay} secondi.",)
             if message == _LIMIT:
                 self.stop()

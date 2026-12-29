@@ -1,6 +1,11 @@
 """Shared labels, startup order and standalone capabilities. No game dependencies."""
 
 
+# Keep "rank50" as the command ID for existing profiles and scripts.
+RANK_BONUS_POINTS = 100
+RANK_LABEL = f"Bonus Grado Duro +{RANK_BONUS_POINTS}%"
+
+
 # The command line accepts the module and action IDs verbatim. Checks only
 # observe a session. Bridge features need the in-game runtime.
 _CATALOG = {
@@ -40,8 +45,8 @@ _CATALOG = {
                  "I comandi !tp degli ospiti richiedono la gestione della chat sull’host."),
     "travel": ("Viaggio con E", "bridge",
                "Il viaggio automatico con E richiede BL2 Mod in gioco. Da console usa exit."),
-    "rank": ("Bonus Grado Duro +50%", "bridge",
-             "Il Monitor aggiunge 50 punti percentuali ai bonus personali. F8 lo disattiva per la sessione."),
+    "rank": (RANK_LABEL, "bridge",
+             f"Il Monitor aggiunge {RANK_BONUS_POINTS} punti percentuali ai bonus personali. F8 lo disattiva per la sessione."),
     "revival": ("Lotta per la vita", "bridge",
                 "Il bonus di movimento e la rianimazione rapida richiedono BL2 Mod in gioco."),
     "dialogs": ("Salta dialoghi", "bridge",

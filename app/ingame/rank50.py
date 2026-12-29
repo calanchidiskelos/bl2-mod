@@ -5,6 +5,8 @@ from math import isfinite
 from struct import pack, unpack
 from time import monotonic
 
+from mod_features import RANK_BONUS_POINTS
+
 
 _PATH = "GD_Challenges.BadassSkill.BadassSkill"
 _CALC = "GD_Challenges.BadassSkill.Init_BadassBonusCalc_"
@@ -79,7 +81,9 @@ def _layout(definition):
                  and data.EffectTarget==1 and data.TargetCriteria==0 and data.ModifierType==0
                  and data.GradeToStartApplyingEffect==data.PerGradeUpgradeInterval==1
                  and data.PerGradeUpgrade.BaseValueConstant==0. and not data.BonusUpgradeList)
-        layout[path] = data,sign*.5
+        # Use the signed native BAR scale for all 19 effects, including both
+        # hands. The engine converts the modifier into the final interval.
+        layout[path] = data,sign*(RANK_BONUS_POINTS/100.)
     _require(len(layout)==len(_STATS))
     return layout
 
@@ -353,7 +357,7 @@ class Rank50:
                     failure = " Verifica effetto · "+type(exc).__name__
             if not enabled:
                 return self._change(_RETRY if self._owned else _OFF)
-            return self._change(f"Grado Duro · +50% verificato sull’host per {count}/{len(owners)} giocatori."
+            return self._change(f"Grado Duro · +{RANK_BONUS_POINTS}% verificato sull’host per {count}/{len(owners)} giocatori."
                                 +failure,checks)
         except Exception as exc:
             return self._change((_WAIT if enabled else _RETRY)+" "+phase+" · "+type(exc).__name__)

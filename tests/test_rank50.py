@@ -192,7 +192,7 @@ class Rank50Tests(unittest.TestCase):
         speed[:] = [copy(speed[0])]
         self.settle()
         self.assertIn("danno 0/1 · ricarica 0/1",self.mod._status)
-        self.check(self.host,59)
+        self.check(self.host,109)
 
     def test_brief_holster_and_swap_do_not_log_or_recalculate_any_bonus(self):
         self.equip(self.host)
@@ -214,7 +214,7 @@ class Rank50Tests(unittest.TestCase):
                 engine.assert_not_called()
         self.assertIs(skill.SkillEffects,effects)
         self.assertIn("danno 1/1 · ricarica 1/1",self.mod._status)
-        self.check(self.host,59)
+        self.check(self.host,109)
 
     def test_persistent_weapon_change_logs_after_two_seconds_without_delaying_skill_failure(self):
         self.equip(self.host)
@@ -250,7 +250,7 @@ class Rank50Tests(unittest.TestCase):
         self.assertIn("danno 2/3 · ricarica 2/2",self.mod._status)
         self.assertIn("dati ricarica non disponibili per 1",self.mod._status)
         self.assertIn("senza arma in mano 1",self.mod._status)
-        self.check(idle,59)
+        self.check(idle,109)
         self.check(joining,9)
 
     def test_missing_weapon_property_and_unreadable_stacks_are_not_disconnections(self):
@@ -266,7 +266,7 @@ class Rank50Tests(unittest.TestCase):
                 self.host.Pawn.Weapon = gun
                 self.assertIsNone(self.tick())
                 self.assertIsNone(self.tick())
-        self.check(self.host,59)
+        self.check(self.host,109)
 
     def test_weapon_replaced_between_stack_reads_cannot_be_reported_as_equipped(self):
         gun = self.equip(self.host)
@@ -292,7 +292,20 @@ class Rank50Tests(unittest.TestCase):
         for name,sign in rank50._STATS.values():
             self.assertEqual(sign,-1 if name in inverse else 1)
         self.settle()
-        self.check(self.host,59)
+        self.check(self.host,109)
+
+    def test_full_bonus_exact_native_coefficients_without_touching_personal_stats(self):
+        guest = self.add(202,0.)
+        profile = guest.profile.copy()
+        self.settle()
+        self.assertIn("+100% verificato sull’host per 2/2",self.mod._status)
+        for row in self.skill(guest).SkillEffects:
+            suffix = row.EffectData.AttributeToModify._path_name().removeprefix("D_Attributes.")
+            with self.subTest(stat=suffix):
+                self.assertEqual(row.Modifier.Value,rank50._STATS[suffix][1])
+        self.assertEqual(guest.profile,profile)
+        self.settle(False)
+        self.check(guest,0)
 
     def test_personal_values_stay_separate_for_all_players_while_enabled(self):
         team = [self.host]+[self.add(202+i,x) for i,x in enumerate((12.,35.,57.,77.))]
@@ -306,7 +319,7 @@ class Rank50Tests(unittest.TestCase):
             self.assertEqual(pc.profile,snapshot)
             for effect in self.skill(pc).SkillEffects:
                 name,sign = rank50._STATS[effect.EffectData.AttributeToModify._path_name()[13:]]
-                self.assertAlmostEqual(effect.Modifier.Value,(snapshot[_INIT+name]+50)*.01*sign,
+                self.assertAlmostEqual(effect.Modifier.Value,(snapshot[_INIT+name]+100)*.01*sign,
                                        places=6)
         for _ in range(10):
             self.tick()
@@ -316,22 +329,22 @@ class Rank50Tests(unittest.TestCase):
     def test_only_changed_controller_refreshes_after_a_token_and_events_coalesce(self):
         guest = self.add(202,12.)
         self.settle()
-        self.check(guest,62.)
+        self.check(guest,112.)
         host_effects = self.skill(self.host).SkillEffects
         guest.profile[_INIT+"Gun_Damage"] = 13.
         for _ in range(5):
             self.mod.dirty(guest)
-        self.check(guest,62.)
+        self.check(guest,112.)
         self.tick(elapsed=.15)
         self.assertIs(self.skill(self.host).SkillEffects,host_effects)
         self.assertEqual(sources(row.EffectData for row in self.skill(guest).SkillEffects),self.stock)
         self.settle()
         for effect in self.skill(guest).SkillEffects:
             if "WeaponDamage" in effect.EffectData.AttributeToModify._path_name():
-                self.assertAlmostEqual(effect.Modifier.Value,.63,places=6)
+                self.assertAlmostEqual(effect.Modifier.Value,1.13,places=6)
         self.assertEqual(guest.profile[_INIT+"Gun_Damage"],13.)
         self.assertIs(self.skill(self.host).SkillEffects,host_effects)
-        self.check(self.host,59.)
+        self.check(self.host,109.)
 
     def test_no_double_addition_during_delayed_refresh_or_duplicate_events(self):
         self.settle()
@@ -345,10 +358,10 @@ class Rank50Tests(unittest.TestCase):
             self.mod.dirty(self.host)
             self.mod.update(self.get_pc,self.sdk,True)
             self.assertEqual(sources(x.EffectData for x in current.SkillEffects),self.stock)
-            self.check(self.host,59)
+            self.check(self.host,109)
         refresh(current)
         self.settle()
-        self.check(self.host,59)
+        self.check(self.host,109)
 
     def test_token_between_native_refresh_and_sampling_uses_latest_points(self):
         self.settle()
@@ -358,7 +371,7 @@ class Rank50Tests(unittest.TestCase):
             self.tick()
             self.check(self.host,amount)
         self.settle()
-        self.check(self.host,64.25)
+        self.check(self.host,114.25)
         self.settle(False)
         self.check(self.host,14.25)
 
@@ -368,30 +381,30 @@ class Rank50Tests(unittest.TestCase):
         self.host.profile.update(dict.fromkeys(self.host.profile,12.))
         self.mod.dirty(self.host)
         self.settle()
-        self.check(self.host,59)
+        self.check(self.host,109)
         self.host.PlayerReplicationInfo.bIsSaving = False
         self.settle()
-        self.check(self.host,62)
+        self.check(self.host,112)
         for _ in range(4):
             self.tick(False,0.)
             self.tick(True,0.)
             self.settle()
-            self.check(self.host,62.)
+            self.check(self.host,112.)
         self.settle(False)
         self.check(self.host,12.)
 
     def test_switching_personal_preference_does_not_change_it_or_sum_disabled_points(self):
         guest = self.add(209,72.)
         self.settle()
-        self.check(guest,122.)
+        self.check(guest,172.)
         guest.bAwesomeSkillDisabled = True
         self.settle()
-        self.check(guest,50.)
+        self.check(guest,100.)
         self.assertTrue(guest.bAwesomeSkillDisabled)
         guest.bAwesomeSkillDisabled = False
         self.mod.dirty(guest)
         self.settle()
-        self.check(guest,122.)
+        self.check(guest,172.)
         self.settle(False)
         self.check(guest,72.)
 
@@ -404,7 +417,7 @@ class Rank50Tests(unittest.TestCase):
                     self.assertIs(self.skill(self.host).SkillEffects,effects)
                     self.assertEqual(sources(x.EffectData for x in effects),self.stock)
         self.settle()
-        self.check(self.host,59)
+        self.check(self.host,109)
 
     def test_partial_native_rebuild_uses_new_values_once(self):
         self.settle()
@@ -412,7 +425,7 @@ class Rank50Tests(unittest.TestCase):
         skill.SkillEffects[0].EffectData = copy(self.definition.SkillEffectDefinitions[0])
         self.host.profile.update(dict.fromkeys(self.host.profile,12.25))
         self.settle()
-        self.check(self.host,62.25)
+        self.check(self.host,112.25)
         self.assertIn("1/1",self.mod._status)
 
     def test_off_at_start_keeps_personal_bonuses_even_after_token_events(self):
@@ -432,10 +445,10 @@ class Rank50Tests(unittest.TestCase):
         self.sdk.find_object.assert_not_called()
 
     def test_five_independent_profiles_above_and_below_target_are_restored(self):
-        team = [self.host]+[self.add(i+201,v) for i,v in enumerate((0.,25.,50.,76.))]
+        team = [self.host]+[self.add(i+201,v) for i,v in enumerate((0.,25.,100.,126.))]
         snapshots = [(pc,pc.profile.copy(),self.skill(pc),live_values(self.skill(pc))) for pc in team]
         self.settle()
-        for pc,expected in zip(team,(59,50,75,100,126)):
+        for pc,expected in zip(team,(109,100,125,200,226)):
             self.check(pc,expected)
         self.assertEqual(sources(self.definition.SkillEffectDefinitions),self.stock)
         self.settle(False)
@@ -459,7 +472,7 @@ class Rank50Tests(unittest.TestCase):
             self.host.profile[key] = 63.
         self.mod.dirty()
         self.settle()
-        self.check(self.host,113)
+        self.check(self.host,163)
         self.settle(False)
         self.check(self.host,63)
         self.assertEqual([e.Modifier for e in current.SkillEffects],mods)
@@ -473,7 +486,7 @@ class Rank50Tests(unittest.TestCase):
         self.tick(elapsed=.4)
         self.manager.ActivateSkill.assert_not_called()
         self.settle()
-        self.check(guest,50)
+        self.check(guest,100)
         self.manager.ActivateSkill.assert_called_once_with(guest,self.definition,None,1)
         self.assertTrue(guest.bAwesomeSkillDisabled)
         self.settle(False)
@@ -491,8 +504,8 @@ class Rank50Tests(unittest.TestCase):
         guest = self.add(202,85.)
         self.mod.dirty()
         self.settle()
-        self.check(self.host,59)
-        self.check(guest,135)
+        self.check(self.host,109)
+        self.check(guest,185)
         self.settle(False)
         self.assertIs(self.skill(self.host),current)
         self.check(self.host,9)
@@ -509,8 +522,8 @@ class Rank50Tests(unittest.TestCase):
         guest.PlayerReplicationInfo.bIsSaving = False
         self.host.PlayerReplicationInfo.bSaveGameLoaded = True
         self.settle()
-        self.check(self.host,59)
-        self.check(guest,79)
+        self.check(self.host,109)
+        self.check(guest,129)
 
     def test_invalid_roster_and_busy_manager_leave_bonuses_alone(self):
         guest = self.add(202,71.,disabled=True,loaded=False)
@@ -534,7 +547,7 @@ class Rank50Tests(unittest.TestCase):
         self.mod.dirty()
         self.check(self.host,9)
         self.tick(elapsed=.20)
-        self.check(self.host,59)
+        self.check(self.host,109)
 
     def test_paused_skill_is_not_resumed_or_duplicated(self):
         skill = self.skill(self.host)
@@ -546,13 +559,13 @@ class Rank50Tests(unittest.TestCase):
         self.manager.DeactivateSkill.assert_not_called()
         skill.SkillState = 1
         self.settle()
-        self.check(self.host,59)
+        self.check(self.host,109)
 
     def test_restore_retries_after_save_without_overwriting_new_profile_values(self):
         self.settle()
         self.host.PlayerReplicationInfo.bIsSaving = True
         self.tick(False,0.)
-        self.check(self.host,59)
+        self.check(self.host,109)
         self.host.PlayerReplicationInfo.bIsSaving = False
         self.settle(False)
         self.check(self.host,9)
@@ -568,7 +581,7 @@ class Rank50Tests(unittest.TestCase):
         current = self.spawn(guest)
         self.mod.dirty()
         self.settle()
-        self.check(guest,62)
+        self.check(guest,112)
         self.settle(False)
         self.assertIs(self.skill(guest),current)
         self.check(guest,12)
@@ -595,7 +608,7 @@ class Rank50Tests(unittest.TestCase):
         refresh(skill)
         original = sources(item.EffectData for item in skill.SkillEffects)
         self.settle()
-        self.check(self.host,59)
+        self.check(self.host,109)
         self.settle(False)
         self.check(self.host,9)
         self.check(other,50)
@@ -632,7 +645,7 @@ class Rank50Tests(unittest.TestCase):
         self.skill(guest).SkillEffects[13].Modifier.Value = -.77
         self.assertIn("1/2",self.tick())
         self.assertIn("2/2",self.tick())
-        self.check(guest,142)
+        self.check(guest,192)
 
     def test_rejoining_during_travel_never_receives_previous_players_restore(self):
         guest = self.add(301,92.)
@@ -646,6 +659,6 @@ class Rank50Tests(unittest.TestCase):
         self.check(other,13)
         self.world.PreparingLevelNames.clear()
         self.settle()
-        self.check(other,63)
+        self.check(other,113)
         self.settle(False)
         self.check(other,13)

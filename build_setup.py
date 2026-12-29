@@ -145,7 +145,7 @@ def build(source,folder,*,updater=False,server=False):
     if server and updater:
         options.append("/define:SERVER_UPDATER")
     elif server:
-        options.append("/define:SERVER_MONITOR")
+        options.extend(("/define:SERVER_MONITOR", str(SRC/"SteamBoot.cs")))
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         (root/"payload.zip").write_bytes(raw)

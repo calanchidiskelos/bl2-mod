@@ -21,7 +21,7 @@ class Update:
         self.link, self.version, self.stop, self.log = link, version, stop, log
         self.exe = Path(os.environ.get("BL2_MONITOR_EXE",""))
         self.home = ""
-        if (self.exe.is_absolute() and self.exe.name==f"BL2-Mod-Server-{version}.exe"
+        if (self.exe.is_absolute() and self.exe.name.casefold()==f"bl2-mod-server-{version}.exe"
                 and self.exe.is_file() and self.exe.resolve()==self.exe):
             self.home = sha256(str(self.exe.parent).casefold().encode("utf-8")).hexdigest()
         self.pending = self.last = self.baseline = None
@@ -31,6 +31,33 @@ class Update:
         self.link.start(pid,version=self.version,home=self.home)
         self.pid = pid
         self.closed = False
+
+    def freeze_sample(self, pid):
+        """Return only a heartbeat from this live session, even when stale.
+
+        No missing record, update or lost session authorizes a forced exit.
+        The watcher additionally checks the pinned game process and its window.
+        """
+        link = self.link
+        if self.pending or self.closed or self.finished or self.stop.is_set() or self.pid != pid:
+            return None
+        try:
+            with link.lock:
+                token = link.token
+                if not token or link.pid != pid or not server_link._event(token):
+                    return None
+                rec = server_link._get(link.folder, "session.json")
+                state = server_link._get(link.folder, "state.json")
+                stamp = state.get("time")
+                if (rec.get("game") != pid or rec.get("token") != token
+                        or rec.get("version") != self.version or rec.get("home") != self.home
+                        or state.get("token") != token or "exit_ack" in state
+                        or "update_exit" in rec or type(stamp) not in (int,float)
+                        or not link.started_at <= stamp <= monotonic() or self.stop.is_set()):
+                    return None
+                return token, float(stamp)
+        except (OSError, ValueError, OverflowError):
+            return None
 
     def _reply(self, state):
         nonce, self.pending = self.pending, None

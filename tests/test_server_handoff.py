@@ -61,6 +61,25 @@ class HandoffTests(unittest.TestCase):
     def result(self):
         return link._get(self.root,"update-result.json").get("status")
 
+    def test_watchdog_requires_same_heartbeat_and_no_update(self):
+        self.t += 320
+        self.assertEqual(self.update.freeze_sample(self.pid),(self.control.token,100.0))
+        self.assertIsNone(self.update.freeze_sample(self.pid+1))
+        self.update.pending = self.nonce
+        self.assertIsNone(self.update.freeze_sample(self.pid))
+        self.update.pending = None
+        self.update.stop.set()
+        self.assertIsNone(self.update.freeze_sample(self.pid))
+        self.update.stop.clear()
+        link._put(self.root,"state.json",token="9"*32,time=100.)
+        self.assertIsNone(self.update.freeze_sample(self.pid))
+
+    def test_watchdog_ignores_menu_and_requests(self):
+        self.begin()
+        self.assertIsNone(self.update.freeze_sample(self.pid))
+        self.ack()
+        self.assertIsNone(self.update.freeze_sample(self.pid))
+
     def test_only_after_verified_zip_fresh_menu_and_exit_zero(self):
         self.begin()
         self.assertEqual(self.client.take_exit(self.group),self.nonce)

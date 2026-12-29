@@ -21,6 +21,7 @@ import solo_bl2 as live
 import steam_bl2
 import teleport
 from deathtrap import PatchError
+from mod_features import RANK_LABEL
 from .fast_travel import FastTravel, HostMenu
 from . import container_loot
 from .container_loot import ContainerLoot
@@ -66,7 +67,7 @@ class Reply:
 
 
 _SESSION_LABELS = {"commands_only": "Chat · Solo comandi", "voice_muted": "Silenzia voce",
-                   "rank50": "Bonus Grado Duro +50%"}
+                   "rank50": RANK_LABEL}
 _BOUND_OPTIONS = ("party_tp", *_SESSION_LABELS)
 _PLAIN = {"status", "travel", "quick_travel", "quests", "back", "ghost", "narrow", "stop_escape",
           "exit", "stop"}

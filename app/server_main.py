@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 from queue import Empty, Queue
+import re
 import sys
 from threading import Event, Thread
 from time import monotonic, strftime
@@ -13,6 +14,7 @@ from tkinter.scrolledtext import ScrolledText
 
 from controls import VERSION
 import game_install
+import server_alerts
 import server_background
 import server_handoff
 import server_link
@@ -30,6 +32,39 @@ _ACTIONS = {"missing": "Installa BL2 Mod", "outdated": "Aggiorna BL2 Mod", "curr
 _BUSY = "Chiudi BL2 e gli eventuali pannelli della mod, poi premi Verifica."
 _BLOCKED = "Controlla i file precedenti con l’installatore di BL2 Mod. Il server li conserva."
 _INVALID = "Verifica le cartelle di Steam e BL2 Mod e i permessi di accesso."
+_LOGON_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+_LOGON_NAME = "BL2 Mod Server"
+
+
+def _logon_entry(enabled=None):
+    """Own exactly one user Run value. Never change Windows sign-in or Steam preferences."""
+    import winreg
+    exe = Path(os.environ.get("BL2_MONITOR_EXE",""))
+    if (not exe.is_absolute() or exe.resolve(strict=True) != exe
+            or exe.name.casefold() != f"bl2-mod-server-{VERSION}.exe"):
+        raise ValueError(_INVALID)
+    command = f'"{exe}" --on-logon'
+    if len(command)>260:
+        raise ValueError(_INVALID)
+    access = winreg.KEY_QUERY_VALUE | (winreg.KEY_SET_VALUE if enabled is not None else 0)
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _LOGON_KEY, 0, access) as key:
+        try:
+            old,kind = winreg.QueryValueEx(key,_LOGON_NAME)
+        except FileNotFoundError:
+            old = None
+        else:
+            m = (re.fullmatch(r'"([^"]+)" --on-logon',old)
+                 if kind == winreg.REG_SZ and isinstance(old,str) else None)
+            if (not m or Path(m[1]).parent != exe.parent or not re.fullmatch(
+                    r"bl2-mod-server-(\d{1,6}\.\d{1,6}\.\d{1,6})\.exe",Path(m[1]).name.casefold())):
+                raise ValueError(_INVALID)
+        if enabled is True:
+            winreg.SetValueEx(key,_LOGON_NAME,0,winreg.REG_SZ,command)
+            return True
+        if enabled is False and old is not None:
+            winreg.DeleteValue(key,_LOGON_NAME)
+            return False
+        return old is not None
 
 
 def _reason(info):
@@ -93,7 +128,7 @@ def _run(job, previous, stop, link, events):
 
 
 class Server:
-    def __init__(self, root, need_vc):
+    def __init__(self, root, need_vc, *, auto_host=False):
         self.root, self.need_vc = root, need_vc
         self.link = server_link.Control()
         self.events = Queue()
@@ -103,9 +138,16 @@ class Server:
         self.network = ""
         self.scene_status = ""
         self.scene_error = False
+        try:
+            self.login_enabled = _logon_entry()
+        except (OSError,ValueError,ImportError):
+            self.login_enabled = None
         self.public_saved = None
         self.stop = Event()
         self.request_vc = self.closing = False
+        self.auto_host = auto_host
+        self.verify_public = False
+        self.last_public = None
         self.next_poll = 0
         self.telegram = telegram_service.Service(self.write)
         self.telegram_panel = telegram_panel.Panel(root, self.telegram)
@@ -182,6 +224,12 @@ class Server:
         self.pair = button(controls, "Abbina personaggio", self.character_action, "left")
         self.show_button = button(controls, "Mostra BL2", self.toggle_window)
         self.public = tk.BooleanVar(master=root, value=False)
+        self.login = tk.BooleanVar(master=root, value=self.login_enabled is True)
+        self.login_button = tk.Checkbutton(
+            left, text="Avvia host all’accesso a Windows", variable=self.login, command=self.change_login,
+            state="disabled", bg=CARD, fg=GREEN, selectcolor=SOFT, activebackground=CARD,
+            activeforeground=TEXT, disabledforeground=DIM, highlightthickness=0, bd=0,
+            font=("Segoe UI", -px(15), "bold"), padx=0, pady=px(3), anchor="w")
         self.public_button = tk.Checkbutton(
             left, text="Pubblica online all’avvio", variable=self.public, command=self.change_public,
             state="disabled", bg=CARD, fg=GOLD, selectcolor=SOFT, activebackground=CARD,
@@ -199,7 +247,7 @@ class Server:
                      "Secondarie in dialogo · 4 ospiti + host separato",
               gap=10, width=400)
         label(right, "Salta dialoghi OFF all’avvio · F8 → 5 → 5\n"
-                     "Grado Duro +50% ON all’avvio · F8 → 5 → 2 → 5\n"
+                     "Grado Duro +100% ON all’avvio · F8 → 5 → 2 → 5\n"
                      "Con ospiti si attivano Raduno e Viaggio con E.",
               gap=7, width=400)
         label(right, "Chat solo comandi · Voce silenziata · Aiuto !tp", 15, GOLD, True, 11, 400)
@@ -300,8 +348,8 @@ class Server:
             detail = self.message
         elif state == "current" and not reason:
             title = "BL2 Mod verificato"
-            detail = ("Apri Steam e premi «Avvia host» anche se poi scegli «Continua» a mano. "
-                      "Il monitor riavvia BL2 solo dopo un arresto anomalo riconosciuto.")
+            detail = ("Apri Steam e premi «Avvia host». Il Monitor può riavviare BL2 dopo un arresto "
+                      "anomalo riconosciuto o un blocco confermato di almeno 5 minuti.")
         self.title.configure(text=title)
         self.detail.configure(text=detail)
         self.path.configure(text=self.info.get("path") or "Percorso Steam da verificare")
@@ -326,6 +374,9 @@ class Server:
                          "Puoi cambiare difficoltà e livello OP in BL2.")
             self.guide.configure(text=guide)
             self.public_button.pack(fill="x")
+            self.login_button.pack(fill="x")
+            self.login_button.configure(state="normal" if self.login_enabled is not None
+                                        and not self.closing and (idle or available) else "disabled")
             self.scene_button.pack(fill="x")
             self.scene_button.configure(state="normal" if idle or available else "disabled")
             self.public_button.configure(state="normal" if self.can_change_public() else "disabled")
@@ -333,6 +384,11 @@ class Server:
             caption = "Rimuovi abbinamento"
         else:
             self.public_button.pack_forget()
+            if self.login_enabled:
+                self.login_button.pack(fill="x")
+                self.login_button.configure(state="normal" if idle else "disabled")
+            else:
+                self.login_button.pack_forget()
             self.scene_button.pack_forget()
             self.character.configure(text="Prima configurazione")
             self.guide.configure(text="1. Avvia l’host e premi «Mostra BL2».\n"
@@ -347,6 +403,21 @@ class Server:
         return (self.bound is True and type(self.public_saved) is bool and not self.job
                 and not self.closing and self.pid is None and bool(self.info.get("path"))
                 and self.info.get("busy") is False)
+
+    def change_login(self):
+        enabled = self.login.get()
+        self.login.set(self.login_enabled is True)
+        try:
+            if enabled and (self.bound is not True or not self.link.public_online()):
+                self.write("Abbina il personaggio e attiva «Pubblica online all’avvio» prima dell’automazione.")
+                return
+            self.login_enabled = _logon_entry(enabled)
+            self.login.set(self.login_enabled)
+            self.write("Avvio host al prossimo accesso. L’accesso a Windows resta separato." if enabled else
+                       "Avvio manuale del Monitor. La sessione corrente resta aperta.")
+        except (ValueError,OSError,ImportError):
+            self.write("Impossibile aggiornare l’avvio automatico per questo utente.")
+        self.render()
 
     def change_public(self):
         enabled = self.public.get()
@@ -439,6 +510,44 @@ class Server:
         self.scene_status = scene
         self.render()
 
+    def start_public_host(self):
+        # Consume the explicit command-line request exactly once. Never click
+        # through an install, change pairing or turn a manual stop into a start.
+        if not self.auto_host:
+            return
+        self.auto_host = False
+        if (self.closing or self.need_vc or self.job or self.pid or self.login_enabled is not True
+                or self.info.get("state") != "current" or self.info.get("busy") is not False
+                or self.info.get("installed_version") != VERSION or _reason(self.info)
+                or self.bound is not True or self.public_saved is not True):
+            self.write("Avvio automatico sospeso. Verifica installazione, personaggio e rete pubblica.")
+            return
+        self.verify_public = True
+        self.write("Avvio automatico della partita pubblica.")
+        self.action()
+
+    def check_public_host(self):
+        if not self.verify_public or self.job != "watch" or not self.pid or self.stop.is_set():
+            return
+        presence = self.link.presence
+        if (self.bound and self.network == "Pubblica online" and presence
+                and presence[1][1] == 1 and server_alerts._state(self.message)[0] == "ready"):
+            state = "public"
+        elif monotonic() - self.link.started_at >= 180:
+            state = "waiting"
+        else:
+            return
+        if self.last_public == (self.pid,state):
+            return
+        self.last_public = (self.pid,state)
+        self.write("Partita pubblica confermata da BL2. Mod attive." if state == "public" else
+                   "Partita pubblica non confermata. Controlla la rete e le mod.")
+        try:
+            server_link._put(self.link.folder,"auto-host.json",version=VERSION, game=self.pid,
+                             monitor=os.getpid(), status=state, time=monotonic())
+        except (ValueError,OSError):
+            self.write("Impossibile registrare l’esito dell’avvio automatico.")
+
     def receive(self):
         self.telegram.drain()
         badge = ("Verifica" if self.telegram.problem else "ON" if self.telegram.enabled else "OFF")
@@ -460,12 +569,14 @@ class Server:
                 self.closing = True
             elif kind == "session":
                 self.pid = value
+                self.last_public = None
                 if value and not self.stop.is_set() and not self.closing:
                     self.background.start(value)
                 else:
                     self.background.stop()
                 self.poll()
             elif kind == "done":
+                initial_check = self.job == "check" and self.auto_host
                 if self.job == "watch":
                     self.telegram.observe("stop")
                     self.background.stop()
@@ -474,8 +585,11 @@ class Server:
                     self.root.destroy()
                     return
                 self.poll()
+                if initial_check:
+                    self.start_public_host()
         if self.job == "watch" and monotonic() >= self.next_poll:
             self.poll(refresh=False)
+            self.check_public_host()
         if self.background.poll():
             self._sync_scene()
             self.render()
@@ -572,15 +686,15 @@ def main():
         print(json.dumps(dict(programma="BL2 Mod Server", versione=VERSION, python=sys.version.split()[0],
                               runtime_incluso=included, vc_x86=not need_vc, **status)))
         return
-    if args:
-        raise SystemExit("Avvia senza opzioni o usa --check per la verifica.")
+    if args and args != ["--auto-host"]:
+        raise SystemExit("Avvia senza opzioni, con --auto-host o con --check per la verifica.")
     if os.name == "nt":
         try:
             ctypes.windll.user32.SetProcessDPIAware()
         except OSError:
             pass
     root = tk.Tk()
-    server = Server(root, need_vc)
+    server = Server(root, need_vc, auto_host=args == ["--auto-host"])
     root.mainloop()
     if server.request_vc:
         raise SystemExit(73)

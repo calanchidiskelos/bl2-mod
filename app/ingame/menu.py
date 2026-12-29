@@ -6,6 +6,7 @@ from time import monotonic
 
 from deathtrap import Tuning
 from engine import FarmSettings
+from mod_features import RANK_BONUS_POINTS, RANK_LABEL
 
 
 @dataclass(frozen=True)
@@ -247,7 +248,7 @@ class Menu:
              partial(self._instant,"dialog_skip",not self.state.dialog_skip,self._more))
         ],self._main,tips=(
             "Visualizza le offerte, cerca le missioni ignote o attiva l’accettazione durante i dialoghi.",
-            "Gestisci il +50% aggiuntivo del Grado Duro e controlla le mod, il bottino e le ultime operazioni.",
+            f"Gestisci il +{RANK_BONUS_POINTS}% aggiuntivo del Grado Duro e controlla le mod, il bottino e le ultime operazioni.",
             "Disattiva le modifiche in corso. Le missioni già accettate restano nel diario.",
             "Gestisci l’host permanente, i posti extra, il teleport degli ospiti e la chat.",
             "Salta le battute dei personaggi e le comunicazioni ECHO durante il gioco. I filmati restano attivi."))
@@ -286,9 +287,9 @@ class Menu:
             ("Aggiorna",partial(self._request,"status",then=self._status)),
             ("Resoconto delle mod",self._notes),("Ultime operazioni",self._history),
             ("Comandi della console",self._help),
-            ("Bonus Grado Duro +50%  ·  "+_flag(s.rank50),partial(self._instant,"rank50",not s.rank50,self._status))
+            (RANK_LABEL+"  ·  "+_flag(s.rank50),partial(self._instant,"rank50",not s.rank50,self._status))
         ],self._more,tips=("",self.host_frames if self._show_frames() else "","","",
-            "Il bonus del 50% parte disattivato. Puoi attivarlo per la sessione in corso. "
+            "Il Monitor attiva il bonus all’avvio. Puoi cambiarlo per la sessione in corso. "
             "I progressi personali restano invariati.") if s.role in ("solo","host") else ())
 
     def _help(self):

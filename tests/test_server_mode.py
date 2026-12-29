@@ -666,7 +666,7 @@ class HostPresetTests(unittest.TestCase):
         self.runtime.request.assert_not_called()
         self.assertIn("Chat solo comandi",self.client.publish.call_args.args[0])
         self.assertIn("Silenzia voce",self.client.publish.call_args.args[0])
-        self.assertNotIn("Bonus Grado Duro +50%",self.client.publish.call_args.args[0])
+        self.assertNotIn("Bonus Grado Duro +100%",self.client.publish.call_args.args[0])
         restarted = mode.Session(self.runtime,Mock(),self.client)
         self.assertTrue({"commands_only","voice_muted"}.issubset(restarted.todo))
         self.assertIn("rank50",restarted.todo)
@@ -701,7 +701,7 @@ class HostPresetTests(unittest.TestCase):
         self.assertFalse(self.mode.last.rank50)
         self.runtime.request.assert_not_called()
         self.assertEqual(self.mode.enabled,set(COOP_PLAN)-{"rank50"})
-        self.assertIn("Bonus Grado Duro +50%",self.client.publish.call_args.args[0])
+        self.assertIn("Bonus Grado Duro +100%",self.client.publish.call_args.args[0])
         self.assertIn("rank50",mode.Session(self.runtime,Mock(),self.client).todo)
         flags["rank50"] = True
         self.mode.reply(runtime.Reply("rank50",True,"",role="host",**flags))

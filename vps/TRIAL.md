@@ -1,6 +1,6 @@
 # Scena 3D e prestazioni dell’host su Windows
 
-**Monitor 0.10.6.** La scena 3D può essere sospesa con il solo host. L’ingresso di un ospite riattiva il rendering in background. Una prova con un ospite in movimento ha mostrato che la scena sospesa può bloccare l’aggiornamento di `CachedMuzzleLocationFrameNumber` e `CachedMuzzleLocation`. I razzi partivano da posizioni precedenti pur consumando munizioni. Per valutare una VPS senza GPU occorre misurare anche il costo del rendering software durante il combattimento.
+**Monitor 0.10.7.** La scena 3D può essere sospesa con il solo host. L’ingresso di un ospite riattiva il rendering in background. Una prova con un ospite in movimento ha mostrato che la scena sospesa può bloccare l’aggiornamento di `CachedMuzzleLocationFrameNumber` e `CachedMuzzleLocation`. I razzi partivano da posizioni precedenti pur consumando munizioni. Per valutare una VPS senza GPU occorre misurare anche il costo del rendering software durante il combattimento.
 
 Lo scopo della prova è verificare se l'host può mantenere la lobby online e la simulazione attiva sospendendo la scena 3D. Questa versione usa il personaggio host di BL2 e il driver ibrido.
 
