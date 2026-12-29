@@ -253,3 +253,187 @@ class VendorTests(unittest.TestCase):
         self.original()
         self.guard.end()
         self.sdk.construct_object.assert_called_once()
+
+    def loaded(self,kind=2):
+        self.machine(kind)
+        self.sdk.weak = lambda obj:lambda:obj
+        self.pc.IsLoadingMoviePlaying = self.pc.IsPaused = lambda:False
+        self.pc.bDeleteMe = False
+        for i,pri in enumerate(self.world.GRI.PRIArray):
+            pri.Owner = self.pc if i==0 else Actor(WorldInfo=self.world,Pawn=Actor(),bReturningToMenu=False)
+            pri.Owner.Pawn.Controller = pri.Owner
+            pri.bIsSaving,pri.bSaveGameLoaded,pri.bGFxMenuOpen = False,True,0
+        self.user = self.world.GRI.PRIArray[1].Owner.Pawn
+        self.vm.BuyBackInventory = []
+        self.vm.LastInventoryResetTime = 0.
+        gear = ("WillowWeapon","WillowGrenadeMod","WillowShield")[kind]
+        self.vm.ShopInventory = [Actor(gear,RarityLevel=1) for _ in range(5)]
+        if kind==2:
+            self.vm.ShopInventory.extend([Actor("WillowClassMod",RarityLevel=1),Actor(gear,RarityLevel=1)])
+        self.vm.ShopInventory.append(Actor("WillowUsableItem",RarityLevel=1))
+        self.vm.ShopInventory += [None]*(30-len(self.vm.ShopInventory))
+        self.vm.FeaturedItem = Actor(gear,RarityLevel=2,DefinitionData=Row(BalanceDefinition=Actor(path="ordinary")))
+        self.vm.ResetInventory = Mock(side_effect=self.refill)
+
+    def refill(self):
+        self.assertIs(self.featured.ItemPool,self.legendary)
+        self.assertIsNot(self.inventory.ItemPool,self.stock)
+        self.begin()  # The engine can emit ResetInventory and GenerateInventory synchronously.
+        self.begin()
+        try:
+            for row in self.vm.ShopInventory:
+                if row and row.Class.Name!="WillowUsableItem":
+                    row.RarityLevel = 3
+            self.vm.FeaturedItem.RarityLevel = 9
+            self.vm.FeaturedItem.DefinitionData.BalanceDefinition = Actor(path=(
+                "GD_Weap_Launchers.A_Weapons_Legendary.RL_Tediore_5_Bunny",
+                "GD_GrenadeMods.A_Item_Legendary.GM_Leech",
+                "GD_ItemGrades.Shields.ItemGrade_Gear_Shield_Chimera_05_Legendary")[self.vm.ShopType])
+            self.vm.LastInventoryResetTime += 42.
+        finally:
+            self.guard.end()
+            self.guard.end()
+
+    def open_shop(self):
+        return self.guard.opening(self.vm,self.user,lambda:self.pc,self.sdk,self.rules)
+
+    def early(self):
+        self.guard.begin(self.vm,lambda:self.pc,self.sdk,None)
+        self.guard.end()
+
+    def service(self):
+        return self.guard.service(lambda:self.pc,self.sdk,self.rules)
+
+    def test_first_inventory_during_loading_is_recovered_once_after_profile_ready(self):
+        self.loaded()
+        with patch.object(vendors,"monotonic",return_value=1.) as clock:
+            self.early()
+            self.early()
+            self.assertEqual(vendors._inventory(self.vm,2),(7,7,2))
+            with patch.object(self,"rules",None):
+                self.service()
+            self.world.GRI.PRIArray[1].bGFxMenuOpen = 1
+            clock.return_value += 1
+            self.service()
+            self.vm.ResetInventory.assert_not_called()
+            self.world.GRI.PRIArray[1].bGFxMenuOpen = 0
+            clock.return_value += 1
+            self.assertIn("7/7",self.service())
+            self.assertFalse(self.guard.pending(10.))
+            self.assertEqual(vendors._inventory(self.vm,2),(7,0,9))
+            self.assertEqual(self.vm.ShopInventory[7].RarityLevel,1)
+            self.open_shop()
+            self.vm.ResetInventory.assert_called_once_with()
+            self.original()
+
+    def test_first_use_without_initial_callback_and_no_reroll_on_purchase_or_reopen(self):
+        for kind in range(3):
+            self.loaded(kind)
+            self.open_shop()
+            self.assertEqual(vendors._inventory(self.vm,kind)[1:],(0,9))
+            self.assertTrue(vendors.shop_pools.legendary(self.vm.FeaturedItem))
+            self.vm.ShopInventory[0].RarityLevel = 1
+            self.vm.ShopInventory[2] = None
+            self.vm.FeaturedItem = None
+            self.open_shop()
+            self.vm.ResetInventory.assert_called_once_with()
+            self.original()
+
+    def test_low_daily_alone_and_stock_alone_are_detected_and_valid_stock_is_kept(self):
+        for low,offer in ((False,2),(False,5),(True,9),(False,9)):
+            self.loaded(1)
+            self.vm.FeaturedItem.RarityLevel = offer
+            if offer==9:
+                self.vm.FeaturedItem.DefinitionData.BalanceDefinition.path = "GD_GrenadeMods.A_Item_Legendary.GM_Leech"
+            if not low:
+                for item in self.vm.ShopInventory[:5]:
+                    item.RarityLevel = 3
+            self.open_shop()
+            self.assertEqual(self.vm.ResetInventory.call_count,int(low or offer!=9))
+            self.original()
+
+    def test_no_initial_reset_during_trade_use_or_loading_or_when_stock_is_incomplete(self):
+        for detail in ("shop","saving","sale","currency","buyback","travel","user","profile","unknown","empty"):
+            with self.subTest(detail=detail):
+                self.loaded()
+                self.early()
+                if detail=="shop": self.pc.bIsShopping = True
+                if detail=="saving": self.pc.PlayerReplicationInfo.bIsSaving = True
+                if detail=="sale": self.vm.FeaturedItem = None
+                if detail=="currency": self.vm.FormOfCurrency = 1
+                if detail=="buyback": self.vm.BuyBackInventory = [Actor()]
+                if detail=="travel": self.game.TravelCountdownTime = 3
+                if detail=="user": self.user = Actor()
+                if detail=="unknown": self.vm.ShopInventory[0] = Actor("Unknown",RarityLevel=1)
+                if detail=="empty": self.vm.ShopInventory = [None]*30
+                with patch.object(self,"rules",None if detail=="profile" else self.rules):
+                    self.open_shop()
+                self.game.TravelCountdownTime = 0
+                self.pc.bIsShopping = self.pc.PlayerReplicationInfo.bIsSaving = False
+                self.service()
+                self.open_shop()
+                self.vm.ResetInventory.assert_not_called()
+                self.original()
+
+    def test_partial_pool_failure_does_not_force_a_new_inventory(self):
+        self.loaded()
+        self.sdk.construct_object.side_effect = RuntimeError
+        self.open_shop()
+        self.vm.ResetInventory.assert_not_called()
+        self.original()
+
+    def test_incomplete_deferred_stock_does_not_consume_first_open(self):
+        self.loaded()
+        self.early()
+        with patch.object(self.vm,"ShopInventory",[]):
+            self.service()
+        self.open_shop()
+        self.vm.ResetInventory.assert_called_once_with()
+
+    def test_interaction_inside_generation_cancels_pending_recovery(self):
+        self.loaded()
+        self.early()
+        self.begin()
+        self.open_shop()
+        self.guard.end()
+        self.service()
+        self.open_shop()
+        self.vm.ResetInventory.assert_not_called()
+        self.original()
+
+    def test_changed_identity_with_same_rarity_or_sold_slot_blocks_refresh(self):
+        self.loaded()
+        def swap(kind,owner):
+            owner.FeaturedItem = Actor("WillowShield",RarityLevel=2)
+            return pool("private")
+        self.sdk.construct_object.side_effect = swap
+        self.open_shop()
+        self.vm.ResetInventory.assert_not_called()
+        self.original()
+        self.loaded()
+        self.sdk.construct_object.side_effect = lambda kind,owner:pool("private")
+        self.vm.ShopInventory[2] = None
+        self.open_shop()
+        self.vm.ResetInventory.assert_not_called()
+
+    def test_failed_native_call_restores_both_and_never_retries_the_same_stock(self):
+        self.loaded()
+        self.vm.ResetInventory.side_effect = RuntimeError
+        self.open_shop()
+        self.open_shop()
+        self.vm.ResetInventory.assert_called_once()
+        self.original()
+        self.assertFalse(self.guard._frames)
+
+    def test_expired_and_wrong_map_references_never_reach_a_vendor(self):
+        self.loaded()
+        with patch.object(vendors,"monotonic",return_value=1.) as clock:
+            self.early()
+            clock.return_value += 61
+            self.service()
+            self.early()
+            self.vm.WorldInfo = Actor()
+            clock.return_value += 1
+            self.service()
+            self.assertFalse(self.guard.pending(99.))
+            self.vm.ResetInventory.assert_not_called()

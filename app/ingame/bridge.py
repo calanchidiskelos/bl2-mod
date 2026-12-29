@@ -30,7 +30,8 @@ _CLONE = "WillowGame.WillowPlayerController:CloneAndGiveToCoopPawns"
 _TRAVEL = "WillowGame.WillowGameInfo:"
 _TRAVEL_EVENTS = ("CheckMapChangeConditions","InitiateTravel","TravelCountdown")
 _TRAVEL_METHODS = frozenset(_TRAVEL+name for name in _TRAVEL_EVENTS)
-_REFILL = ("WillowGame.WillowVendingMachine:GenerateInventory",
+_SHOP_STAGE = "WillowGame.WillowInteractiveObject:SetGameStage"
+_REFILL = (_SHOP_STAGE,"WillowGame.WillowVendingMachine:GenerateInventory",
            "WillowGame.WillowVendingMachine:ResetInventory")
 _MOVES = ("Engine.PlayerController:ServerMove","Engine.PlayerController:DualServerMove",
           "WillowGame.WillowPlayerController:ShortServerMove")
@@ -310,6 +311,7 @@ class Bridge:
             self._travel_hooks(event)
         for event in _REFILL:
             self._vendor_hooks(event)
+        self._bind("WillowGame.WillowInteractiveObject:UseObject",self._vendor_open,required=False)
         early = self._bind("WillowGame.WillowPlayerController:ServerInitClientFlags",
                            self._joined,required=False)
         late = self._bind("WillowGame.WillowCoopGameInfo:PostLogin",
@@ -337,18 +339,32 @@ class Bridge:
 
     def _vendor_hooks(self,event):
         paired = False
+        entered = []
         def finish(vm,args):
-            if paired:
+            if paired and entered and entered.pop():
                 note = self.vendors.end()
                 if note:
-                    self.log.warning("BL2 Mod | "+note)
+                    log = self.log.warning if "sospeso" in note else self.log.info
+                    log("BL2 Mod | "+note)
         def begin(vm,args):
+            # An unrelated interactive object can be nested in a vendor event.
+            # A destroyed actor must not be dereferenced just to restore a frame.
+            entered.append(False)
+            if event==_SHOP_STAGE and vm.Class.Name!="WillowVendingMachine":
+                return
             rules = self.runtime.vendor_rules()
             note = self.vendors.begin(vm,self._pc,self.sdk,rules)
+            entered[-1] = True
             if note:
                 self.log.info("BL2 Mod | "+note)
         if self._bind(event,finish,post=True,required=False,ident="shop_end"):
             paired = self._bind(event,begin,required=False,ident="shop_begin")
+
+    def _vendor_open(self,vm,args):
+        if vm.Class.Name=="WillowVendingMachine":
+            note = self.vendors.opening(vm,args.User,self._pc,self.sdk,self.runtime.vendor_rules())
+            if note:
+                self.log.info("BL2 Mod | "+note)
 
     def _travel_hooks(self,event):
         def finish(game,args):
@@ -1119,6 +1135,11 @@ class Bridge:
         if not (self.controls.opened or self.menu.visible or self.target or self.pending):
             call("dialog",self.runtime.service_dialog_skip,self._pc)
             mark = self._frames.section(mark,"dialoghi")
+            if self.vendors.pending(now):
+                note = call("vendors",self.vendors.service,self._pc,self.sdk,self.runtime.vendor_rules())
+                if note:
+                    self.log.info("BL2 Mod | "+note)
+                mark = self._frames.section(mark,"distributori")
             # Yield one service turn at most. Never defer chat, revives,
             # team changes, travel or the native pickup callbacks.
             limit = (3_500_000,2_500_000,1_500_000)[self._frames.pacing.loot_level]

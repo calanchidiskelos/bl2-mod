@@ -103,12 +103,17 @@ class RuntimeTest(unittest.TestCase):
         self.received = []
 
     def test_vendor_rules_require_host_and_current_loot_session(self):
-        self.app._role = "host"
+        self.host()
         self.core.farm_active = True
-        self.app._drop_rules = ("session",2,(),frozenset())
+        self.core.vendor_rules = rules = ((1,2,3,4),2,frozenset(),frozenset({5}))
+        self.send("status")
+        self.assertIsNone(self.app._active_drops())
         self.assertIsNone(self.app.vendor_rules())
         with patch.object(self.app,"_hosting",SimpleNamespace(waiting_until=0)):
-            self.assertIs(self.app.vendor_rules(),self.app._drop_rules)
+            self.assertIs(self.app.vendor_rules(),rules)
+            for busy in ("farm","repair_farm"):
+                with patch.object(self.app,"_busy",busy):
+                    self.assertIsNone(self.app.vendor_rules())
             self.app._hosting.waiting_until = 1.
             self.assertIsNone(self.app.vendor_rules())
             self.app._hosting.waiting_until = 0
@@ -117,6 +122,23 @@ class RuntimeTest(unittest.TestCase):
             self.core.farm_active = True
             self.app._interrupt.set()
             self.assertIsNone(self.app.vendor_rules())
+
+    def test_vendor_snapshot_is_replaced_on_map_change_and_revoked_for_guest(self):
+        self.host()
+        self.core.farm_active = True
+        self.core.enemy_drop_rules = ((1,2,3,4),2,frozenset({"money"}),frozenset({5}))
+        self.send("status")
+        with patch.object(self.app,"_hosting",SimpleNamespace(waiting_until=0)):
+            self.assertIs(self.app.vendor_rules(),self.core.enemy_drop_rules)
+        self.core.enemy_drop_rules = None
+        self.core.vendor_rules = ((1,6,3,7),2,frozenset(),frozenset({8}))
+        self.send("status")
+        with patch.object(self.app,"_hosting",SimpleNamespace(waiting_until=0)):
+            self.assertIs(self.app.vendor_rules(),self.core.vendor_rules)
+            self.assertIsNone(self.app._active_drops())
+        self.info.return_value = ("guest","Maya")
+        self.send("status")
+        self.assertIsNone(self.app._vendor_rules)
 
     def test_monitor_diagnostics_order_and_inactive_enemies(self):
         self.assertEqual(self.app.diagnostics(),(0,)*6)

@@ -1,6 +1,8 @@
 """Server-only equipment selection during a standard cash vendor's native refill."""
 from copy import copy
+from math import isfinite
 from random import choice
+from time import monotonic
 
 from . import shop_pools
 from .session_tools import connections_ready
@@ -25,6 +27,8 @@ _STOCK = (
           for tier in ("01_Common","02_Uncommon")),
 )
 _LABELS = ("armi","granate","scudi e mod di classe")
+_GEAR = (("WillowWeapon",),("WillowGrenadeMod",),("WillowShield","WillowClassMod"))
+_MAX_SHOPS = 64
 
 
 def _require(ok):
@@ -101,12 +105,71 @@ def _get(vm,i,j):
     return vm.Loot[i].ItemAttachments[j]
 
 
+def _inventory(vm,kind):
+    """Measure real merchandise, not the selected pools. Never count supplies or buybacks."""
+    entries = vm.ShopInventory
+    _require(0<len(entries)<=30)
+    count = low = 0
+    gap = False
+    for item in entries:
+        if item is None:
+            gap = True
+            continue
+        _require(not gap)  # A hole before live stock may indicate a purchase.
+        if item.Class.Name=="WillowUsableItem":
+            continue
+        _require(item.Class.Name in _GEAR[kind] and not item.bDeleteMe
+                 and type(item.RarityLevel) is int and item.RarityLevel>0)
+        count += 1
+        low += item.RarityLevel<3
+    offer = vm.FeaturedItem
+    # A sold or not-yet-created featured item is never permission to refill.
+    _require(count and offer is not None and not offer.bDeleteMe and offer.Class.Name in _GEAR[kind]
+             and type(offer.RarityLevel) is int and offer.RarityLevel>0)
+    return count,low,offer.RarityLevel
+
+
+def _ready(pc,vm,user):
+    # BL2 keeps buybacks on the player, outside ShopInventory. Also refuse
+    # non-empty machine buybacks if another provider exposes such a list.
+    if (pc.WorldInfo.NetMode!=2 or vm.bDeleteMe or getattr(vm,"BuyBackInventory",None)
+            or pc.IsLoadingMoviePlaying() or pc.IsPaused()):
+        return False
+    found = user is None
+    for pri in pc.WorldInfo.GRI.PRIArray:
+        owner = pri.Owner
+        if (pri.bDeleteMe or pri.bIsSaving or not pri.bSaveGameLoaded or pri.bGFxMenuOpen
+                or owner is None or owner.bDeleteMe or owner.WorldInfo!=pc.WorldInfo
+                or owner.bReturningToMenu or getattr(owner,"bIsShopping",False)
+                or getattr(owner,"bIsTrading",False)
+                or getattr(owner,"bUsingVendingMachine",False)
+                or getattr(owner,"CurrentThirdPersonMovie",None) is not None):
+            return False
+        if user is not None and owner.Pawn==user and user.Controller==owner and not user.bDeleteMe:
+            found = True
+    return found
+
+
+def _stamp(vm):
+    value = vm.LastInventoryResetTime
+    _require(type(value) in (float,int) and isfinite(value) and value>=0)
+    return value
+
+
+def _identity(vm):
+    return (vm.FeaturedItem._get_address(),
+            tuple(item._get_address() if item is not None else 0 for item in vm.ShopInventory))
+
+
 class Vendors:
-    """One frame per synchronous pre/post pair. No actor scans or refill requests."""
+    """One frame per synchronous pair. Observe startup via weak refs, never scan actors."""
     def __init__(self):
         self._frames = []
         self._suspended = False
         self._reported = set()
+        self._waiting = {}
+        self._visited = {}
+        self._next = 0.
 
     def _note(self,kind,text):
         if (kind,text) not in self._reported:
@@ -116,14 +179,16 @@ class Vendors:
     def begin(self,vm,get_pc,sdk,rules):
         frame = []
         self._frames.append(frame)
-        if self._suspended or not rules or len(self._frames)>1:
+        if self._suspended or len(self._frames)>1:
             return  # ResetInventory may call GenerateInventory itself.
         kind = None
         try:
+            if not rules:
+                return self._defer(vm,sdk)
             pc = get_pc()
             kind = _kind(vm,pc,rules)
             if kind is None:
-                return
+                return self._defer(vm,sdk)
             stock,offer = _slots(vm,kind)
             _require(all(p._get_address() not in rules[3] for _,_,p in (stock,offer)))
             categories = _MODELS[kind][3]
@@ -156,6 +221,120 @@ class Vendors:
                 return "Distributori · ripristino non confermato. Filtro sospeso."
             if kind is not None:
                 return self._note(kind,"configurazione non verificata. Assortimento originale.")
+            return self._defer(vm,sdk)
+
+    def _defer(self,vm,sdk):
+        # The map normally builds its shops before the host profile is ready.
+        try:
+            if (vm.Class.Name!="WillowVendingMachine" or vm.bDeleteMe or vm.FormOfCurrency!=0
+                    or vm.ShopType not in (0,1,2) or len(self._waiting)>=_MAX_SHOPS):
+                return
+            key = vm._get_address()
+            if key and key not in self._waiting:
+                self._waiting[key] = sdk.weak(vm),monotonic()+60.
+                return self._note(vm.ShopType,"controllo rinviato fino al caricamento della mappa")
+        except Exception:
+            return
+
+    def pending(self,now):
+        return bool(self._waiting and not self._suspended and not self._frames and now>=self._next)
+
+    def service(self,get_pc,sdk,rules):
+        # At most one vendor per pass. Do not hold a UObject across frames.
+        now = monotonic()
+        if not self.pending(now):
+            return
+        self._next = now+.5
+        key = next(iter(self._waiting))
+        weak,deadline = self._waiting.pop(key)
+        if now>=deadline:
+            return
+        try:
+            vm = weak()
+            if vm is None or vm.bDeleteMe or vm._get_address()!=key:
+                return
+            if not rules:
+                self._waiting[key] = weak,deadline
+                return
+            pc = get_pc()
+            if vm.WorldInfo!=pc.WorldInfo:
+                return
+            if _kind(vm,pc,rules) is None or not _ready(pc,vm,None):
+                self._waiting[key] = weak,deadline
+                return
+            try:
+                _inventory(vm,vm.ShopType)
+            except Exception:
+                self._waiting[key] = weak,deadline
+                return
+            return self._check(vm,None,get_pc,sdk,rules)
+        except Exception:
+            return  # A first use can still check a machine that was not initialized.
+
+    def opening(self,vm,user,get_pc,sdk,rules):
+        """Only before the native UseObject. Never block the purchase UI."""
+        if user is not None:
+            return self._check(vm,user,get_pc,sdk,rules)
+
+    def _check(self,vm,user,get_pc,sdk,rules):
+        if self._suspended:
+            return
+        kind = None
+        try:
+            key = vm._get_address()
+            self._waiting.pop(key,None)
+            stamp = _stamp(vm)
+            old = self._visited.get(key)
+            if old and old[0]()==vm and old[1]==stamp:
+                return
+            if len(self._visited)>=_MAX_SHOPS:
+                self._visited = {k:v for k,v in self._visited.items() if v[0]() is not None}
+            if not key or len(self._visited)>=_MAX_SHOPS:
+                return
+            ref = sdk.weak(vm)
+            _require(ref()==vm)
+            # Even an unfiltered first use ends our right to refresh this stock.
+            # Reopening, paying, buying back or respawning must never reroll it.
+            if user is not None:
+                self._visited[key] = ref,stamp
+            if not rules or self._frames:
+                return
+            pc = get_pc()
+            kind = _kind(vm,pc,rules)
+            if kind is None or not _ready(pc,vm,user):
+                return
+            count,low,daily = _inventory(vm,kind)
+            self._visited[key] = ref,stamp
+            if not low and shop_pools.legendary(vm.FeaturedItem):
+                return self._result(vm,kind)
+            before = _identity(vm)
+            self.begin(vm,get_pc,sdk,rules)
+            try:
+                # Require both substitutions before a corrective native refill.
+                # The engine owns normal renewals, prices, stock and replication.
+                if (len(self._frames[-1])!=2 or ref()!=vm or _stamp(vm)!=stamp
+                        or _kind(vm,get_pc(),rules)!=kind or not _ready(pc,vm,user)
+                        or _inventory(vm,kind)!=(count,low,daily) or _identity(vm)!=before):
+                    return self._note(kind,"rinnovo iniziale non sicuro. Merce invariata.")
+                vm.ResetInventory()
+            finally:
+                result = self.end()
+                if ref()==vm and not vm.bDeleteMe:
+                    self._visited[key] = ref,_stamp(vm)
+            if self._suspended:
+                return "Distributori · ripristino non confermato. Filtro sospeso."
+            return result
+        except Exception:
+            if kind is not None:
+                return self._note(kind,"controllo della merce non confermato")
+
+    def _result(self,vm,kind):
+        try:
+            count,low,daily = _inventory(vm,kind)
+            result = "leggendaria" if shop_pools.legendary(vm.FeaturedItem) else f"rarità {daily} non confermata"
+            return self._note(kind,f"merce verificata · dal blu {count-low}/{count} · offerta {result}")
+        except Exception:
+            return self._note(kind,"merce non ancora verificabile")
 
     def _restore(self,frame):
         while frame:
@@ -173,10 +352,19 @@ class Vendors:
     def end(self):
         if self._frames:
             active = not self._suspended
-            self._restore(self._frames.pop())
+            frame = self._frames.pop()
+            vm = frame[0][0] if frame else None
+            self._restore(frame)
             if active and self._suspended:
                 return "Distributori · ripristino non confermato. Filtro sospeso."
+            if vm is not None and not self._frames and not self._suspended:
+                try:
+                    return self._result(vm,vm.ShopType)
+                except Exception:
+                    pass
 
     def close(self):
         while self._frames:
             self.end()
+        self._waiting.clear()
+        self._visited.clear()

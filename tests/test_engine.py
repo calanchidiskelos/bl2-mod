@@ -122,6 +122,26 @@ class EngineTests(unittest.TestCase):
         self.farm(self.steam,None)
         self.assertIsNone(c.enemy_drop_rules)
 
+    def test_vendor_rules_keep_mission_exclusions_without_ordinary_money_lists(self):
+        c = self.coordinator
+        self.assertIsNone(c.vendor_rules)
+        self.farm(self.steam,self.choice)
+        loot = self.mods["loot"]
+        loot._player,loot._quantity = (1,2,3),2
+        guard = loot._guard = SimpleNamespace(level=12,blocked=frozenset({10}),sources=((11,),))
+        for money in ([],[SimpleNamespace(table=i,name=str(i)) for i in (10,11)]):
+            with self.subTest(money=money):
+                loot._money = money
+                self.assertIsNone(c.enemy_drop_rules)
+                self.assertEqual(c.vendor_rules,((1,2,3,12),2,frozenset(),frozenset({10,11})))
+        for obj,key,value in ((c,"_load_until",1.),(c,"_choice",engine.FarmSettings(randomize=False)),
+                              (loot,"_player",(1,4,3)),(loot,"active",False),
+                              (loot,"_guard",None),(guard,"level",13)):
+            with self.subTest(field=key),patch.object(obj,key,value):
+                self.assertIsNone(c.vendor_rules)
+        self.farm(self.steam,None)
+        self.assertIsNone(c.vendor_rules)
+
     def test_read_and_passive_poll_never_activate_anything(self):
         self.read.return_value = self.choice
         self.assertEqual(engine.read_farm(), self.choice)

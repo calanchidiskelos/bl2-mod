@@ -136,20 +136,30 @@ class Engine:
             return (*session[2],zone[0])
         return None
 
-    @property
-    def enemy_drop_rules(self):
-        """Publish only a checked host, level, multiplier and standard list names."""
+    def _loot_rules(self, *, vendor):
+        """Verify the same character, map and mission exclusions for both consumers."""
         session,zone,choice = self._farm_session,self._zone,self._choice
         loot = self._mods["loot"]
         if (session and zone and self._load_until is None and choice and choice.randomize
                 and loot.active and loot._player==session[2] and loot._guard
-                and loot._guard.level==zone[0] and loot._money):
+                and loot._guard.level==zone[0] and (vendor or loot._money)):
             guard = loot._guard
             blocked = guard.blocked.union(row[0] for row in guard.sources)
-            names = frozenset(source.name for source in loot._money if source.table not in blocked)
-            if names:
+            names = (frozenset() if vendor else
+                     frozenset(source.name for source in loot._money if source.table not in blocked))
+            if vendor or names:
                 return (*session[2],zone[0]),loot._quantity,names,blocked
         return None
+
+    @property
+    def enemy_drop_rules(self):
+        """Enemy draws require at least one verified ordinary resource list."""
+        return self._loot_rules(vendor=False)
+
+    @property
+    def vendor_rules(self):
+        """Shop stock is independent of the map's enemy resource lists."""
+        return self._loot_rules(vendor=True)
 
     @property
     def active(self):

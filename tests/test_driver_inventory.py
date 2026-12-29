@@ -22,6 +22,7 @@ _LIST = "WillowGame.WillowScrollingList:"
 _TITLE = "WillowGame.WillowGFxMoviePressStart:"
 _PICKUP = "WillowGame.WillowPlayerController:PickupPickupable"
 _DAMAGE = "WillowGame.WillowAIPawn:TakeDamage"
+_INTERACTIVE = "WillowGame.WillowInteractiveObject:"
 
 
 class Driver:
@@ -87,10 +88,10 @@ class DriverInventoryTests(unittest.TestCase):
         rows = diagnostic.inventory()
         self.assertIsInstance(rows, tuple)
         self.assertEqual(rows, diagnostic.inventory())
-        self.assertEqual(len(rows), 61)
-        self.assertEqual(len(set(rows)), 61)
-        self.assertEqual(len({name for name, _, _ in rows}), 52)
-        self.assertEqual(Counter(p for _, p, _ in rows), {"PRE": 35, "POST": 17, "POST_UNCONDITIONAL": 9})
+        self.assertEqual(len(rows), 64)
+        self.assertEqual(len(set(rows)), 64)
+        self.assertEqual(len({name for name, _, _ in rows}), 54)
+        self.assertEqual(Counter(p for _, p, _ in rows), {"PRE": 37, "POST": 17, "POST_UNCONDITIONAL": 10})
         self.assertTrue(all(type(name) is str and ":" in name and ident.startswith("bl2_mod.")
                             for name, _, ident in rows))
         self.assertEqual({(n, p) for n, p, _ in rows if n.startswith((_LIST, _TITLE))}, {
@@ -101,6 +102,7 @@ class DriverInventoryTests(unittest.TestCase):
                          [("POST", "bl2_mod._frame")])
         self.assertEqual([(p, ident) for n, p, ident in rows if n == _DAMAGE],
                          [("POST_UNCONDITIONAL", "bl2_mod._after_damage"), ("PRE", "bl2_mod._before_damage")])
+        self.assertEqual([p for n, p, _ in rows if n == _INTERACTIVE+"UseObject"], ["PRE"])
         self.assertNotIn("bl2", {name for name, _, _ in rows})
         self.assertNotIn("host.roster", {name for name, _, _ in rows})
 
@@ -110,6 +112,7 @@ class DriverInventoryTests(unittest.TestCase):
         self.assertEqual(paired, {
             _PICKUP, _DAMAGE, "WillowGame.WillowPlayerController:CloneAndGiveToCoopPawns",
             "WillowGame.WillowVendingMachine:GenerateInventory","WillowGame.WillowVendingMachine:ResetInventory",
+            _INTERACTIVE+"SetGameStage",
             "WillowGame.WillowPawn:DropLootOnDeath", "WillowGame.WillowGameInfo:TravelCountdown",
             "WillowGame.WillowGameInfo:CheckMapChangeConditions", "WillowGame.WillowGameInfo:InitiateTravel"})
         for name in paired:
@@ -124,6 +127,7 @@ class DriverInventoryTests(unittest.TestCase):
             "WillowGame.FastTravelStationGFxMovie": "extActivate",
             "Engine.PlayerController": "PlayerTick ServerSay ServerTeamSay ServerMove DualServerMove",
             "WillowGame.WillowVendingMachine": "GenerateInventory ResetInventory",
+            "WillowGame.WillowInteractiveObject": "UseObject SetGameStage",
             "Engine.GameInfo": "Broadcast BroadcastTeam",
             "Engine.BroadcastHandler": "BroadcastText",
             "WillowGame.WillowPlayerController": (
@@ -143,8 +147,8 @@ class DriverInventoryTests(unittest.TestCase):
 
     def test_driver_registers_manifest_exercises_all_phases_and_releases_everything(self):
         result = diagnostic.driver_test(self.driver)
-        self.assertEqual(json.loads(json.dumps(result)), dict(handlers=61, events=52, commands=1,
-                                                               pre=35, post=17, post_unconditional=9))
+        self.assertEqual(json.loads(json.dumps(result)), dict(handlers=64, events=54, commands=1,
+                                                               pre=37, post=17, post_unconditional=10))
         self.assertEqual(tuple((n, p.name, i) for n, p, i in self.driver.watched), diagnostic.inventory())
         self.assertEqual(self.driver.invoked, [("bl2", "bl2 stato", 3)])
         self.assertEqual(self.driver.released, ["bl2"])
@@ -158,7 +162,7 @@ class DriverInventoryTests(unittest.TestCase):
 
     def test_legacy_replay_keeps_its_original_scope(self):
         result = diagnostic.self_test()
-        self.assertEqual(result["handlers"], 55)
+        self.assertEqual(result["handlers"], 58)
         self.assertEqual(result["simulated"], ["ServerSay", "ServerTeamSay", "F8", "PostBeginPlay", "TakeDamage"])
         self.assertEqual(result["preset"], list(diagnostic._PLAN))
 

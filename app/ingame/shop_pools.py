@@ -105,6 +105,13 @@ def _grenades(tier,grade):
 _POOLS = {kind:tuple(tuple(build(*tier)) for tier in _TIERS) for kind,build in (
     ("weapon",_weapons),("shield",_shields),("classmod",_classmods),("grenade",_grenades))}
 _FAMILY = {gun[0]:i for i,gun in enumerate(_GUNS)}
+_LEGENDARY = frozenset(path.casefold() for tiers in _POOLS.values()
+                       for spec in tiers[2] for path,_ in spec.rows)
+
+
+def legendary(item):
+    """The engine's numeric rarity varies even within the same colour."""
+    return item.DefinitionData.BalanceDefinition._path_name().casefold() in _LEGENDARY
 
 
 def _path(obj,cls):

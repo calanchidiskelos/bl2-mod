@@ -338,6 +338,35 @@ class BridgeTests(unittest.TestCase):
             self.assertIsNone(pairs[0][1](vm,None))
         self.assertEqual(self.ui.vendors.end.call_count,2)
 
+    def test_shop_stage_skips_other_objects_and_unwinds_even_after_actor_is_gone(self):
+        self.ui.vendors = Mock()
+        self.ui.vendors.begin.return_value = self.ui.vendors.end.return_value = None
+        pairs = [(phase,handler) for (name,phase,_,handler),_ in self.driver.watch.call_args_list
+                 if name=="WillowGame.WillowInteractiveObject:SetGameStage"]
+        (phase,finish),(_,begin) = pairs
+        self.assertEqual(phase,self.phase.POST_UNCONDITIONAL)
+        vm = Record(Class=Record(Name="WillowVendingMachine"))
+        other = Record(Class=Record(Name="WillowInteractiveObject"))
+        begin(vm,None)
+        begin(other,None)
+        finish(other,None)
+        self.ui.vendors.end.assert_not_called()
+        self.ui.vendors.begin.assert_called_once_with(vm,self.ui._pc,self.sdk,self.runtime.vendor_rules())
+        del vm.Class
+        finish(vm,None)
+        self.ui.vendors.end.assert_called_once()
+
+    def test_first_use_only_observes_a_vending_machine_and_never_blocks_native_ui(self):
+        self.ui.vendors = Mock()
+        self.ui.vendors.opening.return_value = "Controllo merce"
+        use = self.events["WillowGame.WillowInteractiveObject:UseObject"]
+        vm = Record(Class=Record(Name="WillowVendingMachine"))
+        actor = Record(Class=Record(Name="Quest"))
+        self.assertIsNone(use(actor,None))
+        self.ui.vendors.opening.assert_not_called()
+        self.assertIsNone(use(vm,Record(User=self.pc)))
+        self.ui.vendors.opening.assert_called_once_with(vm,self.pc,self.ui._pc,self.sdk,self.runtime.vendor_rules())
+
     def test_pickup_uses_unconditional_cleanup_and_does_not_block_bl2(self):
         calls = [(phase,handler) for (name,phase,_,handler),_ in self.driver.watch.call_args_list
                  if name=="WillowGame.WillowPlayerController:PickupPickupable"]

@@ -1,6 +1,10 @@
-# BL2 Mod Server 0.10.5 · ramo sperimentale
+# BL2 Mod Server 0.10.6 · ramo sperimentale
 
 Menu interno sperimentale per **Borderlands 2 su Steam, Windows, build 9218157**. Il profilo del Monitor riguarda il PC host. In cooperativa gli ospiti possono entrare senza installare il Monitor.
+
+## 0.10.6 · Primo assortimento dei distributori
+
+Il controllo del primo assortimento riguarda i tre distributori standard in denaro. Marcus vende armi, il distributore di munizioni vende anche mod granata e quello di cure vende anche scudi e mod di classe. Il filtro dell’equipaggiamento funziona anche nelle mappe senza tabelle di denaro utilizzabili dai nemici. Restano le protezioni per missioni, cambi di mappa e acquisti in corso.
 
 ## 0.10.5 · Rinforzi, bottino e viaggio in cooperativa
 
@@ -359,7 +363,7 @@ Il 100% indica un tentativo. Se la tabella della rarità richiesta manca, è pro
 
 **Distributori.** Con Host permanente e Nemici e bottino attivi, la mod riconosce i distributori standard in denaro di armi, munizioni e cure. Durante il rinnovo di BL2 richiede equipaggiamento dal blu in su e un oggetto del giorno leggendario della categoria del negozio. Il selettore ordinario preferisce il ramo blu nel 65% delle scelte e il viola nel 35%, se disponibili. Il colore effettivo dipende dalla generazione del gioco. Il distributore di cure può offrire scudi o mod di classe, quello di munizioni mod granata. La mod conserva quantità e formule dei prezzi del gioco. Lascia intatti munizioni, cure, potenziamenti, riacquisti, vendite già concluse e negozi a valuta speciale.
 
-La mod sostituisce temporaneamente i riferimenti del singolo distributore durante la generazione. Non riscrive le tabelle globali e non forza un rinnovo. Se manca un ramo sicuro o la sessione è in caricamento, BL2 può mantenere l’assortimento o l’offerta originali. Il registro dell’host indica quali selettori ha potuto usare.
+La mod cambia temporaneamente le tabelle del singolo distributore durante la generazione. Quando BL2 prepara la merce prima del profilo Server, la mod controlla un distributore alla volta dopo il caricamento e verifica anche la prima apertura. Se trova equipaggiamento sotto il blu o un’offerta fuori dal catalogo leggendario, può chiedere un solo rinnovo correttivo a BL2 per quell’assortimento. Dopo il primo accesso lo stesso assortimento resta invariato fino al rinnovo del gioco. Se mancano tabelle verificate, la merce è incompleta o un giocatore sta già usando il negozio, BL2 può mantenere la merce originaria. Il registro `unrealsdk.log` riporta il numero di articoli dal blu in su e il controllo dell’offerta, separatamente per categoria.
 
 **Quando mancano i dati di salute.** Se manca la mediana e il nemico non ha ottenuto un tiro indipendente, la mod usa la categoria riconosciuta anche quando la salute è illeggibile. I comuni con equipaggiamento hanno un tiro extra al 15% diviso per il moltiplicatore del gruppo. Élite e Badass hanno il 15%, i Super il 30% e gli Ultimate il 45%. Per il Marauder Elite privo del tiro generale, la mod combina due opportunità del 15% in un unico 27,75%.
 

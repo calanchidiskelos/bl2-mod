@@ -29,6 +29,7 @@ _EVENT_OWNERS = frozenset("""
     WillowGame.WillowAIPawn WillowGame.WillowPawn WillowGame.WillowGameInfo
     WillowGame.WillowCoopGameInfo WillowGame.WillowScrollingList
     WillowGame.WillowGFxMoviePressStart WillowGame.WillowVendingMachine
+    WillowGame.WillowInteractiveObject
 """.split())
 _EVENT_ERROR = "Elenco degli eventi di BL2 non valido."
 # Only follow a reflected SuperField when *both* ends are expected API 1

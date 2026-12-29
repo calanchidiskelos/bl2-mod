@@ -12,7 +12,9 @@ Per usare il driver nativo sul server estrai il contenuto dello ZIP in `%LOCALAP
 
 **Collegamento.cmd** confronta il gruppo con il profilo di quattro ospiti e un host separato. Verifica in sola lettura le dichiarazioni delle funzioni previste e segnala quelle che non ha potuto confermare. Le classi non caricate, i metodi ereditati e le differenze fra versioni possono impedire la verifica. Per il risultato in JSON usa `--native-check --json`. Il codice di uscita riguarda lo stato del gruppo e l’esito della lettura. Non misura la consegna degli eventi di gioco.
 
-La console 0.3.0 conserva il proprio archivio di prova della 0.9.2. Il server 0.9.3 usa la stessa DLL verificata e aggiunge quattro registrazioni per il controllo di Second Wind. L’anteprima 0.9.10 aggiunge due osservatori facoltativi di `WillowAIPawn:TakeDamage`. Con la 0.10.5 l’inventario offline del server comprende 61 registrazioni su 52 eventi e il comando interno. Le sette nuove registrazioni coprono tre notifiche di movimento e due coppie di controlli sul rinnovo dei distributori.
+La console 0.3.0 conserva il proprio archivio di prova della 0.9.2. Il server 0.9.3 usa la stessa DLL verificata e aggiunge quattro registrazioni per il controllo di Second Wind. L’anteprima 0.9.10 aggiunge due osservatori facoltativi di `WillowAIPawn:TakeDamage`. La 0.10.5 aggiunge tre notifiche di movimento e due coppie di controlli sul rinnovo dei distributori.
+
+L’inventario offline aggiornato del server comprende 64 registrazioni su 54 eventi e il comando interno. Per i distributori, oltre a `GenerateInventory` e `ResetInventory`, il server osserva `WillowInteractiveObject:UseObject` prima dell’uso e `WillowInteractiveObject:SetGameStage` prima e dopo l’assegnazione del livello. Il controllo finale di `SetGameStage` viene eseguito anche se la chiamata viene bloccata.
 
 **Verifica.cmd** esegue anche una prova del driver con 48 registrazioni, incluso il menu di avvio, e il comando `bl2`. I dati della prova sono simulati. Il registro del gioco conferma quali registrazioni siano accettate nella sessione reale.
 

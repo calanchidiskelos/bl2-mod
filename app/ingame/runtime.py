@@ -256,6 +256,7 @@ class Runtime:
         self._next_credit = {}
         self._enemy_drops = EnemyDrops(base=_FARM.loot,fixed=True)
         self._drop_rules = None
+        self._vendor_rules = None
         self._entry = None
         self._collect_for = None
         self._counter = 0
@@ -749,14 +750,18 @@ class Runtime:
         if self._dialog_skip and not (self._closing or self._stopping):
             self._dialog.tick(pc)
 
+    def _loot_ready(self):
+        return (not self._closing and not self._stopping and not self._interrupt.is_set()
+                and self._role in ("solo","host") and self._busy not in ("farm","repair_farm"))
+
     def _active_drops(self):
-        if (not self._closing and not self._stopping and not self._interrupt.is_set()
-                and self._role in ("solo","host") and self._busy not in ("farm","repair_farm")):
+        if self._loot_ready():
             return self._drop_rules
 
     def vendor_rules(self):
-        if self._hosting is not None and not self._hosting.waiting_until and self._core.farm_active:
-            return self._active_drops()
+        if (self._hosting is not None and not self._hosting.waiting_until
+                and self._core.farm_active and self._loot_ready()):
+            return self._vendor_rules
 
     def prepare_drops(self,pawn,get_pc,sdk):
         rules = self._active_drops()
@@ -836,6 +841,9 @@ class Runtime:
         ready = self._role in ("solo","host") and not (self._hosting and self._hosting.waiting_until)
         self._collect_for = c.collection_identity if ready else None
         self._drop_rules = getattr(c,"enemy_drop_rules",None) if ready else None
+        # Reuse the verified identity and exclusion set when already available.
+        # A map with no usable enemy lists can still have ordinary vendors.
+        self._vendor_rules = (self._drop_rules or getattr(c,"vendor_rules",None)) if ready else None
         report = report or c.report()
         m = c.mission_status
         hosting_note = self._hosting.note if self._hosting else ""
