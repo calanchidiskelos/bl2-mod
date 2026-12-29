@@ -1,6 +1,6 @@
 # Deathtrap
 
-Il Monitor 0.10.12 attiva Deathtrap quando in partita è presente Gaige, anche come ospite. Applica **salute ×5, danni base ×10 e volo ×1,3** in memoria, dalla prossima evocazione. Tutte le Gaige usano la stessa regolazione. Anche con quattro robot il moltiplicatore si applica una sola volta. Al cambio mappa il Monitor ricontrolla la configurazione. Se preferisci i valori originali, premi **F8 → 3** per disattivarlo per la sessione. Le impostazioni automatiche lasciano invariati il file di gioco e i salvataggi.
+Il Monitor 0.10.13 attiva Deathtrap quando in partita è presente Gaige, anche come ospite. Applica **salute ×5, danni base ×10 e volo ×1,3** in memoria, dalla prossima evocazione. Tutte le Gaige usano la stessa regolazione. Anche con quattro robot il moltiplicatore si applica una sola volta. Al cambio mappa il Monitor ricontrolla la configurazione. Se preferisci i valori originali, premi **F8 → 3** per disattivarlo per la sessione. Le impostazioni automatiche lasciano invariati il file di gioco e i salvataggi.
 
 ## Regolazione manuale
 

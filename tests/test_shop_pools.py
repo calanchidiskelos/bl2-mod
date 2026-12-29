@@ -47,6 +47,27 @@ def launcher(tier):
     return pool(_LAUNCHER+tier,[row(prefix+name,"WeaponBalanceDefinition",_WEIGHT) for name in models])
 
 
+def single():
+    return Obj(BaseValueConstant=1.,BaseValueScaleConstant=1.,BaseValueAttribute=None,
+               InitializationDefinition=None)
+
+
+def merchandise(kind,balance):
+    return asset(kind,"stock",DefinitionData=Obj(BalanceDefinition=balance))
+
+
+def snipers():
+    prefix = "GD_Weap_SniperRifles.A_Weapons.Sniper_"
+    makers = ("Dahl","Vladof","Maliwan","Jakobs","Hyperion")
+    rows = [row(prefix+maker+"_4_VeryRare","WeaponBalanceDefinition",_WEIGHT) for maker in makers]
+    rows += [row(prefix+maker+"_5_Alien","WeaponBalanceDefinition") for maker in makers if maker!="Jakobs"]
+    source = pool("GD_Itempools.WeaponPools.Pool_Weapons_SniperRifles_05_VeryRare",rows)
+    source.Quantity = single()
+    source.MinGameStageRequirement = 12
+    source.MaxGameStageRequirement = 80
+    return source
+
+
 class ShopPoolTests(unittest.TestCase):
     def setUp(self):
         self.pools = {}
@@ -122,14 +143,135 @@ class ShopPoolTests(unittest.TestCase):
         self.assertIs(shop.choose(self.sdk,"weapon",True),target)
 
     def test_purple_sniper_accepts_only_the_four_stock_alien_variants(self):
-        prefix = "GD_Weap_SniperRifles.A_Weapons.Sniper_"
-        makers = ("Dahl","Vladof","Maliwan","Jakobs","Hyperion")
-        rows = [row(prefix+maker+"_4_VeryRare","WeaponBalanceDefinition",_WEIGHT) for maker in makers]
-        rows += [row(prefix+maker+"_5_Alien","WeaponBalanceDefinition") for maker in makers if maker!="Jakobs"]
-        target = self.put(pool("GD_Itempools.WeaponPools.Pool_Weapons_SniperRifles_05_VeryRare",rows))
+        target = self.put(snipers())
         self.assertIs(shop.choose(self.sdk,"weapon",False),target)
-        rows[-1].InvBalanceDefinition.path = prefix+"Jakobs_5_Alien"
+        target.BalancedItems[-1].InvBalanceDefinition.path = "GD_Weap_SniperRifles.A_Weapons.Sniper_Jakobs_5_Alien"
         self.assertIsNone(shop.choose(self.sdk,"weapon",False))
+
+    def test_exact_stock_never_substitutes_another_colour_family_or_daily_offer(self):
+        blue = self.put(launcher("04_Rare"))
+        self.put(launcher("06_Legendary"))
+        for tier in ("purple","etech"):
+            self.assertIsNone(shop.choose(self.sdk,"weapon",False,tier=tier,family="Launchers"))
+        self.assertIsNone(shop.choose(self.sdk,"weapon",False,tier="blue",family="Pistols"))
+        self.assertIs(shop.choose(self.sdk,"weapon",False,tier="blue",family="Launchers"),blue)
+        self.assertEqual(self.sdk.find_object.call_count,4)
+        self.sdk.find_object.reset_mock()
+        self.draw.reset_mock()
+        for kind,daily,tier in (("weapon",True,"purple"),("weapon",False,"legendary"),
+                                ("weapon",False,[]),("weapon",False,"white"),
+                                ("classmod",False,"etech"),("grenade",False,"etech"),("shield",False,"etech")):
+            self.assertIsNone(shop.choose(self.sdk,kind,daily,tier=tier))
+        self.sdk.find_object.assert_not_called()
+        self.draw.assert_not_called()
+
+    def test_exact_etech_uses_only_the_six_resident_terminal_families(self):
+        # Independent inventories from the six native terminal E-Tech selectors.
+        cases = (("Pistols","Pistol","Pistol",("Bandit","Tediore","Dahl","Vladof","Maliwan","Hyperion")),
+                 ("AssaultRifles","AssaultRifle","AR",("Bandit","Dahl","Vladof")),
+                 ("SMG","SMG","SMG",("Bandit","Tediore","Dahl","Maliwan","Hyperion")),
+                 ("Shotguns","Shotgun","SG",("Bandit","Tediore","Hyperion")),
+                 ("SniperRifles","SniperRifles","Sniper",("Dahl","Vladof","Maliwan","Hyperion")),
+                 ("Launchers","Launchers","RL",("Bandit","Tediore","Vladof","Maliwan")))
+        self.sdk.construct_object = Mock()
+        for family,package,code,makers in cases:
+            with self.subTest(family=family):
+                path = "GD_Itempools.WeaponPools.Pool_Weapons_"+family+"_05_VeryRare_Alien"
+                prefix = f"GD_Weap_{package}.A_Weapons.{code}_"
+                rows = [row(prefix+m+"_5_Alien","WeaponBalanceDefinition",_WEIGHT) for m in makers]
+                target = self.put(pool(path,rows[::-1]))
+                target.Quantity = single()
+                def pick():
+                    return shop.choose(self.sdk,"weapon",False,family=family,tier="etech")
+                self.assertIs(pick(),target)
+                for item in rows:
+                    self.assertEqual(shop.grade(merchandise("WillowWeapon",item.InvBalanceDefinition)),"etech")
+                for obj,field,value in ((target,"BalancedItems",rows[1:]),
+                                        (rows[0],"ItmPoolDefinition",target),
+                                        (rows[0].Probability,"InitializationDefinition",None),
+                                        (rows[0].InvBalanceDefinition,"path",prefix+"Jakobs_5_Alien"),
+                                        (rows[0].InvBalanceDefinition,"path",prefix+"Bandit_4_VeryRare")):
+                    with patch.object(obj,field,value):
+                        self.assertIsNone(pick())
+        self.sdk.construct_object.assert_not_called()
+        self.assertTrue(all("_All_" not in c.args[1] for c in self.sdk.find_object.call_args_list))
+
+    def test_purple_sniper_splits_only_verified_rows_under_a_private_owner(self):
+        source = self.put(snipers())
+        source.BalancedItems.reverse()
+        original = list(source.BalancedItems)
+        owner = asset("WillowVendingMachine","vendor",bDeleteMe=False,ShopType=0)
+        private = pool("private",[])
+        private.Outer = owner
+        self.sdk.construct_object = Mock(return_value=private)
+        result = shop.choose(self.sdk,"weapon",False,tier="purple",family="SniperRifles",owner=owner)
+        self.assertIs(result,private)
+        self.sdk.construct_object.assert_called_once_with("ItemPoolDefinition",owner)
+        self.assertIsNot(private.Quantity,source.Quantity)
+        self.assertEqual(private.Quantity,single())
+        self.assertEqual((private.MinGameStageRequirement,private.MaxGameStageRequirement),(12,80))
+        self.assertEqual(source.BalancedItems,original)
+        self.assertEqual(len(private.BalancedItems),5)
+        for item,shared in zip(private.BalancedItems,original[4:]):
+            self.assertIsNot(item,shared)
+            self.assertIs(item.InvBalanceDefinition,shared.InvBalanceDefinition)
+            self.assertEqual(shop.grade(merchandise("WillowWeapon",item.InvBalanceDefinition)),"purple")
+
+    def test_exact_sniper_refuses_unverified_source_owner_and_reused_or_unsafe_objects(self):
+        source = self.put(snipers())
+        owner = asset("WillowVendingMachine","vendor",bDeleteMe=False,ShopType=0)
+        self.sdk.construct_object = Mock()
+        def pick(vm=owner):
+            return shop.choose(self.sdk,"weapon",False,tier="purple",family="SniperRifles",owner=vm)
+        self.assertIsNone(pick(None))
+        for obj,field,value in ((owner,"ShopType",1),(owner,"bDeleteMe",True),
+                                (owner.Class,"Name","WillowPlayerPawn"),
+                                (source.BalancedItems[-1].InvBalanceDefinition,"path","GD_Mission.Reward"),
+                                (source.Quantity,"BaseValueConstant",2.)):
+            with patch.object(obj,field,value):
+                self.assertIsNone(pick())
+        self.sdk.construct_object.assert_not_called()
+        wrong = pool("private",[])
+        wrong.Outer = Obj()
+        invalid = pool("unsafe",[])
+        invalid.bShopsHaveInfiniteQuantity = True
+        self.sdk.construct_object.side_effect = [None,source,wrong,invalid,ReferenceError]
+        for _ in range(5):
+            self.assertIsNone(pick())
+        self.assertFalse(wrong.BalancedItems)
+        self.assertEqual(len(source.BalancedItems),9)
+
+    def test_terminal_quantity_must_be_static_and_single_when_available(self):
+        for tier,featured in (("04_Rare",False),("06_Legendary",True)):
+            target = self.put(launcher(tier))
+            target.Quantity = single()
+            self.assertIs(shop.choose(self.sdk,"weapon",featured,family="Launchers"),target)
+            for field,value in (("BaseValueConstant",2),("BaseValueConstant",True),
+                                ("BaseValueScaleConstant",.5),("BaseValueAttribute",Obj()),
+                                ("InitializationDefinition",Obj())):
+                with patch.object(target.Quantity,field,value):
+                    self.assertIsNone(shop.choose(self.sdk,"weapon",featured,family="Launchers"))
+
+    def test_grade_uses_exact_paths_and_balance_types_even_for_unusual_shields_and_class_mods(self):
+        for kind,cls,path,expected in (
+                ("WillowShield","InventoryBalanceDefinition",_SHIELD_ITEM+"Nova_Acid_04_VeryRare","purple"),
+                ("WillowShield","InventoryBalanceDefinition",_SHIELD_ITEM+"Absorption_05_LegendaryShock","legendary"),
+                ("WillowClassMod","ClassModBalanceDefinition",
+                 "GD_Lilac_ClassMods.BalanceDefs.BalDef_ClassMod_Psycho_03_Rare","blue"),
+                ("WillowClassMod","ClassModBalanceDefinition",
+                 "GD_Tulip_ItemGrades.ClassMods.BalDef_ClassMod_Mechromancer_04_VeryRare","purple"),
+                ("WillowGrenadeMod","InventoryBalanceDefinition","GD_GrenadeMods.A_Item.GM_Mirv_4_VeryRare","purple"),
+                ("WillowWeapon","WeaponBalanceDefinition","GD_Weap_Launchers.A_Weapons.RL_Torgue_3_Rare","blue")):
+            with self.subTest(path=path):
+                balance = asset(cls,path.lower())
+                item = merchandise(kind,balance)
+                item.RarityLevel = 6
+                self.assertEqual(shop.grade(item),expected)
+                for obj,field,value in ((balance.Class,"Name","BalanceDefinition"),(item.Class,"Name","WillowUsableItem"),
+                                        (balance,"path",path+"_Quest"),(balance,"_get_address",lambda:0)):
+                    with patch.object(obj,field,value):
+                        self.assertIsNone(shop.grade(item))
+        self.assertIsNone(shop.grade(None))
 
     def test_shields_keep_native_flags_and_only_known_legendary_rows(self):
         blue = self.put(pool(_SHIELD+"Standard_04_Rare",[row(_SHIELD_ITEM+"Standard_03_Rare")],True))
@@ -154,6 +296,15 @@ class ShopPoolTests(unittest.TestCase):
         self.assertEqual(len(names),7)
         self.assertEqual(names[-1],standard.path)
         self.assertTrue(all(name.startswith(_SHIELD) and name.endswith("_06_Legendary") for name in names))
+
+    def test_exact_shield_checks_even_the_last_purple_candidate_without_downgrading(self):
+        self.put(pool(_SHIELD+"Standard_04_Rare",[row(_SHIELD_ITEM+"Standard_03_Rare")],True))
+        purple = self.put(pool(_SHIELD+"Standard_05_VeryRare",[row(_SHIELD_ITEM+"Standard_04_VeryRare")],True))
+        self.assertIs(shop.choose(self.sdk,"shield",False,tier="purple"),purple)
+        names = [c.args[1] for c in self.sdk.find_object.call_args_list]
+        self.assertEqual(len(names),15)
+        self.assertEqual(len(set(names)),15)
+        self.assertTrue(all(name.endswith("_05_VeryRare") for name in names))
 
     def test_named_class_mod_balances_and_weights(self):
         merc = row("GD_ItemGrades.ClassMods.BalDef_ClassMod_Mercenary_03_Rare",

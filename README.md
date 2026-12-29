@@ -1,18 +1,25 @@
-# BL2 Mod Server 0.10.12
+# BL2 Mod Server 0.10.13
 
 Il Monitor avvia una partita pubblica o riservata agli amici su **Borderlands 2 per Steam, Windows x64, build 9218157**. L’host occupa un posto separato e può accogliere fino a quattro ospiti. Gli ospiti entrano con il gioco normale e possono usare i comandi `!tp` in chat.
 
 ## Download per il PC host
 
-| File della [release 0.10.12](https://github.com/calanchidiskelos/bl2-mod/releases/tag/server-v0.10.12) | A cosa serve |
+| File della [release 0.10.13](https://github.com/calanchidiskelos/bl2-mod/releases/tag/server-v0.10.13) | A cosa serve |
 | --- | --- |
-| [BL2-Mod-Server-0.10.12.exe](https://github.com/calanchidiskelos/bl2-mod/releases/download/server-v0.10.12/BL2-Mod-Server-0.10.12.exe) | Installa la mod, avvia BL2 tramite Steam e monitora la partita. |
-| [Updater-Server.exe](https://github.com/calanchidiskelos/bl2-mod/releases/download/server-v0.10.12/Updater-Server.exe) | Verifica gli aggiornamenti e scarica il Monitor nella stessa cartella. |
-| [BL2-Indipendente-0.3.0.zip](https://github.com/calanchidiskelos/bl2-mod/releases/download/server-v0.10.12/BL2-Indipendente-0.3.0.zip) | Componente facoltativo con il driver nativo compatibile e la console di verifica. |
+| [BL2-Mod-Server-0.10.13.exe](https://github.com/calanchidiskelos/bl2-mod/releases/download/server-v0.10.13/BL2-Mod-Server-0.10.13.exe) | Installa la mod, avvia BL2 tramite Steam e monitora la partita. |
+| [Updater-Server.exe](https://github.com/calanchidiskelos/bl2-mod/releases/download/server-v0.10.13/Updater-Server.exe) | Verifica gli aggiornamenti e scarica il Monitor nella stessa cartella. |
+| [BL2-Indipendente-0.3.0.zip](https://github.com/calanchidiskelos/bl2-mod/releases/download/server-v0.10.13/BL2-Indipendente-0.3.0.zip) | Componente facoltativo con il driver nativo compatibile e la console di verifica. |
 
 Tieni i due EXE nella stessa cartella con i nomi originali. Se hai già un personaggio abbinato, segui la [procedura di aggiornamento](#aggiornare-il-monitor-da-github). Per una nuova installazione crea prima un salvataggio in BL2 e poi segui il [primo avvio](#primo-avvio-e-abbinamento).
 
-**Distributori** — il profilo controlla anche il primo assortimento dei tre negozi standard. Cerca armi, scudi, mod di classe e mod granata dal blu in su e un’offerta leggendaria. Se il negozio è già in uso o le tabelle non sono verificabili, conserva la merce del gioco. Le cure e le munizioni restano disponibili.
+**Distributori** — il profilo controlla anche il primo assortimento dei tre negozi standard. Riserva almeno il 40% degli equipaggiamenti ordinari al viola, con E-Tech a parte da Marcus e un’offerta leggendaria in ogni negozio. Se il negozio è già in uso o le tabelle non sono verificabili, conserva la merce del gioco. Le cure e le munizioni restano disponibili.
+
+## Novità della 0.10.13
+
+- I distributori standard di armi, munizioni e cure riservano almeno il **40% degli equipaggiamenti ordinari al viola**, arrotondato per eccesso in ogni negozio. Servono tre viola su sette oggetti oppure due su cinque.
+- Marcus riserva un posto separato alle **E-Tech** quando sono disponibili le tabelle compatibili. Il sorteggio comprende pistole, mitra, fucili d’assalto, fucili a pompa, fucili di precisione e lanciarazzi. Le E-Tech magenta non contano come viola.
+- L’**oggetto del giorno** resta una leggendaria della categoria del negozio. Il conteggio esclude l’offerta, le cure, le munizioni e i potenziamenti.
+- Il registro mostra quanti viola ed E-Tech ha effettivamente generato BL2. Se le tabelle necessarie mancano o il negozio ha già registrato un acquisto, la mod conserva la merce esistente.
 
 ## Novità della 0.10.12
 
@@ -135,7 +142,7 @@ Se il monitor sospende il profilo dopo un ripristino incerto, controlla **F8 →
 
 ### Aggiornare il monitor da GitHub
 
-1. Scarica [Updater-Server.exe](https://github.com/calanchidiskelos/bl2-mod/releases/download/server-v0.10.12/Updater-Server.exe) una volta sul PC host. Tienilo nella stessa cartella di **BL2-Mod-Server-0.10.12.exe** e conserva i nomi originali. Se manca il monitor, puoi scaricarlo anche da una cartella vuota con il solo updater.
+1. Scarica [Updater-Server.exe](https://github.com/calanchidiskelos/bl2-mod/releases/download/server-v0.10.13/Updater-Server.exe) una volta sul PC host. Tienilo nella stessa cartella di **BL2-Mod-Server-0.10.13.exe** e conserva i nomi originali. Se manca il monitor, puoi scaricarlo anche da una cartella vuota con il solo updater.
 2. Apri **Updater-Server.exe**. Il controllo usa il profilo GitHub CLI del PC host con accesso al repository privato. Per accedere, apri un nuovo terminale sul server e usa [gh auth login](https://cli.github.com/manual/gh_auth_login) con `gh auth login --hostname github.com --web`. In alternativa seleziona **Usa token temporaneo** e inserisci sul server un token GitHub fine-grained limitato a `calanchidiskelos/bl2-mod`, con **Contents** in sola lettura. Premi **Verifica**. L’updater tiene il token in memoria per questa operazione. Evita di condividere il token o di salvarlo nella cartella del programma.
 3. Confronta la versione locale con quella disponibile. **Aggiorna** scarica il nuovo monitor accanto al precedente, verifica dimensioni e SHA-256 e conserva gli altri file. Questo passaggio si può fare anche durante una partita. Il controllo parte solo quando apri l’updater o premi **Verifica**.
 4. Premi **Apri monitor** quando l’host è solo. Se stai passando da una versione precedente, prima usa **Salva ed esci** in BL2, chiudi il gioco e il vecchio Monitor. Se necessario, conferma **Aggiorna BL2 Mod** per aggiornare anche i file della mod in Steam. Il personaggio rimane abbinato. Quando compare **BL2 Mod verificato**, premi **Avvia host**.
@@ -269,7 +276,7 @@ I tiri dipendono dalle tabelle già caricate e convalidate. Sono possibili alter
 
 **Lanciarazzi come armi.** Nel profilo Server con ×2 fisso, il peso dei lanciarazzi è 40 nelle tabelle miste di armi bianche, verdi, blu e viola verificate e libere. Con le sei famiglie disponibili, la quota teorica è 40/435 (9,2%) prima del recupero per le serie senza lanciarazzi. Il profilo a moltiplicatore variabile conserva il peso 80. Le regole per le munizioni dei lanciarazzi restano separate.
 
-**Distributori.** Con Host permanente e Nemici e bottino attivi, la mod riconosce i distributori standard in denaro di armi, munizioni e cure. Durante il rinnovo di BL2 richiede equipaggiamento dal blu in su e un oggetto del giorno leggendario della categoria del negozio. Il selettore ordinario preferisce il ramo blu nel 65% delle scelte e il viola nel 35%, se disponibili. Il colore effettivo dipende dalla generazione del gioco. Il distributore di cure può offrire scudi o mod di classe, quello di munizioni mod granata. La mod conserva quantità e formule dei prezzi del gioco. Lascia intatti munizioni, cure, potenziamenti, riacquisti, vendite già concluse e negozi a valuta speciale.
+**Distributori.** Con Host permanente e Nemici e bottino attivi, la mod riconosce i distributori standard in denaro di armi, munizioni e cure. Durante il rinnovo di BL2 richiede equipaggiamento dal blu in su e un oggetto del giorno leggendario della categoria del negozio. Per ogni assortimento la mod riserva almeno il 40% degli equipaggiamenti ordinari al viola e arrotonda per eccesso. Da Marcus riserva anche un posto alle armi E-Tech delle sei famiglie compatibili se le tabelle sono disponibili. Verifica il colore dagli oggetti generati e conta separatamente viola e magenta. Il distributore di cure può offrire scudi o mod di classe, quello di munizioni mod granata. La mod conserva quantità e formule dei prezzi del gioco. Lascia intatti munizioni, cure, potenziamenti, riacquisti, vendite già concluse e negozi a valuta speciale.
 
 La mod cambia temporaneamente le tabelle del singolo distributore durante la generazione. Al cambio mappa la mod riutilizza l’indice del bottino per ritrovare anche i distributori del livello principale che BL2 ha già inizializzato. Verifica un distributore alla volta e ricontrolla alla prima apertura. Se le tabelle sono incomplete può riprovare fino a quattro volte sullo stesso assortimento intatto. Se trova equipaggiamento sotto il blu o un’offerta fuori dal catalogo leggendario, può chiedere un solo rinnovo correttivo a BL2 per quell’assortimento. Dopo il primo accesso lo stesso assortimento resta invariato fino al rinnovo del gioco. Se mancano tabelle verificate, la merce è incompleta o un giocatore sta già usando il negozio, BL2 può mantenere la merce originaria. Il registro `unrealsdk.log` riporta il numero di articoli dal blu in su e il controllo dell’offerta, separatamente per categoria.
 

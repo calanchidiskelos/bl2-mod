@@ -2,7 +2,7 @@
 from copy import copy
 from dataclasses import dataclass
 from math import isfinite
-from random import choice
+from random import choice, randint
 from time import monotonic
 
 from . import shop_pools
@@ -79,35 +79,126 @@ def _slots(vm,kind):
     return found["Inventory"],found["FeaturedItem"]
 
 
-def _stock(vm,sdk,kind,source):
-    # Keep native quantity (including the random grenade count), relative
-    # probabilities, and level gates. Never edit a shared ItemPoolDefinition.
-    expected = _STOCK[kind]
-    _require(len(source.BalancedItems)==len(expected))
+def _minimum(count):
+    # Two items out of five, rounded up separately in every shop.
+    return (2*count+4)//5
+
+
+def _count(kind,source,count):
+    q = source.Quantity
+    _require(q.BaseValueAttribute is None and q.BaseValueScaleConstant==1.)
+    if q.InitializationDefinition is not None:
+        # The ammo shop's only variable stock roll is 3..6. Keep a verified
+        # first stock's size, or roll once on a new native replenishment.
+        init = q.InitializationDefinition
+        _require(kind==1 and q.BaseValueConstant==1.
+                 and init.Class.Name=="AttributeInitializationDefinition"
+                 and init._path_name().casefold()=="gd_balance.randomnumbers.random_03-06")
+        if count is None:
+            return randint(3,6)
+        _require(type(count) is int and 3<=count<=6)
+        return count
+    n = q.BaseValueConstant
+    _require(type(n) in (float,int) and 1<=n<=15 and n==int(n))
+    # A missing last item does not leave a detectable hole after a purchase.
+    _require(count is None or type(count) is int and count==n)
+    return int(n)
+
+
+def _resolve(vm,sdk,kind,source,tier):
+    # Preserve the native weights and level gates within each colour.
     entries = []
-    for original,(name,category,family) in zip(source.BalancedItems,expected):
-        _require(original.InvBalanceDefinition is None
-                 and original.ItmPoolDefinition.Class.Name=="ItemPoolDefinition"
-                 and original.ItmPoolDefinition._path_name().casefold()==name.casefold())
-        pool = shop_pools.choose(sdk,category,False,family=family)
+    for original,(_,category,family) in zip(source.BalancedItems,_STOCK[kind]):
+        pool = shop_pools.choose(sdk,category,False,family=family,tier=tier,owner=vm)
         if pool is None and family:
-            pool = shop_pools.choose(sdk,category,False)
-        _require(pool is not None)
+            pool = shop_pools.choose(sdk,category,False,tier=tier,owner=vm)
+        if pool is None:
+            return None
         entry = copy(original)
         _require(entry is not original)
         entry.ItmPoolDefinition = pool
         entries.append(entry)
+    return entries
+
+
+def _group(vm,sdk,source,entries,n):
     private = sdk.construct_object("ItemPoolDefinition",vm)
     _require(private is not None and private!=source and private.Class.Name=="ItemPoolDefinition"
              and private._get_address() and not private.BalancedItems)
-    private.Quantity = copy(source.Quantity)
+    quantity = copy(source.Quantity)
+    _require(quantity is not source.Quantity)
+    quantity.BaseValueConstant = float(n)
+    quantity.InitializationDefinition = None
+    private.Quantity = quantity
     private.MinGameStageRequirement = source.MinGameStageRequirement
     private.MaxGameStageRequirement = source.MaxGameStageRequirement
     private.bAutoReadyItems = source.bAutoReadyItems
     private.BalancedItems = entries
-    _require(len(private.BalancedItems)==len(entries) and
-             all(a.ItmPoolDefinition==b.ItmPoolDefinition for a,b in zip(private.BalancedItems,entries)))
+    _require(private.Quantity.BaseValueConstant==n and private.Quantity.BaseValueScaleConstant==1.
+             and private.Quantity.BaseValueAttribute is None and private.Quantity.InitializationDefinition is None
+             and len(private.BalancedItems)==len(entries)
+             and all(a.ItmPoolDefinition==b.ItmPoolDefinition for a,b in zip(private.BalancedItems,entries)))
     return private
+
+
+def _plan(vm,sdk,kind,source,count=None):
+    # Changing relative weights cannot force a quota: BL2 draws with replacement.
+    # Split the same number of draws into disjoint, single-colour batches.
+    expected = _STOCK[kind]
+    _require(len(source.BalancedItems)==len(expected))
+    for original,(name,_,_) in zip(source.BalancedItems,expected):
+        _require(original.InvBalanceDefinition is None
+                 and original.ItmPoolDefinition.Class.Name=="ItemPoolDefinition"
+                 and original.ItmPoolDefinition._path_name().casefold()==name.casefold())
+    total = _count(kind,source,count)
+    required = _minimum(total)
+    purple = _resolve(vm,sdk,kind,source,"purple")
+    _require(purple)
+    other = total-required
+    alien = _resolve(vm,sdk,kind,source,"etech") if kind==0 and other else None
+    blue = _resolve(vm,sdk,kind,source,"blue") if other>bool(alien) else None
+    regular = other-int(bool(alien)) if blue else 0
+    groups = [_group(vm,sdk,source,purple,total-regular-int(bool(alien)))]
+    if regular:
+        groups.append(_group(vm,sdk,source,blue,regular))
+    if alien:
+        groups.append(_group(vm,sdk,source,alien,1))
+    _require(len({p._get_address() for p in groups})==len(groups))
+    return tuple(groups)
+
+
+def _certain(entry):
+    p = entry.PoolProbability
+    return (p.BaseValueConstant==1. and p.BaseValueScaleConstant==1.
+            and p.BaseValueAttribute is None and p.InitializationDefinition is None
+            and entry.AttachmentPointName in ("None",None))
+
+
+def _append_group(vm,i,j,pool,frame):
+    # WrappedArray can discard fields on extend. Fill one new row in place.
+    # Never retain a borrowed reference into the array across a resize.
+    rows = vm.Loot[i].ItemAttachments
+    n = len(rows)
+    _require(n<30 and _certain(rows[j]))
+    try:
+        if hasattr(rows,"emplace_struct"):
+            rows.emplace_struct()
+            extra = rows[n]
+            extra.ItemPool = pool
+            chance = extra.PoolProbability
+            chance.BaseValueConstant = chance.BaseValueScaleConstant = 1.
+            chance.BaseValueAttribute = chance.InitializationDefinition = None
+        else:
+            extra = copy(rows[j])
+            _require(extra is not rows[j])
+            extra.ItemPool = pool
+            rows.append(extra)
+        _require(len(rows)==n+1 and rows[n].ItemPool==pool and _certain(rows[n]))
+    except Exception:
+        if len(rows)==n+1:
+            del rows[n]
+        raise
+    frame.append((vm,i,n,None,pool))
 
 
 def _get(vm,i,j):
@@ -136,6 +227,14 @@ def _inventory(vm,kind):
     _require(count and offer is not None and not offer.bDeleteMe and offer.Class.Name in _GEAR[kind]
              and type(offer.RarityLevel) is int and offer.RarityLevel>0)
     return count,low,offer.RarityLevel
+
+
+def _colours(vm):
+    # An E-Tech sniper may share the numeric rarity of an ordinary epic.
+    # Only verified balance definitions count toward the purple minimum.
+    grades = [shop_pools.grade(item) for item in vm.ShopInventory
+              if item is not None and item.Class.Name!="WillowUsableItem"]
+    return grades.count("purple"),grades.count("etech")
 
 
 def _ready(pc,vm,user):
@@ -215,7 +314,7 @@ class Vendors:
             self._reported.add((kind,text))
             return f"Distributori · {_LABELS[kind]} · {text}"
 
-    def begin(self,vm,get_pc,sdk,rules,*,correcting=False):
+    def begin(self,vm,get_pc,sdk,rules,*,correcting=False,count=None):
         frame = []
         self._frames.append(frame)
         if self._suspended or len(self._frames)>1:
@@ -237,26 +336,28 @@ class Vendors:
             if special is None and len(categories)>1:
                 special = shop_pools.choose(sdk,next(k for k in categories if k!=first),True)
             try:
-                private = _stock(vm,sdk,kind,stock[2])
+                groups = _plan(vm,sdk,kind,stock[2],count)
             except Exception:
                 # A build can decline a private pool while still supporting
                 # a direct reference for its single featured item.
-                private = None
-            if not correcting and (private is None or special is None):
+                groups = ()
+            if not correcting and (not groups or special is None):
                 self._defer(vm,sdk)
-            _require(private is not None or special is not None)
+            _require(groups or special is not None)
             _require(kind==_kind(vm,get_pc(),rules) and _slots(vm,kind)==(stock,offer))
-            for (i,j,original),replacement in ((stock,private),(offer,special)):
+            for (i,j,original),replacement in ((stock,groups[0] if groups else None),(offer,special)):
                 if replacement is None:
                     continue
                 _require(_get(vm,i,j).ItemPool==original)
                 frame.append((vm,i,j,original,replacement))
                 _get(vm,i,j).ItemPool = replacement
                 _require(_get(vm,i,j).ItemPool==replacement)
-            if private is None:
+            for group in groups[1:]:
+                _append_group(vm,stock[0],stock[1],group,frame)
+            if not groups:
                 return self._note(kind,"offerta leggendaria, assortimento ordinario non verificato")
-            return self._note(kind,"selezione blu o superiore e offerta leggendaria" if special is not None
-                              else "selezione blu o superiore, offerta originale per tabella assente")
+            return self._note(kind,"quota viola e offerta leggendaria predisposte" if special is not None
+                              else "quota viola predisposta, offerta originale per tabella assente")
         except Exception:
             self._restore(frame)
             if self._suspended:
@@ -382,14 +483,16 @@ class Vendors:
                 return
             self._zone_for(rules[0])
             count,low,daily = _inventory(vm,kind)
-            if not low and shop_pools.legendary(vm.FeaturedItem):
+            purple,alien = _colours(vm)
+            if (not low and purple>=_minimum(count) and (kind!=0 or alien)
+                    and shop_pools.legendary(vm.FeaturedItem)):
                 self._visited[key] = ref,stamp
                 return self._result(vm,kind)
             before = _identity(vm)
             if entry and entry.stock and entry.stock!=(stamp,before):
                 self._visited[key] = ref,stamp
                 return self._note(kind,"merce cambiata durante il controllo, assortimento conservato")
-            self.begin(vm,get_pc,sdk,rules,correcting=True)
+            self.begin(vm,get_pc,sdk,rules,correcting=True,count=count)
             try:
                 # Require both substitutions before a corrective native refill.
                 # The engine owns normal renewals, prices, stock and replication.
@@ -398,7 +501,7 @@ class Vendors:
                         or _inventory(vm,kind)!=(count,low,daily) or _identity(vm)!=before
                         or (user is None and self._visited.get(key)!=old)):
                     return self._note(kind,"rinnovo iniziale non sicuro. Merce invariata.")
-                if len(self._frames[-1])!=2:
+                if sum(original is not None for _,_,_,original,_ in self._frames[-1])!=2:
                     # No native call yet. Retry only untouched, unopened stock,
                     # without extending the deadline or consuming first use.
                     if user is None and entry and entry.attempts<4:
@@ -423,8 +526,13 @@ class Vendors:
     def _result(self,vm,kind):
         try:
             count,low,daily = _inventory(vm,kind)
+            purple,alien = _colours(vm)
+            quota = "viola" if purple>=_minimum(count) else "quota viola non raggiunta"
+            stock = f"dal blu {count-low}/{count} · {quota} {purple}/{count}"
+            if kind==0:
+                stock += f" · E-Tech {alien}"
             result = "leggendaria" if shop_pools.legendary(vm.FeaturedItem) else f"rarità {daily} non confermata"
-            return self._note(kind,f"merce verificata · dal blu {count-low}/{count} · offerta {result}")
+            return self._note(kind,f"merce verificata · {stock} · offerta {result}")
         except Exception:
             return self._note(kind,"merce non ancora verificabile")
 
@@ -435,7 +543,12 @@ class Vendors:
                 if vm.bDeleteMe:
                     continue
                 # A synchronous third-party change no longer belongs to us.
-                if _get(vm,i,j).ItemPool==replacement:
+                if original is None:
+                    rows = vm.Loot[i].ItemAttachments
+                    _require(len(rows)==j+1 and rows[j].ItemPool==replacement and _certain(rows[j]))
+                    del rows[j]
+                    _require(len(rows)==j)
+                elif _get(vm,i,j).ItemPool==replacement:
                     _get(vm,i,j).ItemPool = original
                     _require(_get(vm,i,j).ItemPool==original)
             except Exception:

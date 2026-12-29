@@ -28,6 +28,9 @@ class Slot:
     def __init__(self,pool):
         self._pool = pool
         self.reject = self.fail_after = None
+        self.AttachmentPointName = "None"
+        self.PoolProbability = Row(BaseValueConstant=1.,BaseValueScaleConstant=1.,
+                                   InitializationDefinition=None,BaseValueAttribute=None)
 
     @property
     def ItemPool(self):
@@ -68,7 +71,9 @@ class VendorTests(unittest.TestCase):
         model,inventory,featured,_ = vendors._MODELS[kind]
         self.stock = pool("GD_ItemPools_Shop."+inventory)
         self.offer = pool("GD_ItemPools_Shop."+featured)
-        self.stock.Quantity = Row(BaseValueConstant=3.,InitializationDefinition=Actor())
+        init = Actor("AttributeInitializationDefinition","GD_Balance.RandomNumbers.Random_03-06")
+        self.stock.Quantity = Row(BaseValueConstant=1. if kind==1 else 7.,BaseValueScaleConstant=1.,
+                                  BaseValueAttribute=None,InitializationDefinition=init if kind==1 else None)
         self.stock.MinGameStageRequirement = 4
         self.stock.MaxGameStageRequirement = 60
         self.stock.bAutoReadyItems = kind==2
@@ -91,6 +96,7 @@ class VendorTests(unittest.TestCase):
         return self.guard.begin(self.vm,lambda:self.pc,self.sdk,self.rules)
 
     def original(self):
+        self.assertEqual(self.vm.Loot[1].ItemAttachments,[*self.supplies,self.inventory])
         self.assertIs(self.inventory.ItemPool,self.stock)
         self.assertIs(self.featured.ItemPool,self.offer)
         self.assertEqual([row.ItmPoolDefinition for row in self.stock.BalancedItems],self.children)
@@ -106,16 +112,25 @@ class VendorTests(unittest.TestCase):
                 supplies = [slot.ItemPool for slot in self.supplies]
                 quantity = self.stock.Quantity
                 entries = tuple(self.stock.BalancedItems)
-                self.begin()
+                with patch.object(vendors,"randint",return_value=6):
+                    self.begin()
                 calls = [call(self.sdk,categories[0],True)]
-                calls.extend(call(self.sdk,c,False,family=families[i] if kind==0 else None)
-                             for i,c in enumerate(categories))
+                tiers = ("purple","etech","blue") if kind==0 else ("purple","blue")
+                for tier in tiers:
+                    calls.extend(call(self.sdk,c,False,family=families[i] if kind==0 else None,
+                                      tier=tier,owner=self.vm) for i,c in enumerate(categories))
                 self.assertEqual(self.choose.call_args_list,calls)
-                self.sdk.construct_object.assert_called_once_with("ItemPoolDefinition",self.vm)
+                self.assertEqual(self.sdk.construct_object.call_args_list,
+                                 [call("ItemPoolDefinition",self.vm)]*len(tiers))
                 self.assertIs(self.featured.ItemPool,self.legendary)
                 private = self.inventory.ItemPool
                 self.assertIsNot(private,self.stock)
-                self.assertEqual(private.Quantity,quantity)
+                self.assertIs(self.stock.Quantity,quantity)
+                batches = self.vm.Loot[1].ItemAttachments[len(supplies):]
+                self.assertEqual([slot.ItemPool.Quantity.BaseValueConstant for slot in batches],
+                                 ([3,3,1],[3,3],[3,4])[kind])
+                self.assertTrue(all(slot.ItemPool.Quantity.InitializationDefinition is None for slot in batches))
+                self.assertEqual(quantity.BaseValueConstant,1. if kind==1 else 7.)
                 self.assertIsNot(private.Quantity,quantity)
                 self.assertEqual((private.MinGameStageRequirement,private.MaxGameStageRequirement,
                                   private.bAutoReadyItems),(4,60,kind==2))
@@ -145,7 +160,7 @@ class VendorTests(unittest.TestCase):
         self.guard.end()
         self.assertIs(self.inventory.ItemPool,private)
         self.assertIs(self.featured.ItemPool,self.legendary)
-        self.sdk.construct_object.assert_called_once()
+        self.assertEqual(self.sdk.construct_object.call_count,3)
         self.guard.end()
         self.original()
         self.begin()
@@ -197,14 +212,15 @@ class VendorTests(unittest.TestCase):
         self.guard.end()
 
     def test_family_fallback_and_rejection_of_shared_object_as_private_copy(self):
-        def roll(sdk,kind,featured,*,family=None):
+        def roll(sdk,kind,featured,*,family=None,**kw):
             if family!="Launchers":
                 return self.legendary if featured else self.blue
         self.choose.side_effect = roll
         self.sdk.construct_object.side_effect = lambda *args:self.stock
         self.begin()
-        self.choose.assert_has_calls([call(self.sdk,"weapon",False,family="Launchers"),
-                                     call(self.sdk,"weapon",False)])
+        self.choose.assert_has_calls([call(self.sdk,"weapon",False,family="Launchers",
+                                           tier="purple",owner=self.vm),
+                                     call(self.sdk,"weapon",False,tier="purple",owner=self.vm)])
         self.assertIs(self.inventory.ItemPool,self.stock)
         self.assertIs(self.featured.ItemPool,self.legendary)
         self.guard.end()
@@ -225,7 +241,7 @@ class VendorTests(unittest.TestCase):
                 self.original()
         self.sdk.construct_object.assert_not_called()
         self.begin()
-        self.sdk.construct_object.assert_called_once()
+        self.assertEqual(self.sdk.construct_object.call_count,3)
         self.original()
         self.guard.end()
 
@@ -252,7 +268,7 @@ class VendorTests(unittest.TestCase):
         self.begin()
         self.original()
         self.guard.end()
-        self.sdk.construct_object.assert_called_once()
+        self.assertEqual(self.sdk.construct_object.call_count,3)
 
     def loaded(self,kind=2):
         self.machine(kind)
@@ -267,7 +283,7 @@ class VendorTests(unittest.TestCase):
         self.vm.BuyBackInventory = []
         self.vm.LastInventoryResetTime = 0.
         gear = ("WillowWeapon","WillowGrenadeMod","WillowShield")[kind]
-        self.vm.ShopInventory = [Actor(gear,RarityLevel=1) for _ in range(5)]
+        self.vm.ShopInventory = [Actor(gear,RarityLevel=1) for _ in range(7 if kind==0 else 5)]
         if kind==2:
             self.vm.ShopInventory.extend([Actor("WillowClassMod",RarityLevel=1),Actor(gear,RarityLevel=1)])
         self.vm.ShopInventory.append(Actor("WillowUsableItem",RarityLevel=1))
@@ -346,11 +362,62 @@ class VendorTests(unittest.TestCase):
             if offer==9:
                 self.vm.FeaturedItem.DefinitionData.BalanceDefinition.path = "GD_GrenadeMods.A_Item_Legendary.GM_Leech"
             if not low:
-                for item in self.vm.ShopInventory[:5]:
-                    item.RarityLevel = 3
+                for i,item in enumerate(self.vm.ShopInventory[:5]):
+                    item.RarityLevel = 4 if i<2 else 3
+                    item.DefinitionData = Row(BalanceDefinition=Actor("InventoryBalanceDefinition",
+                        "GD_GrenadeMods.A_Item.GM_Standard_"+("4_VeryRare" if i<2 else "3_Rare")))
             self.open_shop()
             self.assertEqual(self.vm.ResetInventory.call_count,int(low or offer!=9))
             self.original()
+
+    def test_no_refill_if_last_item_is_missing_from_fixed_stock(self):
+        for kind in (0,2):
+            self.loaded(kind)
+            del self.vm.ShopInventory[6]
+            self.open_shop()
+            self.vm.ResetInventory.assert_not_called()
+            self.original()
+
+    def test_already_legendary_with_only_blue_grenades_needs_one_correction(self):
+        self.loaded(1)
+        self.vm.FeaturedItem.RarityLevel = 9
+        self.vm.FeaturedItem.DefinitionData.BalanceDefinition.path = "GD_GrenadeMods.A_Item_Legendary.GM_Leech"
+        for item in self.vm.ShopInventory[:5]:
+            item.RarityLevel = 3
+            item.DefinitionData = Row(BalanceDefinition=Actor("InventoryBalanceDefinition",
+                "GD_GrenadeMods.A_Item.GM_Standard_3_Rare"))
+        self.assertIn("quota viola non raggiunta 0/5",self.open_shop())
+        self.open_shop()
+        self.vm.ResetInventory.assert_called_once_with()
+        self.original()
+
+    def test_native_append_and_failure_on_second_group_are_reversible(self):
+        class Rows(list):
+            def emplace_struct(self):
+                row = Slot(None)
+                row.PoolProbability.BaseValueScaleConstant = 0.
+                self.append(row)
+                if fail and len(self)==6:
+                    raise RuntimeError("failed after resize")
+        for fail in (True,False):
+            self.machine(0)
+            config = self.vm.Loot[1]
+            rows = config.ItemAttachments = Rows(config.ItemAttachments)
+            self.begin()
+            self.assertEqual(len(rows),4 if fail else 6)
+            self.assertTrue(all(vendors._certain(row) for row in rows[4:]))
+            self.guard.end()
+            self.original()
+
+    def test_unknown_attachment_is_not_removed_on_unwind(self):
+        self.begin()
+        rows = self.vm.Loot[1].ItemAttachments
+        other = pool("third party")
+        rows[-1].ItemPool = other
+        self.assertIn("sospeso",self.guard.end())
+        self.assertIs(rows[-1].ItemPool,other)
+        self.assertIs(self.inventory.ItemPool,self.stock)
+        self.assertIs(self.featured.ItemPool,self.offer)
 
     def test_no_initial_reset_during_trade_use_or_loading_or_when_stock_is_incomplete(self):
         for detail in ("shop","saving","sale","currency","buyback","travel","user","profile","unknown","empty"):
