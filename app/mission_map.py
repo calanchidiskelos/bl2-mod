@@ -1,7 +1,7 @@
 """Read BL2's existing offers and dropped mission starters. No UI interaction."""
 from collections import Counter
 from dataclasses import dataclass
-from math import isfinite
+from math import dist, isfinite
 import struct
 
 from deathtrap import PatchError
@@ -298,13 +298,70 @@ def _enemies(s, player, level, rules):
     return found
 
 
-def _destinations(s, player, context, enemies):
+def _side_position(pos):
+    return (type(pos) is tuple and len(pos)==3
+            and all(type(v) in (float,int) and abs(v)<1_000_000 for v in pos) and any(pos))
+
+
+def side_near(a,b):
+    """Bound one NPC marker's drift, including the floor it occupies."""
+    return (_side_position(a) and _side_position(b) and abs(a[2]-b[2])<=48 and dist(a,b)<=96)
+
+
+def _side_offer(st):
+    # Key from _source and _snapshot: world, level, actor, actor index,
+    # mission, mission index, interface, sector, board, directives, flags.
+    return (type(st) is Station and st.category=="side" and st.landing==()
+            and type(st.key) is tuple and len(st.key)==11
+            and all(type(v) is int and 0<=v<2**32 for v in st.key)
+            and all(st.key[i] for i in (0,1,2,4,6,7,9)) and bool(st.key[10]&1)
+            and type(st.label) is str and 0<len(st.label)<=90 and st.label.isprintable()
+            and _side_position(st.position))
+
+
+def side_npc(st):
+    """Only a verified WillowAIPawn has no interactive object definition."""
+    return _side_offer(st) and st.key[8]==0
+
+
+def _unique_side(rows):
+    result = {}
+    if type(rows) is tuple and len(rows)<=14:
+        for st in rows:
+            if _side_offer(st):
+                # Two directors advertising the same mission are ambiguous.
+                mission = st.key[4]
+                result[mission] = None if mission in result else st
+    return result
+
+
+def stable_side(first,second):
+    """Keep only independently reverified offers in the latest snapshot's order."""
+    before = _unique_side(first)
+    stable = []
+    for mission,current in _unique_side(second).items():
+        previous = before.get(mission)
+        if (not previous or not current or previous.key!=current.key
+                or previous.label!=current.label):
+            continue
+        old,new = previous.position,current.position
+        if old==new or (side_npc(current) and side_near(old,new)):
+            stable.append(current)
+    return tuple(stable)
+
+
+def _destinations(s, player, context, enemies, *, side_only=False):
     world,level = player[2],context[0]
     rules = _rules(s,world,context[-1])
-    result = {}
+    sides = []
     for marker,interface,slot,source in _snapshot(s,player,context,travel_rules=rules):
         key = (world,level,marker.source,source[0],marker.mission,slot,interface,*source[1:])
-        result.setdefault(marker.mission,Station(key,marker.position,marker.title,"side",()))
+        sides.append(Station(key,marker.position,marker.title,"side",()))
+    if side_only:
+        return tuple(sides)
+    result = {}
+    for st in sides:
+        result.setdefault(st.key[4],st)
     try:
         for mission,station in _ground(s,world,level,rules):
             result.setdefault(mission,station)
@@ -320,16 +377,18 @@ def _destinations(s, player, context, enemies):
     return tuple(result.values())
 
 
-def travel_sources(s, player, *, enemies=False):
+def travel_sources(s, player, *, enemies=False, side_only=False):
     """Travel-only offers. Never feed non-board objects or drops to auto-accept."""
     try:
         context = _context(s,player)
-        first = _destinations(s,player,context,enemies)
+        first = _destinations(s,player,context,enemies,side_only=side_only)
         if not first or _context(s,player)!=context:
             return ()
-        second = _destinations(s,player,context,enemies)
+        second = _destinations(s,player,context,enemies,side_only=side_only)
         if _context(s,player)!=context:
             return ()
+        if side_only:
+            return stable_side(first,second)
         if first==second:
             return first
         if enemies:

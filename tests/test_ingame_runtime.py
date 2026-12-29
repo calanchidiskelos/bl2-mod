@@ -804,6 +804,28 @@ class RuntimeTest(unittest.TestCase):
         self.assertEqual(threads,[self.app._worker.ident,get_ident()])
         self.assertEqual(self.core.changes,[])
 
+    def test_marker_continuation_reuses_points_until_final_worker_check(self):
+        self.guest_chat()
+        job,points = self.guest_scan("!tp go")
+        search = rt.guest_teleport._Search((),(80.,40.),job.origin,cursor=8)
+        pending = replace(job,search=search)
+        verify = replace(job,search=replace(search,proposal=(500.,400.,80.),rescans=1))
+        self.finish.side_effect = [pending,verify,None]
+        self.app.service_guests(self.get_pc)
+        self.assertEqual(self.app._guest_result,(pending,points))
+        self.assertEqual(self.scan.call_count,1)
+        fresh = self.scan.return_value = (object(),)
+        self.app.service_guests(self.get_pc)
+        until = monotonic()+2.
+        while self.app._busy and monotonic()<until:
+            sleep(.002)
+        self.assertEqual(self.scan.call_count,2)
+        self.app.service_guests(self.get_pc)
+        self.app.service_guests(self.get_pc)
+        self.assertEqual(self.finish.call_count,3)
+        self.finish.assert_called_with(self.get_pc,verify,fresh)
+        self.assertIsNone(self.app._guest_result)
+
     def test_finished_guest_scan_survives_a_briefly_busy_host(self):
         self.guest_chat()
         job,points = self.guest_scan()

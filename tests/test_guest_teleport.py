@@ -102,7 +102,13 @@ class GuestTravelTests(unittest.TestCase):
                                lambda job:self.queue.append(job) or True)
 
     def finish(self,*points):
-        self.tp.finish(self.get_pc,self.queue.pop(0),points)
+        job = self.queue.pop(0)
+        for _ in range(70):
+            job = self.tp.finish(self.get_pc,job,points)
+            if type(job) is not tp.Request:
+                return
+            self.now += .045
+        self.fail("Marker search did not terminate")
 
     def last_text(self):
         return self.guest.TeamMessage.call_args.args[1]
@@ -911,7 +917,8 @@ class GuestTravelTests(unittest.TestCase):
         self.assertIn("expired",self.last_text())
         self.send("!tp list")
         self.tp.finish(self.get_pc,self.queue.pop(0),None)
-        self.assertIn("Scan failed",self.last_text())
+        self.assertNotIn("Scan failed",self.last_text())
+        self.assertIn(tp._REPLIES["scan"],self.last_text())
         self.send("!tp list")
         self.finish()
         self.assertIn("No destinations",self.last_text())
@@ -949,11 +956,11 @@ class GuestTravelTests(unittest.TestCase):
         self.tp.log.info.assert_not_called()
         self.other.PlayerReplicationInfo.bIsInactive = True
         self.assertTrue(self.send("!tp list"))
-        self.assertIn("unconfirmed",self.last_text())
+        self.assertIn(tp._REPLIES["error"],self.last_text())
         self.other.PlayerReplicationInfo.bIsInactive = False
         del self.guest.PlayerReplicationInfo.InjuredDeadState
         self.assertTrue(self.send("!tp go"))
-        self.assertIn("unconfirmed",self.last_text())
+        self.assertIn(tp._REPLIES["error"],self.last_text())
         self.assertFalse(self.queue)
         self.assertNotIn("InjuredDeadState",str(self.tp.log.info.call_args_list))
         self.guest.TeleportPlayer.assert_not_called()
@@ -971,7 +978,7 @@ class GuestTravelTests(unittest.TestCase):
         self.guest.TeleportPlayer.side_effect = RuntimeError("private sdk failure")
         self.send("!tp go")
         self.finish(point(1))
-        self.assertIn("unconfirmed",self.last_text())
+        self.assertIn(tp._REPLIES["error"],self.last_text())
         self.guest.TeleportPlayer.assert_called_once()
         self.guest.ClientSetLocation.assert_not_called()
 
@@ -994,7 +1001,7 @@ class GuestTravelTests(unittest.TestCase):
         self.finish(point(9,"side"),point(8,"hidden"),point(100,"fast"),point(20,"exit"),
                     point(22,"ride"),point(11,"echo"),point(2,allowed=False),point(5,notice="danger"))
         self.guest.TeamMessage.assert_called_once()
-        self.assertIn("No safe quest target. Follow the marker on foot.",self.last_text())
+        self.assertIn(tp._REPLIES["no_quest"],self.last_text())
         self.assertFalse(self.tp._lists)
         self.tp.on_result.assert_not_called()
         self.guest.TeleportPlayer.assert_not_called()
@@ -1636,7 +1643,7 @@ class GuestTravelTests(unittest.TestCase):
                 self.send("!tp go")
                 self.finish(point(800))
                 self.guest.TeleportPlayer.assert_called_once()
-                self.assertIn("unconfirmed",self.last_text())
+                self.assertIn(tp._REPLIES["error"],self.last_text())
         pawn.FindSpot.assert_not_called()
         self.assertIn("Esito di TeleportPlayer",str(self.tp.log.info.call_args_list))
         self.guest.ClientSetLocation.assert_not_called()
@@ -1869,6 +1876,26 @@ class GuestTravelTests(unittest.TestCase):
             self.assertIn(tp._REPLIES["no_"+kind],self.last_text())
         self.host.TeamMessage.assert_not_called()
 
+    def test_numbered_side_choice_follows_only_the_same_nearby_npc(self):
+        pawn = self.walking_party()
+        self.world.Game.NumPlayers = len(self.world.GRI.PRIArray)
+        original = replace(point(1200,"side"),position=(1500.,1.,80.),landing=(1200.,1.,80.),
+                           alternate=True,side_npc=True)
+        current = replace(original,position=(1509.,19.,80.),landing=(1220.,1.,80.))
+        choice = tp._token(original)
+        for change in (dict(side_npc=False),dict(key="different"),dict(label="different"),
+                       dict(position=(1700.,1.,80.)),dict(position=(1500.,1.,129.)),
+                       dict(landing=(900.,1.,80.)),dict(category="hidden"),
+                       dict(barriers=(((500.,1.,80.),(20.,20.,20.)),))):
+            self.assertFalse(tp._matches_choice(replace(current,**change),choice))
+        self.send("!tp side")
+        self.finish(original)
+        self.send("!tp 1")
+        self.assertEqual(tp.needs_sources(self.queue[0]),"side")
+        self.finish(current)
+        self.guest.TeleportPlayer.assert_called_once()
+        self.assertEqual(pawn.Location.X,1220.)
+
     def test_source_landing_requires_live_clearance_and_a_safe_route_inside_source_limits(self):
         for kind in ("side","hidden"):
             for issue in ("ok","occupied","no floor","far","high","trigger","tight","bad extent","carrier"):
@@ -1955,7 +1982,7 @@ class GuestTravelTests(unittest.TestCase):
                     pawn.Weapon = None
                 self.finish(target)
                 self.assertIn(tp._REPLIES["weapon" if failure=="unarmed" else "floor"],self.last_text())
-                self.assertLessEqual(pawn.FindSpot.call_count,32)
+                self.assertLessEqual(pawn.FindSpot.call_count,64)
                 self.guest.TeleportPlayer.assert_not_called()
                 self.guest.ClientSetLocation.assert_not_called()
                 self.assertEqual(tp._xyz(pawn.Location),(40,1.,80.))
@@ -1977,13 +2004,66 @@ class GuestTravelTests(unittest.TestCase):
         self.guest.ClientSetLocation.assert_not_called()
         self.other.TeleportPlayer.assert_not_called()
 
+    def test_probe_ascending_through_the_bottom_of_a_trigger_is_blocked(self):
+        target = replace(self.mission_probe(),barriers=(((4000.,2500.,600.),(2000.,2500.,50.)),))
+        self.assertTrue(tp._crosses(target,(40.,1.,80.),(8140.,5000.,1210.),80.,40.))
+        self.send("!tp go")
+        self.finish(target)
+        self.assertIn(tp._REPLIES["mission"],self.last_text())
+        self.guest.TeleportPlayer.assert_not_called()
+
     def test_probe_never_crosses_pending_mission_volume(self):
         target = replace(self.mission_probe(),barriers=(((4000.,2500.,600.),(500.,1400.,500.)),))
         self.select_probe(target)
         self.finish(target)
-        self.assertIn(tp._REPLIES["floor"],self.last_text())
+        self.assertIn(tp._REPLIES["mission"],self.last_text())
         self.guest.TeleportPlayer.assert_not_called()
         self.guest.ClientSetLocation.assert_not_called()
+
+    def test_later_ring_yields_after_eight_and_rechecks_before_one_move(self):
+        target = self.mission_probe()
+        weapon = self.guest.Pawn.Weapon
+        def ground(start):
+            return impact(self.world if weapon.ground.call_count>32 else None,start,1120.)
+        weapon.ground.side_effect = ground
+        self.tp.on_result = Mock()
+        self.send("!tp go")
+        job = self.queue.pop(0)
+        for index in range(1,5):
+            job = self.tp.finish(self.get_pc,job,(target,))
+            self.assertEqual(job.search.cursor,index*8)
+            self.assertFalse(job.search.verify)
+            self.assertEqual(weapon.ground.call_count,index*8)
+            self.now += .045
+        job = self.tp.finish(self.get_pc,job,(target,))
+        self.assertTrue(job.search.verify)
+        self.tp.on_result.assert_not_called()
+        self.guest.TeleportPlayer.assert_not_called()
+        self.assertIsNone(self.tp.finish(self.get_pc,job,(target,)))
+        self.tp.on_result.assert_called_once_with(self.guest,True)
+        self.guest.TeleportPlayer.assert_called_once()
+
+    def test_slow_probe_continues_but_never_uses_stale_marker_or_different_floor(self):
+        target = self.mission_probe()
+        weapon = self.guest.Pawn.Weapon
+        def slow(start):
+            self.now += .006
+            return impact(self.world,start,1120.)
+        weapon.ground.side_effect = slow
+        self.send("!tp go")
+        job = self.tp.finish(self.get_pc,self.queue.pop(0),(target,))
+        self.assertEqual(job.search.cursor,1)
+        self.assertEqual(weapon.ground.call_count,1)
+        weapon.ground.side_effect = lambda start:impact(self.world,start,1120.)
+        job = self.tp.finish(self.get_pc,job,(target,))
+        self.assertTrue(job.search.verify)
+        weapon.ground.side_effect = lambda start:impact(self.world,start,975.)
+        job = self.tp.finish(self.get_pc,job,(target,))
+        self.assertEqual(job.search.cursor,2)
+        self.assertFalse(job.search.verify)
+        self.assertIsNone(self.tp.finish(self.get_pc,job,(replace(target,objective=777),)))
+        self.assertIn(tp._REPLIES["changed"],self.last_text())
+        self.guest.TeleportPlayer.assert_not_called()
 
     def test_probe_rechecks_objective_and_barriers_even_when_key_and_position_are_unchanged(self):
         target = self.mission_probe()

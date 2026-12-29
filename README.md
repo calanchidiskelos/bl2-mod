@@ -1,18 +1,27 @@
-# BL2 Mod Server 0.10.14
+# BL2 Mod Server 0.10.15
 
 Il Monitor avvia una partita pubblica o riservata agli amici su **Borderlands 2 per Steam, Windows x64, build 9218157**. L’host occupa un posto separato e può accogliere fino a quattro ospiti. Gli ospiti entrano con il gioco normale e possono usare i comandi `!tp` in chat.
 
 ## Download per il PC host
 
-| File della [release 0.10.14](https://github.com/calanchidiskelos/bl2-mod/releases/tag/server-v0.10.14) | A cosa serve |
+| File della [release 0.10.15](https://github.com/calanchidiskelos/bl2-mod/releases/tag/server-v0.10.15) | A cosa serve |
 | --- | --- |
-| [BL2-Mod-Server-0.10.14.exe](https://github.com/calanchidiskelos/bl2-mod/releases/download/server-v0.10.14/BL2-Mod-Server-0.10.14.exe) | Installa la mod, avvia BL2 tramite Steam e monitora la partita. |
-| [Updater-Server.exe](https://github.com/calanchidiskelos/bl2-mod/releases/download/server-v0.10.14/Updater-Server.exe) | Verifica gli aggiornamenti e scarica il Monitor nella stessa cartella. |
-| [BL2-Indipendente-0.3.0.zip](https://github.com/calanchidiskelos/bl2-mod/releases/download/server-v0.10.14/BL2-Indipendente-0.3.0.zip) | Componente facoltativo con il driver nativo compatibile e la console di verifica. |
+| [BL2-Mod-Server-0.10.15.exe](https://github.com/calanchidiskelos/bl2-mod/releases/download/server-v0.10.15/BL2-Mod-Server-0.10.15.exe) | Installa la mod, avvia BL2 tramite Steam e monitora la partita. |
+| [Updater-Server.exe](https://github.com/calanchidiskelos/bl2-mod/releases/download/server-v0.10.15/Updater-Server.exe) | Verifica gli aggiornamenti e scarica il Monitor nella stessa cartella. |
+| [BL2-Indipendente-0.3.0.zip](https://github.com/calanchidiskelos/bl2-mod/releases/download/server-v0.10.15/BL2-Indipendente-0.3.0.zip) | Componente facoltativo con il driver nativo compatibile e la console di verifica. |
 
 Tieni i due EXE nella stessa cartella con i nomi originali. Se hai già un personaggio abbinato, segui la [procedura di aggiornamento](#aggiornare-il-monitor-da-github). Per una nuova installazione crea prima un salvataggio in BL2 e poi segui il [primo avvio](#primo-avvio-e-abbinamento).
 
 **Distributori** — il profilo controlla anche il primo assortimento dei tre negozi standard. Riserva almeno il 40% degli equipaggiamenti ordinari al viola, con E-Tech a parte da Marcus e un’offerta leggendaria in ogni negozio. Se il negozio è già in uso o le tabelle non sono verificabili, conserva la merce del gioco. Le cure e le munizioni restano disponibili.
+
+## Novità della 0.10.15
+
+- `!tp side` conserva le missioni secondarie verificate anche quando un personaggio si muove leggermente o cambia l’ordine delle offerte. La ricerca dei punti esclamativi è separata da quella degli oggetti a terra di `!tp hidden`.
+- Con `!tp N` il server ricontrolla il personaggio, la missione e l’arrivo. Per lo stesso personaggio accetta piccoli spostamenti entro 96 unità, con un dislivello massimo di 48. Per le bacheche la posizione deve restare identica.
+- Se un’offerta scompare o diventa ambigua, le altre disponibili restano selezionabili. Rimangono attivi i controlli sul terreno, sullo spazio libero e sui passaggi di missione.
+- Con `!tp go` e i rombi contrassegnati da **~** la ricerca prosegue su più fotogrammi, fino a 64 posizioni. Prima del salto il server verifica di nuovo l’obiettivo e l’arrivo se la ricerca ha richiesto più passaggi.
+- Per i punti occupati il server prova anche altre direzioni vicine. I motivi tecnici restano nel registro dell’host. La chat suggerisce come proseguire quando nessun arrivo supera i controlli.
+- Il Grado Duro ricontrolla il bonus di ricarica dopo 100 ms dal cambio arma. Il registro distingue la richiesta, la chiamata sull’arma e l’eventuale verifica differita. Quando i contatori indicano un caricatore pieno subito dopo il cambio, segnala anche la scorta separatamente. La mod lascia a BL2 la gestione dei colpi e dell’animazione.
 
 ## Novità della 0.10.14
 
@@ -149,7 +158,7 @@ Se il monitor sospende il profilo dopo un ripristino incerto, controlla **F8 →
 
 ### Aggiornare il monitor da GitHub
 
-1. Scarica [Updater-Server.exe](https://github.com/calanchidiskelos/bl2-mod/releases/download/server-v0.10.14/Updater-Server.exe) una volta sul PC host. Tienilo nella stessa cartella di **BL2-Mod-Server-0.10.14.exe** e conserva i nomi originali. Se manca il monitor, puoi scaricarlo anche da una cartella vuota con il solo updater.
+1. Scarica [Updater-Server.exe](https://github.com/calanchidiskelos/bl2-mod/releases/download/server-v0.10.15/Updater-Server.exe) una volta sul PC host. Tienilo nella stessa cartella di **BL2-Mod-Server-0.10.15.exe** e conserva i nomi originali. Se manca il monitor, puoi scaricarlo anche da una cartella vuota con il solo updater.
 2. Apri **Updater-Server.exe**. Il controllo usa il profilo GitHub CLI del PC host con accesso al repository privato. Per accedere, apri un nuovo terminale sul server e usa [gh auth login](https://cli.github.com/manual/gh_auth_login) con `gh auth login --hostname github.com --web`. In alternativa seleziona **Usa token temporaneo** e inserisci sul server un token GitHub fine-grained limitato a `calanchidiskelos/bl2-mod`, con **Contents** in sola lettura. Premi **Verifica**. L’updater tiene il token in memoria per questa operazione. Evita di condividere il token o di salvarlo nella cartella del programma.
 3. Confronta la versione locale con quella disponibile. **Aggiorna** scarica il nuovo monitor accanto al precedente, verifica dimensioni e SHA-256 e conserva gli altri file. Questo passaggio si può fare anche durante una partita. Il controllo parte solo quando apri l’updater o premi **Verifica**.
 4. Premi **Apri monitor** quando l’host è solo. Se stai passando da una versione precedente, prima usa **Salva ed esci** in BL2, chiudi il gioco e il vecchio Monitor. Se necessario, conferma **Aggiorna BL2 Mod** per aggiornare anche i file della mod in Steam. Il personaggio rimane abbinato. Quando compare **BL2 Mod verificato**, premi **Avvia host**.
@@ -346,7 +355,7 @@ Fermati a piedi e scrivi nella chat normale di BL2. Ogni comando riguarda solo c
 | `!tp` o `!tp help` | Riepiloga i comandi e i filtri in tre messaggi privati. |
 | `!tp list` | Mostra due mete della mappa per pagina. La prima riga indica la pagina corrente e il comando successivo. |
 | `!tp quest` | Mostra gli obiettivi della missione attiva. «Step» indica una tappa da cui proseguire a piedi. |
-| `!tp side` | Cerca le missioni disponibili con punto esclamativo nella mappa corrente. |
+| `!tp side` | Mostra le missioni disponibili con punto esclamativo nella mappa corrente. Usa `!tp N` entro 35 secondi con il numero visualizzato. |
 | `!tp hidden` | Cerca gli oggetti che avviano missioni e i nemici con un collegamento verificabile a questi oggetti. |
 | `!tp echo` | Mostra solo le registrazioni ECHO riconosciute e raggiungibili. |
 | `!tp exit` | Mostra solo le uscite a piedi. |
@@ -360,7 +369,7 @@ Fermati a piedi e scrivi nella chat normale di BL2. Ogni comando riguarda solo c
 
 Le pagine di mappa occupano al massimo tre dei sei messaggi visibili in chat e mantengono i numeri della lista generale. `!tp side` e `!tp hidden` hanno ciascuno una numerazione separata. `!tp team` mostra fino a quattro nomi e un’intestazione. Con un numero di pagina esplicito mostra due nomi per pagina. Puoi selezionare solo le mete numerate nell’ultima risposta. Se la disponibilità cambia, richiedi un nuovo elenco. Il numero 91 è riservato all’host quando gioca nella squadra. I numeri degli ospiti iniziano da 92.
 
-In **!tp quest** il simbolo **~** indica un rombo senza un punto di arrivo già verificato. Selezionalo con un’arma equipaggiata. Su tutte le mappe la mod cerca fino a 32 posizioni vicino all’altezza del rombo, entro un breve limite di tempo. Controlla il terreno e lo spazio per il personaggio ed evita di saltare oltre gli eventi di missione rilevati. La mod distribuisce le prove anche su piattaforme laterali entro 1.600 unità dal rombo e 300 di dislivello, rispettando eventuali limiti inferiori di missione. La ricerca si ferma dopo circa 5 ms. Se manca un arrivo adatto, resti dove sei. Il messaggio distingue terreno assente, passaggio stretto, altro giocatore, evento di missione e tempo scaduto. In caso di tempo scaduto riprova. Se la zona è lontana avvicinati a piedi, poi riprova con `!tp go`. La ricerca riguarda gli obiettivi ordinari compatibili e non garantisce l’accesso a ogni rombo.
+In **!tp quest** il simbolo **~** indica un rombo senza un punto di arrivo già verificato. Selezionalo con un’arma equipaggiata. Con `!tp go` o la selezione numerica la mod verifica fino a 64 punti vicino al rombo, al massimo otto per passaggio. Distribuisce le prove su più fotogrammi e controlla il terreno, lo spazio per il personaggio e l’intersezione del percorso con i passaggi obbligatori di missione. Cerca anche sulle piattaforme laterali entro 1.600 unità dal rombo e 300 di dislivello, rispettando eventuali limiti inferiori di missione. Rimani fermo durante la ricerca. Se il terreno cambia o il punto viene occupato, la mod può provare un’altra posizione. Se manca un arrivo adatto, rimani dove sei. I dettagli tecnici sono nel registro dell’host.
 
 Resta fermo durante il controllo. Dopo un cambio di mappa la mod distingue gli indicatori rimasti attivi da un filmato ancora in corso. La risposta indica se BL2 segnala un menu, un duello, un caricamento o un blocco dei comandi.
 

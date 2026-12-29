@@ -431,7 +431,18 @@ class Runtime:
             if (self._closing or self._stopping or self._busy or self._interrupt.is_set()
                     or self._party_session is not result[0].session):
                 return
-        self.guest_tp.finish(get_pc,*result)
+        pending = self.guest_tp.finish(get_pc,*result)
+        if type(pending) is guest_teleport.Request and pending.search is not None:
+            # A read-only continuation, never a retry after a movement call.
+            with self._lock:
+                if (self._busy or self._closing or self._stopping or self._guest_result is not None
+                        or self._party_session is not pending.session or self._interrupt.is_set()):
+                    return
+                if pending.search.verify:
+                    self._busy = "guest_tp"
+                    self._queue.put(("guest_tp",pending,pending.when))
+                else:
+                    self._guest_result = pending,result[1]
 
     def _can_travel(self):
         return (self._exit_key and self._role=="host" and self._worker.is_alive()

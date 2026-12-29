@@ -220,8 +220,170 @@ class Rank50Tests(unittest.TestCase):
                 self.mod.weapon_event(self.get_pc,obj)
                 gun.ReloadTimeModifierStack.append(mod)
                 with patch(f"{__name__}.refresh") as native:
-                    self.assertIn("Grado Duro · Ricarica",self.tick(elapsed=.016))
+                    note = self.tick(elapsed=.016)
+                    self.assertIn("Grado Duro · Ricarica",note)
+                    self.assertIn("richiesta al server" if obj==self.host else "chiamata sull’arma",note)
+                    self.assertNotIn("chiamata sull’arma" if obj==self.host else "richiesta al server",note)
                     native.assert_not_called()
+
+    def test_controller_pre_cannot_hide_an_immediate_weapon_call_after_swap(self):
+        guest = self.add(202,12.)
+        self.equip(guest)
+        self.settle()
+        gun = self.equip(guest)
+        gun.AmmoInClip = gun.ClipSize = 12
+        self.mod.weapon_event(self.get_pc,guest.Pawn)
+        with patch.object(rank50,"_reload_link",wraps=rank50._reload_link) as read:
+            self.mod.weapon_event(self.get_pc,guest)
+            gun.ReloadTimeModifierStack.clear()
+            self.clock.return_value += .001
+            for _ in range(20):
+                for obj in (guest,gun):
+                    self.assertIsNone(self.mod.weapon_event(self.get_pc,obj))
+            self.assertEqual(read.call_count,2)
+            self.assertFalse(self.skill(guest).bForceRefreshModifiersNextTick)
+        with patch(f"{__name__}.refresh",wraps=refresh) as native:
+            note = self.tick(elapsed=.016)
+            self.assertIn("chiamata sull’arma 1",note)
+            self.assertNotIn("richiesta al server",note)
+            for _ in range(10):
+                self.tick(elapsed=.06)
+            native.assert_called_once_with(self.skill(guest))
+        self.assertEqual((gun.AmmoInClip,gun.ClipSize),(12,12))
+        self.assertEqual(gun.ReloadTimeModifierStack,[])
+
+    def test_full_clip_request_alone_is_not_reported_as_a_weapon_call(self):
+        guest = self.add(202,12.)
+        self.equip(guest)
+        self.settle()
+        gun = self.equip(guest)
+        gun.AmmoInClip = gun.ClipSize = 12
+        self.mod.weapon_event(self.get_pc,guest.Pawn)
+        mod = gun.ReloadTimeModifierStack.pop()
+        self.assertIsNone(self.mod.weapon_event(self.get_pc,guest))
+        gun.ReloadTimeModifierStack.append(mod)
+        with patch(f"{__name__}.refresh") as native:
+            note = self.tick(elapsed=.016)
+            self.assertIn("richiesta al server 1",note)
+            self.assertNotIn("chiamata sull’arma",note)
+            self.assertIsNone(self.tick(elapsed=.10))
+            native.assert_not_called()
+        self.assertEqual(gun.AmmoInClip,12)
+
+    def test_post_swap_equal_counters_distinguish_each_stage_and_preserve_ammo(self):
+        guest = self.add(202,12.)
+        self.equip(guest)
+        self.settle()
+        gun = self.equip(guest)
+        gun.ReloadCnt = gun.LastClipSize = 8
+        gun.ClipSize = Record(CurrentValue=8)
+        gun.AmmoLeftInClipDuringReload = 6
+        gun.AmmoNotInClip = 18
+        gun.path = "private"
+        self.mod.weapon_event(self.get_pc,guest.Pawn)
+        with patch(f"{__name__}.refresh") as native:
+            self.assertIsNone(self.mod.weapon_event(self.get_pc,guest))
+            gun.AmmoNotInClip = 0
+            self.assertIsNone(self.mod.weapon_event(self.get_pc,gun))
+            note = self.tick(elapsed=.016)
+            self.assertIn("richiesta al server (ReloadCnt = LastClipSize = 8, riserva 18)",note)
+            self.assertIn("chiamata sull’arma (ReloadCnt = LastClipSize = 8, riserva 0)",note)
+            for excluded in ("private","caricatore","vuoto","collegamento non confermato"):
+                self.assertNotIn(excluded,note)
+            for _ in range(6):
+                self.mod.weapon_event(self.get_pc,guest.Pawn)
+                self.mod.weapon_event(self.get_pc,guest)
+                self.mod.weapon_event(self.get_pc,gun)
+                self.assertIsNone(self.tick(elapsed=.06))
+            native.assert_not_called()
+        self.assertEqual((gun.ReloadCnt,gun.LastClipSize,gun.AmmoNotInClip,
+                          gun.AmmoLeftInClipDuringReload),(8,8,0,6))
+        self.tick(elapsed=10.)
+        self.mod.weapon_event(self.get_pc,guest.Pawn)
+        self.mod.weapon_event(self.get_pc,gun)
+        self.assertIn("chiamata sull’arma (ReloadCnt",self.tick(elapsed=.016))
+
+    def test_count_probe_only_after_swap_and_only_on_the_current_gun_with_valid_counts(self):
+        gun = self.equip(self.host)
+        self.settle()
+        gun.ReloadCnt = gun.LastClipSize = gun.ClipSize = 8
+        gun.AmmoNotInClip = 18
+        with patch.object(rank50,"_equal_counts",wraps=rank50._equal_counts) as read:
+            self.mod.weapon_event(self.get_pc,gun)
+            self.mod.weapon_event(self.get_pc,self.host.Pawn)
+            self.tick(elapsed=.51)
+            self.mod.weapon_event(self.get_pc,gun)
+            self.mod.weapon_event(self.get_pc,self.host.Pawn)
+            self.equip(self.host)
+            self.mod.weapon_event(self.get_pc,gun)
+            read.assert_not_called()
+        for field,wrong in (("ReloadCnt",True),("LastClipSize",8.),("LastClipSize",7),
+                            ("AmmoNotInClip",-1),("AmmoNotInClip",True),("AmmoNotInClip",2**31),
+                            ("ClipSize",7),("ClipSize",Record(CurrentValue=9))):
+            with self.subTest(field=field,value=wrong):
+                gun = self.equip(self.host)
+                gun.ReloadCnt = gun.LastClipSize = gun.ClipSize = 8
+                gun.AmmoNotInClip = 18
+                setattr(gun,field,wrong)
+                self.mod.weapon_event(self.get_pc,self.host.Pawn)
+                self.mod.weapon_event(self.get_pc,gun)
+                self.assertIsNone(self.tick(elapsed=.016))
+
+    def test_unknown_clip_capacity_keeps_only_observed_counts_and_link_diagnosis(self):
+        self.settle()
+        gun = self.equip(self.host)
+        gun.ReloadCnt = gun.LastClipSize = 8
+        gun.AmmoNotInClip = 18
+        gun.ClipSize = object()
+        gun.ReloadTimeModifierStack.clear()
+        self.mod.weapon_event(self.get_pc,self.host.Pawn)
+        self.mod.weapon_event(self.get_pc,self.host)
+        note = self.tick(elapsed=.016)
+        self.assertIn("collegamento non confermato",note)
+        self.assertIn("richiesta al server (ReloadCnt = LastClipSize = 8, riserva 18)",note)
+        self.assertNotIn("chiamata sull’arma",note)
+
+    def test_successful_pre_events_keep_one_delayed_check_and_repair_lost_link(self):
+        self.settle()
+        gun = self.equip(self.host)
+        self.mod.weapon_event(self.get_pc,self.host.Pawn)
+        self.mod.weapon_event(self.get_pc,self.host)
+        self.mod.weapon_event(self.get_pc,gun)
+        self.tick(elapsed=.016)
+        gun.ReloadTimeModifierStack.clear()
+        with patch(f"{__name__}.refresh",wraps=refresh) as native:
+            for _ in range(4):
+                self.mod.weapon_event(self.get_pc,self.host.Pawn)
+                self.tick(elapsed=.016)
+            native.assert_not_called()
+            self.tick(elapsed=.03)
+            native.assert_called_once_with(self.skill(self.host))
+
+    def test_same_weapon_change_rearms_completed_check_without_continuous_polling(self):
+        self.settle()
+        gun = self.equip(self.host)
+        self.mod.weapon_event(self.get_pc,self.host.Pawn)
+        with patch.object(rank50,"_reload_link",wraps=rank50._reload_link) as read:
+            for _ in range(20):
+                self.tick(elapsed=.016)
+            self.assertEqual(read.call_count,2)
+            gun.ReloadTimeModifierStack.clear()
+            self.mod.weapon_event(self.get_pc,self.host.Pawn)
+            with patch(f"{__name__}.refresh",wraps=refresh) as native:
+                self.tick(elapsed=.016)
+                native.assert_called_once_with(self.skill(self.host))
+
+    def test_switch_near_end_of_previous_watch_keeps_its_own_followup(self):
+        self.settle()
+        gun = self.equip(self.host)
+        self.mod.weapon_event(self.get_pc,self.host)
+        self.clock.return_value += .95
+        self.mod.weapon_event(self.get_pc,self.host.Pawn)
+        self.tick(elapsed=.016)
+        gun.ReloadTimeModifierStack.clear()
+        with patch(f"{__name__}.refresh",wraps=refresh) as native:
+            self.tick(elapsed=.10)
+            native.assert_called_once_with(self.skill(self.host))
 
     def test_missing_link_on_swap_escalates_once_if_it_persists_without_reload(self):
         gun = self.equip(self.host)

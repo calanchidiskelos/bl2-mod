@@ -50,6 +50,7 @@ class Point:
     alternate: bool = field(default=False,repr=False)
     station_position: tuple = field(default=(),repr=False)
     step: bool = False
+    side_npc: bool = False
 
 
 @dataclass(frozen=True)
@@ -634,7 +635,10 @@ def _local_route(s,identity,selection):
 
 def _offers(s,host,category):
     _check(category in ("side","hidden"))
-    rows = mission_map.travel_sources(s,host[:3],enemies=category=="hidden")
+    if category=="side":
+        rows = mission_map.travel_sources(s,host[:3],side_only=True)
+    else:
+        rows = mission_map.travel_sources(s,host[:3],enemies=True)
     _check(type(rows) is tuple and len(rows)<=64)
     return tuple(st for st in rows if st.category==category)
 
@@ -667,7 +671,16 @@ def guest_points(steam,host,guest,origin,*,local=False,sources=False):
                 points = _points(s,identity,pos,echoes,True,offers)
             if offers:
                 current_offers = _offers(s,host,sources)
-                if offers!=current_offers and sources=="hidden":
+                if sources=="side":
+                    # The NPC can turn or pace while we check the floor. Bind
+                    # by source identity, never by list order. Keep the tested
+                    # anchor and check its limits against the latest icon.
+                    stable = mission_map.stable_side(offers,current_offers)
+                    by_key = {_station_key(identity,st):st for st in stable}
+                    points = tuple(replace(p,position=st.position,distance=round(dist(pos,st.position)),
+                                           side_npc=mission_map.side_npc(st))
+                                   for p in points if (st:=by_key.get(p.key)) is not None)
+                elif offers!=current_offers and sources=="hidden":
                     # A moving carrier must not invalidate a different, stationary drop.
                     stable = {st for st in offers if st in current_offers}
                     _check(stable)

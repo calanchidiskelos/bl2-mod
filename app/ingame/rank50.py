@@ -1,6 +1,6 @@
 """Temporary host-side BAR coefficients. Only touch live instances on the game thread."""
 from copy import copy
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from math import isfinite
 from struct import pack, unpack
 from time import monotonic
@@ -105,9 +105,36 @@ class _WeaponCheck:
     gun: int
     started: float
     due: float
-    sampled: float = -1.
+    verify_at: float = 0.
+    observe_until: float = 0.
+    sampled: dict = field(default_factory=dict)
     requested: bool = False
-    reported: bool = False
+    reported: set = field(default_factory=set)
+
+    def linked(self,now):
+        # A correct link during equip may disappear as BL2 finishes the swap.
+        # Recheck once after the transition, even after a successful PRE sample.
+        self.due = self.verify_at if now<self.verify_at else float("inf")
+
+
+def _equal_counts(pawn,watch):
+    """Read native counters only. Equality does not establish the actual clip contents."""
+    gun = pawn.Weapon
+    if not watch.gun or gun._get_address()!=watch.gun or gun.bDeleteMe:
+        return
+    count,last,reserve = gun.ReloadCnt,gun.LastClipSize,gun.AmmoNotInClip
+    if (type(count) is not int or type(last) is not int or type(reserve) is not int
+            or not 0<count==last<2**31 or not 0<=reserve<2**31):
+        return
+    try:
+        size = getattr(gun,"ClipSize",None)
+        size = getattr(size,"CurrentValue",size)
+    except Exception:
+        size = None  # The IntAttribute is optional. Do not infer a capacity.
+    if type(size) is int and size!=last:
+        return
+    if pawn.Weapon==gun and not gun.bDeleteMe:
+        return count,reserve
 
 
 def _target(personal, bonus):
@@ -299,13 +326,15 @@ class Rank50:
         self._status = self._summary = self._pending = None
         self._announce = 0.
         self._weapons = {}
-        self._delays = 0
+        self._delays = {}
         self._report_after = 0.
+        self._equal = {}
+        self._count_after = {}
 
-    def _late(self,watch):
-        if not watch.reported:
-            watch.reported = True
-            self._delays += 1
+    def _late(self,watch,stage):
+        if stage not in watch.reported:
+            watch.reported.add(stage)
+            self._delays[stage] = self._delays.get(stage,0)+1
 
     def weapon_event(self,get_pc,obj):
         """Observe a swap or a reload. No writes or skill manager calls in a weapon hook."""
@@ -337,15 +366,36 @@ class Rank50:
                 if not body or pc.WorldInfo!=get_pc().WorldInfo:
                     return
                 watch = self._weapons[key] = _WeaponCheck(body,gun,now,now)
-            if kind!="WillowPlayerPawn" and now-watch.sampled>=.04:
-                # Capture a late link even if BL2 repairs it before the next tick.
-                watch.sampled = now
+            if kind=="WillowPlayerPawn":
+                # Re-arm a completed check even when the same weapon returns.
+                # Coalesce duplicate notifications without delaying verification.
+                if now>=watch.verify_at:
+                    if watch.due==float("inf"):
+                        # The previous one-second window may be about to expire.
+                        watch.started = now
+                    watch.verify_at = now+.10
+                    watch.observe_until = now+.50
+                    watch.due = now
+                    watch.sampled.clear()
+                return
+            # ServerPerformReload and TimeWeaponReload can occur in the same
+            # frame. Neither PRE hook proves a round actually entered the clip.
+            stage = "richiesta al server" if kind=="WillowPlayerController" else "chiamata sull’arma"
+            if now-watch.sampled.get(stage,-1.)>=.04:
+                watch.sampled[stage] = now
                 watch.due = now
                 _,links,correct = _reload_link(pc,state,watch)
                 if links==1 and correct:
-                    watch.due = float("inf")
+                    watch.linked(now)
                 elif links is not None:
-                    self._late(watch)
+                    self._late(watch,stage)
+                # Keep the two PRE stages independent, even within the same frame.
+                # Optional fields must never change the modifier check above.
+                if now<watch.observe_until and now>=self._count_after.get(stage,0.):
+                    reading = _equal_counts(pawn,watch)
+                    if reading is not None:
+                        self._equal[stage] = reading
+                        self._count_after[stage] = now+10.
         except Exception:
             return  # Not all callers have a live player or an equipped weapon.
 
@@ -368,10 +418,10 @@ class Rank50:
                 if links is None:
                     continue
                 if links==1 and correct:
-                    watch.due = float("inf")
+                    watch.linked(now)
                     continue
                 if age>=.15:
-                    self._late(watch)
+                    self._late(watch,"controllo differito")
                 # One native refresh, never append, remove or copy a stack entry.
                 if (not watch.requested and links<=1 and not skill.bForceRefreshModifiersNextTick
                         and skill.GetGrade()==1
@@ -467,16 +517,24 @@ class Rank50:
         now = monotonic()
         if not enabled:
             self._weapons.clear()
-            self._delays = 0
+            self._delays.clear()
+            self._equal.clear()
+            self._count_after.clear()
         note = self._update(get_pc,sdk,enabled,now)
         if self._weapons:
             self._service_weapons(get_pc,now)
         if self._delays and now>=self._report_after:
-            delay = ("Grado Duro · Ricarica · collegamento non confermato alla richiesta "
-                     f"o dopo 150 ms dal cambio arma · casi {self._delays}.")
+            stages = " · ".join(f"{stage} {count}" for stage,count in self._delays.items())
+            delay = f"Grado Duro · Ricarica · collegamento non confermato · {stages}."
             self._report_after = now+10.
-            self._delays = 0
-            return f"{note} {delay}" if note else delay
+            self._delays.clear()
+            note = f"{note} {delay}" if note else delay
+        if self._equal:
+            stages = " · ".join(f"{stage} (ReloadCnt = LastClipSize = {count}, riserva {reserve})"
+                                for stage,(count,reserve) in self._equal.items())
+            reading = f"Grado Duro · Dopo cambio arma · {stages}."
+            self._equal.clear()
+            note = f"{note} {reading}" if note else reading
         return note
 
     def _update(self,get_pc,sdk,enabled,now):

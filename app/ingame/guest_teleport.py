@@ -1,6 +1,6 @@
 """Optional host-side travel requested by a stock BL2 chat command."""
 from copy import copy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from math import dist
 import re
 from time import monotonic
@@ -53,7 +53,7 @@ _REPLIES = {
     "selection":"Invalid or expired choice. Use !tp list.",
     "changed":"Destination changed. Use !tp list.",
     "empty":"No destinations here. Use !tp help.",
-    "no_quest":"No safe quest target. Follow the marker on foot.",
+    "no_quest":"Follow the marker or use !tp quest.",
     "no_side":"No reachable side quests here.",
     "no_hidden":"No hidden starter found. Check again after kills.",
     "step":"Quest stop. Follow the marker on foot.",
@@ -68,21 +68,21 @@ _REPLIES = {
     "no_back":"No return point here. Use !back within 120s.",
     "stuck":"Moved to a clear spot close by.",
     "no_info":"Information unavailable. Try again later.",
-    "scan":"Scan failed. Try again.",
-    "collision":"Destination blocked or out of reach.",
-    "exit_guard":"Exit route unverified. Use !tp list.",
-    "exit_space":"No safe spot beside the exit. Try !tp team.",
+    "scan":"Stand still and repeat the command.",
+    "collision":"Try !tp team or !tp fast.",
+    "exit_guard":"Use !tp exit for another route.",
+    "exit_space":"Try !tp team or !tp fast.",
     "weapon":"Equip a weapon and try again.",
     "done":"Teleported.",
     "adjusted":"Teleported to a clear spot nearby.",
-    "floor":"No safe spot.",
-    "terrain":"No safe spot. No walkable floor at this height.",
-    "obstacle":"No safe spot. Path blocked or too narrow.",
-    "occupied":"No safe spot. Another player is too close.",
-    "mission":"No safe spot. Reach the mission event on foot.",
-    "timeout":"No safe spot. Check timed out. Try again.",
+    "floor":"Try !tp team or !tp fast.",
+    "terrain":"Try !tp team or !tp fast.",
+    "obstacle":"Try !tp team or !tp fast.",
+    "occupied":"Try !tp team or !tp fast.",
+    "mission":"Follow the marker on foot.",
+    "timeout":"Try !tp team or !tp fast.",
     "approach":"Near the marker. Continue on foot.",
-    "error":"Teleport unconfirmed. Check before retrying.",
+    "error":"Check your position before retrying.",
 }
 _NOTES = {
     "wait":"Cerco le destinazioni. Resta fermo a piedi.",
@@ -181,6 +181,22 @@ class _AllyLocation(_Ally):
 
 
 @dataclass(frozen=True)
+class _Search:
+    """Only scalar scan data may survive a game tick. Never retain a native vector."""
+    token: tuple
+    size: tuple
+    start: tuple
+    cursor: int = 0
+    reason: str = "terrain"
+    proposal: tuple = ()
+    rescans: int = 0
+
+    @property
+    def verify(self):
+        return bool(self.proposal)
+
+
+@dataclass(frozen=True)
 class Request:
     session: tuple
     when: float
@@ -191,6 +207,7 @@ class Request:
     kismet: tuple
     selected: tuple | _Ally = ()
     respawn_camera: bool = False
+    search: _Search | None = None
 
 
 @dataclass
@@ -277,9 +294,24 @@ def _check(pc,owner,session,*,info=False):
 
 
 def _token(point):
-    return (point.key,tuple(point.position),tuple(point.landing),point.probe,point.barriers,
+    key = (point.key,point.label) if point.category=="side" and point.side_npc is True else point.key
+    return (key,tuple(point.position),tuple(point.landing),point.probe,point.barriers,
             point.radius,point.objective,point.alternate,point.station_actor,point.station_position,
             point.step,point.turnin_actor,point.category)
+
+
+def _matches_choice(point,selected):
+    current = _token(point)
+    if current==selected:
+        return True
+    # The worker re-read this mission, NPC, directive, map and arrival.
+    # Allow only slight motion, with identical mission barriers. The jump
+    # always uses the fresh landing and still needs all live clearance tests.
+    return (point.category=="side" and point.side_npc is True
+            and type(selected) is tuple and len(selected)==len(current)
+            and current[0]==selected[0] and current[3:]==selected[3:]
+            and teleport.mission_map.side_near(current[1],selected[1])
+            and teleport.mission_map.side_near(current[2],selected[2]))
 
 
 def needs_sources(job):
@@ -491,8 +523,10 @@ def _ground(pawn,start,depth):
 _DIRECTIONS = ((1,0),(-1,0),(0,1),(0,-1),(.707,.707),(-.707,-.707),(-.707,.707),(.707,-.707))
 
 
-def _supported(pawn,spot,height,radius):
+def _supported(pawn,spot,height,radius,deadline=None):
     for x,y in ((0,0),(radius,0),(-radius,0),(0,radius),(0,-radius)):
+        if deadline is not None and monotonic()>=deadline:
+            return False
         edge = copy(spot)
         edge.X,edge.Y = spot.X+x,spot.Y+y
         surface = _ground(pawn,edge,height+32)
@@ -502,7 +536,8 @@ def _supported(pawn,spot,height,radius):
 
 
 def _crosses(point,origin,pos,height,radius):
-    strict = getattr(point,"step",False) or getattr(point,"category",None) in _SOURCES
+    strict = (getattr(point,"step",False) or getattr(point,"probe",False)
+              or getattr(point,"category",None) in _SOURCES)
     for center,extent in point.barriers:
         expanded = extent[0]+radius,extent[1]+radius,extent[2]+height
         if strict:
@@ -552,6 +587,47 @@ def _route_party(pc):
     return tuple(sorted(keys))
 
 
+def _recovery_offsets(route,anchor,origin,bodies,radius,action):
+    """Keep the usual berths first. Spend spare probes towards usable space."""
+    if action in ("back","step","source"):
+        yield 0.,0.
+    if action=="source" and route.alternate is not True:
+        return
+    gap = radius+(48 if action=="stuck" else 90)
+    if action=="step":
+        gap = min(gap,136.)
+    for dx,dy in _DIRECTIONS:
+        yield dx*gap,dy*gap
+    if action not in ("back","alternate","source"):
+        return
+
+    # A terminal may be offset from its diamond. Prefer its pedestrian
+    # annulus, or the side away from a nearby giver or enemy carrier.
+    extra = gap+min(radius,32.)
+    aim = origin
+    away = False
+    if action!="back":
+        terminal = route.station_actor or route.category in ("fast","exit")
+        aim = route.station_position if route.station_actor else route.position
+        if not teleport._vector(aim):
+            return
+        distance = dist(anchor[:2],aim[:2])
+        if route.radius and distance+route.radius<extra:
+            # A narrow search area may only fit a closer offset.
+            extra = max(radius+12.,distance+route.radius-3.)
+        if terminal or action=="source":
+            minimum = 350 if route.kind==teleport._CARRIER else max(100,2*radius)
+            away = distance<minimum+gap
+    if dist(anchor[:2],aim[:2])<1:
+        nearby = [body for _,body in bodies if 1<=dist(anchor[:2],body[:2])<2*gap]
+        aim = min(nearby,key=lambda p:dist(anchor[:2],p[:2])) if nearby else origin
+        away = bool(nearby)
+    length = dist(anchor[:2],aim[:2])
+    scale = (-extra if away else extra)/length if length else 0.
+    x,y = ((aim[0]-anchor[0])*scale,(aim[1]-anchor[1])*scale) if length else (extra,0.)
+    yield from ((x,y),(-y,x),(y,-x),(-x,-y))
+
+
 def _recovery_spot(pc,pawn,route,anchor,size,action):
     """Probe at most nine local alternatives without moving. Never accept a supplied vector."""
     height,radius = size
@@ -560,27 +636,34 @@ def _recovery_spot(pc,pawn,route,anchor,size,action):
     center.X,center.Y,center.Z = anchor
     extent = copy(center)
     extent.X,extent.Y,extent.Z = radius,radius,height
-    directions = ((0,0),)+_DIRECTIONS if action in ("back","step","source") else _DIRECTIONS
-    gap = radius+(48 if action=="stuck" else 90)
-    if action=="step":
-        gap = min(gap,136.)
-    if action=="source" and route.alternate is not True:
-        directions = ((0,0),)
     bodies = _bodies(pc,pawn)
     at_anchor = tuple(actor for actor,body in bodies if action!="stuck" and dist(anchor,body)<60)
     deadline = monotonic()+.005
-    for dx,dy in directions:
-        if monotonic()>=deadline:
+    probes = 0
+    for dx,dy in _recovery_offsets(route,anchor,origin,bodies,radius,action):
+        if probes>=9 or monotonic()>=deadline:
             return
         request = copy(center)
-        request.X,request.Y,request.Z = center.X+dx*gap,center.Y+dy*gap,center.Z+32
+        request.X,request.Y,request.Z = center.X+dx,center.Y+dy,center.Z+32
+        if action in ("back","source","alternate"):
+            # Skip a point only if even the largest allowed FindSpot shift
+            # (12 horizontally, 40 vertically) cannot clear another player.
+            xy = request.X,request.Y
+            if any(abs(body[2]-center.Z)<height+140-40 and dist(body[:2],xy)<radius+76-12
+                   for _,body in bodies):
+                continue
+            if action!="back" and route.radius and dist(xy,route.position[:2])>route.radius+12:
+                continue
+        probes += 1
         ground = _ground(pawn,request,height+80)
         if ground is None or abs(ground+height-center.Z)>32:
             continue
+        if monotonic()>=deadline:
+            return
         request.Z = ground+height+8
         expected = _xyz(request)
         result = pawn.FindSpot(extent,request)
-        if not isinstance(result,tuple) or len(result)!=2 or type(result[0]) is not bool:
+        if monotonic()>=deadline or not isinstance(result,tuple) or len(result)!=2 or type(result[0]) is not bool:
             return
         if not result[0]:
             continue
@@ -627,7 +710,7 @@ def _recovery_spot(pc,pawn,route,anchor,size,action):
                     continue
             elif not _supported(pawn,middle,height,radius):
                 continue
-        if _supported(pawn,spot,height,radius) and monotonic()<deadline:
+        if monotonic()<deadline and _supported(pawn,spot,height,radius) and monotonic()<deadline:
             return spot
 
 
@@ -663,9 +746,16 @@ def _marker_offsets(point,origin,radius):
             yield gap,*dirs[index]
     for dx,dy in _DIRECTIONS[:4]:
         yield 2*radius+12,dx,dy
+    # Fill gaps between the original rings, including the opposite side of
+    # the platform. No more than four additional sets of eight rays.
+    for extra in (210,470,790,1120):
+        if start+extra>limit:
+            break
+        for dx,dy in _DIRECTIONS:
+            yield start+extra,dx,dy
 
 
-def _at_marker(pc,pawn,point,size):
+def _at_marker(pc,pawn,point,size,search):
     """Search locally at the height of this verified objective. No speculative jumps."""
     height,radius = size
     origin = _xyz(pawn.Location)
@@ -675,14 +765,24 @@ def _at_marker(pc,pawn,point,size):
     extent.X,extent.Y,extent.Z = radius,radius,height
     # Bound the cost on PlayerTick. A new list or a group of markers costs
     # no game-thread probes until the player actually requests a jump.
-    deadline = monotonic()+.005
-    reason = "terrain"
-    for gap,dx,dy in _marker_offsets(point,origin,radius):
-        if monotonic()>=deadline:
-            return None,"timeout"
+    deadline = monotonic()+.002
+    stop = deadline+.003
+    reason = search.reason
+    for index,(gap,dx,dy) in enumerate(_marker_offsets(point,search.start,radius)):
+        if index<search.cursor:
+            continue
+        if search.verify and index!=search.cursor:
+            if search.rescans<3:
+                return None,replace(search,cursor=index,reason=reason,proposal=())
+            break
+        if index>search.cursor and (index-search.cursor>=8 or monotonic()>=deadline):
+            return None,replace(search,cursor=index,reason=reason)
         ray = copy(extent)
         ray.X,ray.Y,ray.Z = x+dx*gap,y+dy*gap,z+320-height
         surface = _ground(pawn,ray,640)
+        if monotonic()>=stop:
+            reason = "timeout"
+            continue
         if surface is None:
             continue
         ray.Z = surface+height+10
@@ -692,6 +792,9 @@ def _at_marker(pc,pawn,point,size):
         if reason=="terrain":
             reason = "obstacle"
         result = pawn.FindSpot(extent,ray)
+        if monotonic()>=stop:
+            reason = "timeout"
+            continue
         if not isinstance(result,tuple) or len(result)!=2 or type(result[0]) is not bool:
             return None,"obstacle"
         if not result[0]:
@@ -699,6 +802,7 @@ def _at_marker(pc,pawn,point,size):
         spot = result[1]
         pos = _xyz(spot)
         if (not teleport._vector(pos) or dist(pos,expected)>12 or abs(pos[2]-z)>300
+                or (search.verify and dist(pos,search.proposal)>12)
                 or dist(pos,point.position)>min(point.radius or 1600,1600)):
             continue
         if _crosses(point,origin,pos,height,radius):
@@ -713,8 +817,15 @@ def _at_marker(pc,pawn,point,size):
         near.X,near.Y = x+dx*radius,y+dy*radius
         if abs(spot.Z-z)>200:
             near.Z = z
-        if _clear(pawn,spot,near) and _supported(pawn,spot,height,radius):
-            return (spot,None) if monotonic()<deadline else (None,"timeout")
+        if (monotonic()<stop and _clear(pawn,spot,near)
+                and _supported(pawn,spot,height,radius,stop) and monotonic()<stop):
+            # If a search spanned multiple ticks, require one fresh worker
+            # read and retest this exact offset before calling TeleportPlayer.
+            if not search.verify and (search.cursor or monotonic()>=deadline):
+                return None,replace(search,cursor=index,proposal=pos,rescans=search.rescans+1)
+            return spot,None
+        if monotonic()>=stop:
+            reason = "timeout"
     return None,reason
 
 
@@ -1231,10 +1342,14 @@ class Guests:
                      and (p.category==sources if sources else p.category not in _SOURCES)
                      and _candidate(p)]
             if job.selected:
-                ready = [p for p in ready if _token(p)==job.selected]
+                ready = [p for p in ready if _matches_choice(p,job.selected)]
                 if len(ready)!=1:
                     return self._reply(pc,owner,"changed")
             ready.sort(key=lambda p:(p.category!="objective",p.distance,p.key))
+            if job.search is not None:
+                probes = [p for p in ready if p.category=="objective"]
+                if (len(probes)!=1 or not probes[0].probe or _token(probes[0])!=job.search.token):
+                    return self._reply(pc,owner,"changed")
             if job.action=="go":
                 ready = [p for p in ready if p.category=="objective"]
                 if not ready:
@@ -1249,6 +1364,9 @@ class Guests:
                 return
             if ready[0].probe:
                 success = self._approach(pc,owner,pawn,job,snapshot,ready[0])
+                if type(success) is _Search:
+                    attempt = False
+                    return replace(job,search=success)
                 return
             # The destination only comes from the host's fresh read-only scan.
             # Normal UE3 collision handling can reject the move. No raw writes.
@@ -1374,10 +1492,17 @@ class Guests:
             return self._reply(pc,owner,"foot")
         if getattr(pawn,"Weapon",None) is None:
             return self._reply(pc,owner,"weapon")
-        spot,reason = _at_marker(pc,pawn,point,size)
+        search = job.search or _Search(_token(point),size,snapshot[2])
+        if size!=search.size:
+            return self._reply(pc,owner,"foot")
+        spot,reason = _at_marker(pc,pawn,point,size,search)
         if self._session is not job.session or guest_pawn(pc,job.guest)!=pawn:
             return self.note("session")
         if spot is None:
+            if type(reason) is _Search:
+                if 0<=monotonic()-job.when<5.:
+                    return reason
+                reason = "timeout"
             return self._reply(pc,owner,reason)
         if (_check(pc,owner,job.session)!=snapshot or _walking(pawn)!=size
                 or not 0<=monotonic()-job.when<6.):

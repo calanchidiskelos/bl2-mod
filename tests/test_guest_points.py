@@ -36,16 +36,20 @@ class GuestPointTests(unittest.TestCase):
     def sources(self,category="hidden"):
         return tp.guest_points(self.steam,self.host,self.guest,self.origin,sources=category)
 
+    def giver(self,mission=1,board=0):
+        s = self.s
+        key = (s.world,s.level,1234,30,mission,34,3456,s.level,board,4567,1)
+        return tp.travel_stations.Station(key,s.target,"Offer","side",())
+
     def test_quest_source_scan_never_uses_a_guest_as_host_or_launches_a_mission(self):
         s = self.s
-        sources = tuple(tp.travel_stations.Station((s.world,s.level,k),s.target,k,k,())
-                        for k in ("side","hidden"))
+        sources = (self.giver(),tp.travel_stations.Station((s.world,s.level,"hidden"),s.target,"hidden","hidden",()))
         with patch.object(tp.mission_map,"travel_sources",return_value=sources) as scan:
             self.assertEqual(self.read()[0].category,"objective")
             scan.assert_not_called()
             with patch.object(tp,"_mission") as objectives:
                 result = self.sources("side")
-                scan.assert_called_with(s,(s.pc,s.pawn,s.world),enemies=False)
+                scan.assert_called_with(s,(s.pc,s.pawn,s.world),side_only=True)
                 result += self.sources()
                 objectives.assert_not_called()
             self.assertEqual([p.category for p in result],["side","hidden"])
@@ -53,6 +57,26 @@ class GuestPointTests(unittest.TestCase):
             self.assertTrue(all(p.landing and p.alternate and not p.step for p in result))
             self.assertEqual(scan.call_count,4)
             scan.assert_called_with(s,(s.pc,s.pawn,s.world),enemies=True)
+
+    def test_pacing_giver_keeps_checked_anchor_and_latest_marker_only(self):
+        npc,board,expired = self.giver(),self.giver(2,123),self.giver(3)
+        x,y,z = npc.position
+        moved = replace(npc,position=(x+9,y+18,z))
+        with patch.object(tp.mission_map,"travel_sources",side_effect=[(npc,expired,board),(board,moved)]):
+            found = self.sources("side")
+        self.assertEqual(len(found),2)
+        self.assertTrue(found[0].side_npc)
+        self.assertEqual(found[0].position,moved.position)
+        self.assertEqual(found[0].distance,round(dist(self.origin,moved.position)))
+        self.assertFalse(found[1].side_npc)
+        self.assertTrue(all(p.landing and p.alternate for p in found))
+
+    def test_lost_side_offer_never_authorizes_a_stale_jump(self):
+        a = self.giver()
+        x,y,z = a.position
+        for new in ((),(replace(a,position=(x+500,y,z)),),(self.giver(2),)):
+            with patch.object(tp.mission_map,"travel_sources",side_effect=[(a,),new]):
+                self.assertEqual(self.sources("side"),())
 
     def test_moving_enemy_does_not_invalidate_a_verified_drop(self):
         s = self.s
@@ -74,7 +98,7 @@ class GuestPointTests(unittest.TestCase):
 
     def test_unreadable_mission_volumes_cannot_allow_side_landings(self):
         s = self.s
-        item = tp.travel_stations.Station((1,),s.target,"offer","side",())
+        item = self.giver()
         with patch.object(tp.mission_map,"travel_sources",return_value=(item,)),patch.object(
                 tp.travel_stations,"stations",side_effect=self._unknown_trigger):
             self.assertEqual(self.sources("side"),())
