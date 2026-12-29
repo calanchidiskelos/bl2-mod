@@ -1,6 +1,6 @@
 # Nemici e bottino
 
-Il Monitor 0.10.7 attiva la mod con il profilo dell’host. Per gestirla a mano, entra in partita in singolo o da host con uno qualsiasi dei sei personaggi e usa **F8 → Nemici e bottino ×2**. Lo stesso interruttore disattiva la mod. Gli ospiti possono giocare senza installarla.
+Il Monitor 0.10.8 attiva la mod con il profilo dell’host. Per gestirla a mano, entra in partita in singolo o da host con uno qualsiasi dei sei personaggi e usa **F8 → Nemici e bottino ×2**. Lo stesso interruttore disattiva la mod. Gli ospiti possono giocare senza installarla.
 
 ## Come funziona il moltiplicatore
 
@@ -41,7 +41,7 @@ La mod cambia temporaneamente le tabelle del singolo distributore durante la gen
 
 - **Risorse.** Il moltiplicatore delle risorse dei nemici resta attivo sulle liste verificate anche se la mod non modifica alcuna tabella di equipaggiamento.
 - **Bottino casuale.** Il filtro dal blu in su riguarda scudi, mod granata, mod di classe e reliquie nelle tabelle compatibili. Il gioco determina il livello e le varianti disponibili. La mod lascia intatte le armi impugnate dai nemici, le ricompense dedicate e gli oggetti già generati o raccolti.
-- **Raccolta automatica** · Chiudi F8 e avvicinati a piedi alle risorse a terra o esposte nei contenitori aperti. Il raggio arriva a 512 unità per le risorse condivise compatibili.
+- **Raccolta automatica** · Chiudi F8 e avvicinati a piedi alle risorse a terra o esposte nei contenitori aperti. Il raggio arriva a 512 unità per le risorse condivise compatibili. Puoi restare fermo mentre le risorse cadono. La mod le ricontrolla durante l’atterraggio e continua a esaminare a turno quelle già a terra.
 
 Il server cerca le risorse a 360° attorno a ogni giocatore idoneo. Se un tentativo non rimuove il pacco, ai passaggi successivi prova anche gli altri giocatori nelle vicinanze. Restano manuali armi, scudi, altro equipaggiamento, acquisti e oggetti di missione.
 

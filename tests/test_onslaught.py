@@ -23,6 +23,7 @@ class OnslaughtTests(unittest.TestCase):
     def setUp(self):
         self.clock = self.enterContext(patch.object(onslaught,"monotonic",return_value=0.))
         self.guard = onslaught.Onslaught()
+        self.skill_defs = {}
         self.manager = Actor(ActiveSkills=[],bUpdatingSkills=False)
         self.game = Actor("WillowCoopGameInfo",GlobalSkillManager=self.manager,
                           Teams=[Actor(TeamIndex=i) for i in range(3)],TravelCountdownTime=0,NumPlayers=0)
@@ -56,7 +57,10 @@ class OnslaughtTests(unittest.TestCase):
         damage,speed = effect(onslaught._DAMAGE,.06),effect(onslaught._SPEED,.12)
         stack = owner.Pawn.GroundSpeedModifierStack
         stack.append(speed.Modifier)
-        skill = Actor("Skill",Definition=Actor("SkillDefinition",_path_name=lambda:path),
+        definition = self.skill_defs.setdefault(path,Actor("SkillDefinition",_path_name=lambda:path,
+                                                          SkillType=3,DurationType=0,TrackedSkillType=0,
+                                                          CustomStackCount=None))
+        skill = Actor("Skill",Definition=definition,Duration=0.,
                       SkillState=1,SkillInstigator=owner,GetGrade=lambda:grade,ActivatedTime=stamp,
                       AdditionalSkillTarget=None,bWantsToDeactivate=False,bForceRefreshModifiersNextTick=False,
                       SkillEffects=[damage,speed])

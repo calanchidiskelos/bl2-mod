@@ -188,10 +188,10 @@ class PerformanceTests(unittest.TestCase):
                       "già esauriti alla scoperta 3",history[-1])
         self.assertIn("Controlli viaggio nella sessione · menu esclusi 5 "
                       "(di cui stazione dell’iniziatore 4), menu non esclusi 6",history[-1])
-        self.assertIn("Onslaught nella sessione · picco copie simultanee 7, "
-                      "bonus velocità duplicati corretti 8, anomalie non risolte 0",history[-1])
+        self.assertIn("Abilità dopo le uccisioni nella sessione · picco copie simultanee 7, "
+                      "copie in eccesso rimosse 8, anomalie non risolte 0",history[-1])
         self.monitor.poll(12,self.sample)
-        self.assertNotIn("Onslaught",history[-1])
+        self.assertNotIn("Abilità dopo le uccisioni",history[-1])
         self.assertEqual(perf.Monitor().history,history)
 
     def test_muzzle_counts_are_optional_strict_anonymous_totals(self):

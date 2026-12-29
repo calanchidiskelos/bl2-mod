@@ -216,7 +216,7 @@ class Bridge:
         self._tick_at = self._tick_stamp = None
         self._advancing = False
         self._frames = _HostFrames()
-        self._menu_report_after = 0.
+        self._menu_report_after = self._menu_skip_after = 0.
         self._deferred_loot = False
         self.guard = ServiceGuard(log)
         self.runtime.service_paused = self.guard.paused
@@ -372,6 +372,9 @@ class Bridge:
             if type(count) is int and count and monotonic()>=self._menu_report_after:
                 self._menu_report_after = monotonic()+5.
                 self.log.info(f"BL2 Mod | Viaggio con E | {event} · menu esclusi dal controllo {count}")
+            elif type(count) is str and monotonic()>=self._menu_skip_after:
+                self._menu_skip_after = monotonic()+5.
+                self.log.info(f"BL2 Mod | Viaggio con E | {event} · menu non esclusi · {count}")
         def begin(game,args):
             self.runtime.begin_travel_check(event,self._pc,game,args)
         if (self._bind(_TRAVEL+event,finish,post=True,required=False)

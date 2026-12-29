@@ -1,18 +1,37 @@
-# BL2 Mod Server 0.10.7
+# BL2 Mod Server 0.10.8
 
 Il Monitor avvia una partita pubblica o riservata agli amici su **Borderlands 2 per Steam, Windows x64, build 9218157**. L’host occupa un posto separato e può accogliere fino a quattro ospiti. Gli ospiti entrano con il gioco normale e possono usare i comandi `!tp` in chat.
 
 ## Download per il PC host
 
-| File della [release 0.10.7](https://github.com/calanchidiskelos/bl2-mod/releases/tag/server-v0.10.7) | A cosa serve |
+| File della [release 0.10.8](https://github.com/calanchidiskelos/bl2-mod/releases/tag/server-v0.10.8) | A cosa serve |
 | --- | --- |
-| [BL2-Mod-Server-0.10.7.exe](https://github.com/calanchidiskelos/bl2-mod/releases/download/server-v0.10.7/BL2-Mod-Server-0.10.7.exe) | Installa la mod, avvia BL2 tramite Steam e monitora la partita. |
-| [Updater-Server.exe](https://github.com/calanchidiskelos/bl2-mod/releases/download/server-v0.10.7/Updater-Server.exe) | Verifica gli aggiornamenti e scarica il Monitor nella stessa cartella. |
-| [BL2-Indipendente-0.3.0.zip](https://github.com/calanchidiskelos/bl2-mod/releases/download/server-v0.10.7/BL2-Indipendente-0.3.0.zip) | Componente facoltativo con il driver nativo compatibile e la console di verifica. |
+| [BL2-Mod-Server-0.10.8.exe](https://github.com/calanchidiskelos/bl2-mod/releases/download/server-v0.10.8/BL2-Mod-Server-0.10.8.exe) | Installa la mod, avvia BL2 tramite Steam e monitora la partita. |
+| [Updater-Server.exe](https://github.com/calanchidiskelos/bl2-mod/releases/download/server-v0.10.8/Updater-Server.exe) | Verifica gli aggiornamenti e scarica il Monitor nella stessa cartella. |
+| [BL2-Indipendente-0.3.0.zip](https://github.com/calanchidiskelos/bl2-mod/releases/download/server-v0.10.8/BL2-Indipendente-0.3.0.zip) | Componente facoltativo con il driver nativo compatibile e la console di verifica. |
 
 Tieni i due EXE nella stessa cartella con i nomi originali. Se hai già un personaggio abbinato, segui la [procedura di aggiornamento](#aggiornare-il-monitor-da-github). Per una nuova installazione crea prima un salvataggio in BL2 e poi segui il [primo avvio](#primo-avvio-e-abbinamento).
 
 **Distributori** — il profilo controlla anche il primo assortimento dei tre negozi standard. Cerca armi, scudi, mod di classe e mod granata dal blu in su e un’offerta leggendaria. Se il negozio è già in uso o le tabelle non sono verificabili, conserva la merce del gioco. Le cure e le munizioni restano disponibili.
+
+## Novità della 0.10.8
+
+Quando l’host è separato dalla squadra, il Monitor controlla 18 abilità temporanee degli ospiti. Se BL2 mantiene attive più copie dopo le uccisioni, la mod verifica il personaggio e la singola abilità in due controlli successivi. Rimuove una copia vecchia per volta e conserva l’attivazione più recente. Nella scheda delle prestazioni puoi verificare le rimozioni confermate e le anomalie rimaste aperte.
+
+| Personaggio | Abilità controllate |
+| --- | --- |
+| Axton | Onslaught, Metal Storm, Quick Charge |
+| Gaige | Unstoppable Force, Evil Enchantress |
+| Krieg | Blood Twitch, Nervous Blood, Fuel the Fire |
+| Maya | Kinetic Reflection, Inertia, Life Tap, Blight Phoenix |
+| Salvador | Lay Waste, 5 Shots or 6, I’m the Juggernaut |
+| Zer0 | Killer, F0ll0wthr0ugh, Grim |
+
+Gli accumuli previsti da Anarchia, Upshot Robot, Bloodlust e dalle altre abilità fuori elenco restano invariati. La mod lascia al gioco la gestione delle durate, della velocità di base, degli scudi e dei danni. Durante i caricamenti il controllo si ferma. Se un ospite è in un menu o in attesa di rianimazione, gli altri possono continuare a ricevere le correzioni.
+
+Con la **raccolta automatica** attiva puoi restare fermo. La mod ricontrolla le risorse appena cadute mentre si posano a terra e continua a scorrere le altre risorse della mappa. Restano gli stessi limiti di distanza e capacità. Armi, equipaggiamento e oggetti di missione restano a terra.
+
+Con **Viaggio con E** attivo, la stazione riconosce anche schermate sovrapposte e compagni in veicolo. Se BL2 chiude il menu e perde il riferimento a chi ha avviato il viaggio, la mod verifica due volte la destinazione, la squadra e il timer già in corso prima di ridurlo all’ultimo scatto. Il registro riporta il motivo dei controlli falliti sui menu.
 
 ## Gestione dell’host
 
@@ -92,7 +111,7 @@ Se il monitor sospende il profilo dopo un ripristino incerto, controlla **F8 →
 
 ### Aggiornare il monitor da GitHub
 
-1. Scarica [Updater-Server.exe](https://github.com/calanchidiskelos/bl2-mod/releases/download/server-v0.10.7/Updater-Server.exe) una volta sul PC host. Tienilo nella stessa cartella di **BL2-Mod-Server-0.10.7.exe** e conserva i nomi originali. Se manca il monitor, puoi scaricarlo anche da una cartella vuota con il solo updater.
+1. Scarica [Updater-Server.exe](https://github.com/calanchidiskelos/bl2-mod/releases/download/server-v0.10.8/Updater-Server.exe) una volta sul PC host. Tienilo nella stessa cartella di **BL2-Mod-Server-0.10.8.exe** e conserva i nomi originali. Se manca il monitor, puoi scaricarlo anche da una cartella vuota con il solo updater.
 2. Apri **Updater-Server.exe**. Il controllo usa il profilo GitHub CLI del PC host con accesso al repository privato. Per accedere, apri un nuovo terminale sul server e usa [gh auth login](https://cli.github.com/manual/gh_auth_login) con `gh auth login --hostname github.com --web`. In alternativa seleziona **Usa token temporaneo** e inserisci sul server un token GitHub fine-grained limitato a `calanchidiskelos/bl2-mod`, con **Contents** in sola lettura. Premi **Verifica**. L’updater tiene il token in memoria per questa operazione. Evita di condividere il token o di salvarlo nella cartella del programma.
 3. Confronta la versione locale con quella disponibile. **Aggiorna** scarica il nuovo monitor accanto al precedente, verifica dimensioni e SHA-256 e conserva gli altri file. Questo passaggio si può fare anche durante una partita. Il controllo parte solo quando apri l’updater o premi **Verifica**.
 4. Premi **Apri monitor** quando l’host è solo. Se stai passando da una versione precedente, prima usa **Salva ed esci** in BL2, chiudi il gioco e il vecchio Monitor. Se necessario, conferma **Aggiorna BL2 Mod** per aggiornare anche i file della mod in Steam. Il personaggio rimane abbinato. Quando compare **BL2 Mod verificato**, premi **Avvia host**.
@@ -328,7 +347,7 @@ Lascia BL2 aperto, fuori dai menu e con il personaggio al sicuro. L’host parte
 - Attiva il raduno con un giocatore quando arriva un compagno. Se tutti escono, attende il rientro di un compagno nella stessa sessione. In una nuova sessione riattiva l’opzione. Le altre mod rimangono a scelta dell’host.
 - Spegnendo Host permanente, il raduno torna alla condizione precedente. Spegnendo il raduno manualmente si disattiva anche Host permanente. Le fasi già avviate restano attive.
 - BL2 gestisce i progressi e i salvataggi. La mod verifica un archivio ZIP per ogni salvataggio locale e include il relativo .bak se presente. Riutilizza le copie identiche e pubblica i nuovi ZIP solo dopo la verifica. Se rileva un vecchio ZIP troncato compatibile, lo conserva e crea una copia con suffisso `-recupero`. Non scrive in SaveData e non copia i salvataggi remoti degli ospiti.
-- I compagni possono usare le uscite e le stazioni consentite da BL2. Con **Viaggio con E** attivo, la mod prova ad accelerare il conto alla rovescia di un viaggio già iniziato da un compagno riconosciuto. Il monitor attiva la funzione all’arrivo del primo compagno anche se l’host ha un avviso aperto. Quando un ospite chiede di partire, il server può ignorare i menu aperti dagli altri giocatori, compreso l’host. Il controllo vale anche con cinque giocatori. Il server ripristina gli indicatori dei menu al termine della chiamata, senza chiudere direttamente le schermate. Restano i controlli su scambi, salvataggi, duelli, rianimazioni e validità del gruppo. Se BL2 blocca la richiesta sul PC ospite prima di inviarla, il server non può intervenire. Alle uscite tra mappe supporta anche conducenti e passeggeri riconosciuti, dopo aver ricontrollato il posto occupato. Per queste uscite, se BL2 non indica chi ha avviato il viaggio, la mod verifica due volte gruppo, destinazione e conto alla rovescia. Se i controlli falliscono, resta il tempo normale. Anche per gli ospiti a piedi, il server verifica che il gruppo sia completo e il conto alla rovescia sia ancora attivo. Solo l’host decide se attivare la mod. Il teletrasporto con F7 resta riservato all’host.
+- I compagni possono usare le uscite e le stazioni consentite da BL2. Con **Viaggio con E** attivo, la mod prova ad accelerare il conto alla rovescia di un viaggio già iniziato da un compagno riconosciuto. Il monitor attiva la funzione all’arrivo del primo compagno anche se l’host ha un avviso aperto. Quando un ospite chiede di partire, il server può ignorare i menu aperti dagli altri giocatori, compreso l’host. Il controllo vale anche con cinque giocatori. Il server ripristina gli indicatori dei menu al termine della chiamata, senza chiudere direttamente le schermate. Restano i controlli su scambi, salvataggi, duelli, rianimazioni e validità del gruppo. Se BL2 blocca la richiesta sul PC ospite prima di inviarla, il server non può intervenire. Alle uscite tra mappe supporta anche conducenti e passeggeri riconosciuti, dopo aver ricontrollato il posto occupato. Alle uscite e alle stazioni di viaggio rapido, se BL2 non indica chi ha avviato il viaggio, la mod verifica due volte gruppo, destinazione e conto alla rovescia. Se i controlli falliscono, resta il tempo normale. Anche per gli ospiti a piedi, il server verifica che il gruppo sia completo e il conto alla rovescia sia ancora attivo. Solo l’host decide se attivare la mod. Il teletrasporto con F7 resta riservato all’host.
 - Alcune missioni possono richiedere un’azione specifica dell’host. La mod ricontrolla i raduni compatibili e lascia l’avanzamento della storia al gioco.
 
 ### 2 · Posti extra

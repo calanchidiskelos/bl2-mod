@@ -12,6 +12,8 @@ _BUDGET = .00125
 _COOLDOWN = 2.
 _SCAN = 48
 _MAX_ATTEMPTS = 3
+_HINT_LIMIT = 24
+_LANDING_WINDOW = 2.5
 _RADIUS = 512.
 _SHARE_RANGE = 262144.
 _AMMO = frozenset(path for path in auto_collect._ALLOWED if path.startswith("gd_ammodrops."))
@@ -556,6 +558,7 @@ class ContainerLoot:
             self._unseen.discard(key)
             if self.on_pickup is not None:
                 self.on_pickup(player)
+            return True
         except Exception:
             pass
 
@@ -584,6 +587,9 @@ class ContainerLoot:
         self._next = 0.
         self._offset = 0
         self._retry = {}
+        self._hints = OrderedDict()
+        self._sweep_due = False
+        self._next_tail = 0.
         self._last = OrderedDict()
         self._reserve = OrderedDict()
         self._unseen = set()
@@ -679,6 +685,35 @@ class ContainerLoot:
             self._reported.add(message)
             return message
 
+    def _watch(self,slot,due):
+        # A slot is a scheduling hint only. Do not retain the pickup, its
+        # previous owner, or any permission across game-thread callbacks.
+        self._hints[slot] = due,due+_LANDING_WINDOW
+        self._hints.move_to_end(slot)
+        if len(self._hints)>_HINT_LIMIT:
+            self._hints.popitem(last=False)
+
+    def _priority(self,size,start,width,now):
+        # BL2 often appends drops while they are still in flight. Revisit a
+        # bounded tail until they settle even if nobody moves or aims at them.
+        if size>width and 0<self._size<size:
+            for slot in range(max(self._size,size-8),size):
+                self._watch(slot,now)
+        priority = []
+        for slot,(due,end) in tuple(self._hints.items()):
+            if slot>=size or end<=now:
+                del self._hints[slot]
+            elif (not self._sweep_due and due<=now and len(priority)<4
+                  and (slot-start)%size>=width):
+                priority.append(slot)
+        # A removal and a new drop can cancel out in the observed count.
+        # Borrow a single slot from the regular slice on otherwise quiet passes.
+        if (not priority and not self._sweep_due and now>=self._next_tail and self._size
+                and size-1 not in self._hints and (size-1-start)%size>=width):
+            priority.append(size-1)
+            self._next_tail = now+.6
+        return priority
+
     pressure = 0
 
     def update(self,get_pc,identity):
@@ -705,25 +740,31 @@ class ContainerLoot:
             live = globals_.PickupList
             size = len(live)
             if not size:
-                self._offset = self._left = 0
+                self._size = self._offset = self._left = 0
+                self._hints.clear()
+                self._sweep_due = False
+                self._next_tail = 0.
                 self._reserve.clear()
                 self._unseen.clear()
                 self._retry.clear()
                 self._last.clear()
                 return
             self._retry = {key:end for key,end in self._retry.items() if now<end}
+            level = self.pressure
+            width = min(size,(_SCAN,32,16)[level])
+            start = self._offset%size
+            priority = self._priority(size,start,width,now)
             if self._left<=0 or self._size!=size:
                 self._size = self._left = size
                 self._unseen = set(self._reserve)
             # Snapshot a bounded slice. A reserve retry also rechecks its live
             # slot immediately before calling BL2, in case the array changed.
-            start = self._offset%size
             # Defer scanning more slots under pressure. The cursor, the reserve
             # and every native pickup check survive between slices.
-            level = self.pressure
             budget = (_BUDGET,.00095,.00065)[level]
             attempts_limit = (_MAX_ATTEMPTS,2,1)[level]
-            batch = tuple(live[(start+i)%size] for i in range(min(size,(_SCAN,32,16)[level])))
+            slots = priority+[(start+i)%size for i in range(width-len(priority))]
+            batch = tuple(live[slot] for slot in slots)
             sample = _sample(pc)
             capacity = {}
             attempts = 0
@@ -734,9 +775,16 @@ class ContainerLoot:
                 if i and (checked or i>=8) and monotonic()-now >= budget:
                     self._next = now+.08
                     break
-                slot = (start+i)%size
-                self._offset = (slot+1)%size
-                self._left -= 1
+                slot = slots[i]
+                # If a costly priority check consumes the budget, the next
+                # tick must resume the full sweep, even under continuous fire.
+                self._sweep_due = i<len(priority)
+                if self._sweep_due:
+                    if slot in self._hints:
+                        self._hints.move_to_end(slot)
+                else:
+                    self._offset = (slot+1)%size
+                    self._left -= 1
                 if pickup is None:
                     continue
                 try:
@@ -830,7 +878,12 @@ class ContainerLoot:
                     self._retry.pop(key,None)
                     self._reserve.pop(key,None)
                     continue
-                self._record(refs,key,pending)
+                if self._record(refs,key,pending):
+                    self._hints.pop(slot,None)
+                elif size>width:
+                    # Native success can be silent. Recheck live eligibility
+                    # after the normal cooldown, never issue a second claim now.
+                    self._watch(slot,now+_COOLDOWN)
                 if pending:
                     self._requests += 1
                     redeemed = True

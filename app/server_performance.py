@@ -36,7 +36,7 @@ def _density(value):
 
 
 def _checks(value):
-    """Optional map totals for groups, then session counters for travel and Onslaught."""
+    """Optional map totals for groups, then session counters for travel and kill skills."""
     if (type(value) in (list,tuple) and len(value)==9 and
             all(type(n) is int and 0<=n<=65535 for n in value)):
         return list(value)
@@ -227,8 +227,8 @@ def _line(row):
                    f"già esauriti alla scoperta {spent}"
                    f" · Controlli viaggio nella sessione · menu esclusi {excluded} "
                    f"(di cui stazione dell’iniziatore {station}), menu non esclusi {kept}"
-                   f" · Onslaught nella sessione · picco copie simultanee {peak}, "
-                   f"bonus velocità duplicati corretti {fixed}, anomalie non risolte {unresolved}")
+                   f" · Abilità dopo le uccisioni nella sessione · picco copie simultanee {peak}, "
+                   f"copie in eccesso rimosse {fixed}, anomalie non risolte {unresolved}")
     if "muzzle" in row:
         changes,stalls = row["muzzle"]
         detail += f" · Origine spari dall’avvio · campioni {changes} · blocchi {stalls}"

@@ -527,6 +527,117 @@ class GuestTravelTests(_TravelScene):
         self.assertEqual(self.game.TravelCountdownTime,0)
         self.untouched()
 
+    def test_five_player_preflight_without_instigator_restores_nested_guest_menus(self):
+        guard,_ = self.station_open()
+        peer = self.add_player()
+        self.addCleanup(party_size.authorize,None)
+        party_size.authorize((14,16,17))
+        self.guest.PlayerReplicationInfo.bGFxMenuOpen = 2
+        peer.bStatusMenuOpen = True
+        peer.PlayerReplicationInfo.bGFxMenuOpen = 3
+        original = self.depths()
+        self.assertEqual(original,(0,2,1,2,3))
+        guard.begin("CheckMapChangeConditions",self.get_pc,self.game,Record(),lambda:True)
+        self.assertEqual(self.depths(),(0,0,0,0,0))
+        self.assertEqual(guard.end("CheckMapChangeConditions",self.get_pc),4)
+        self.assertEqual(self.depths(),original)
+        self.assertEqual(guard.diagnostics(),(1,1,0))
+        self.assertIsNone(guard.refusal)
+        self.untouched()
+
+    def test_empty_preflight_order_never_leaves_menus_masked_or_starts_travel(self):
+        guard,_ = self.team_menus()
+        self.game.remaining = 0
+        self.game.TravelCountdownInProcess.return_value = False
+        guard.begin("CheckMapChangeConditions",self.get_pc,self.game,Record(),lambda:True)
+        self.assertEqual(self.depths(),(0,0,0,0))
+        guard.end("CheckMapChangeConditions",self.get_pc)
+        self.assertEqual(self.depths(),(0,0,1,2))
+        self.gri.PRIArray[-1].bIsSaving = True
+        guard.begin("CheckMapChangeConditions",self.get_pc,self.game,Record(),lambda:True)
+        guard.end("CheckMapChangeConditions",self.get_pc)
+        self.assertEqual(self.depths(),(0,0,1,2))
+        self.assertIn("salvataggio",guard.refusal)
+        self.untouched()
+
+    def test_station_user_still_in_movie_at_four_seconds_with_another_guest_in_car(self):
+        guard,args = self.station_open()
+        self.drive(self.add_player())
+        self.addCleanup(party_size.authorize,None)
+        party_size.authorize((14,16,17))
+        original = self.depths()
+        guard.begin("InitiateTravel",self.get_pc,self.game,args,lambda:True)
+        self.assertEqual(self.depths(),(0,0,0,0,0))
+        guard.end("InitiateTravel",self.get_pc)
+        self.assertEqual(self.depths(),original)
+        self.game.remaining = 4
+        self.game.TravelCountdownInProcess.return_value = True
+        guard.begin("TravelCountdown",self.get_pc,self.game,Record(),lambda:True)
+        self.assertEqual(self.depths(),(0,0,0,0,0))
+        guard.end("TravelCountdown",self.get_pc)
+        self.assertEqual(self.depths(),original)
+        self.fast.host_menu = True
+        self.assertIsNone(self.tick())
+        self.assertIn("ridotto a 1",self.tick())
+        self.assertEqual(self.depths(),original)
+        self.game.set_countdown.assert_called_once_with(1)
+
+    def test_fast_station_timer_remains_observable_after_remote_movie_and_sender_clear(self):
+        self.team_menus((1,))
+        self.fast.host_menu = True
+        self.game.TravelInstigator = None
+        self.game.remaining = 4
+        self.tick()
+        self.untouched()
+        self.assertIn("ridotto a 1",self.tick())
+        self.assertEqual(self.depths(),(0,0,1))
+
+    def test_anonymous_station_timer_with_a_verified_rider_after_movie_closes(self):
+        guard,_ = self.team_menus()
+        self.drive(self.add_player())
+        self.addCleanup(party_size.authorize,None)
+        party_size.authorize((14,16,17))
+        self.fast.host_menu = True
+        self.game.TravelInstigator = None
+        self.game.remaining = 4
+        original = self.depths()
+        guard.begin("TravelCountdown",self.get_pc,self.game,Record(),lambda:True)
+        self.assertEqual(self.depths(),(0,0,0,0,0))
+        guard.end("TravelCountdown",self.get_pc)
+        self.assertEqual(self.depths(),original)
+        self.assertIsNone(self.tick())
+        self.assertIn("ridotto a 1",self.tick())
+        self.game.set_countdown.assert_called_once_with(1)
+
+    def test_ambiguous_station_users_cannot_bypass_checks_or_countdown(self):
+        guard,_ = self.station_open()
+        self.gri.PRIArray[-1].Owner.bUsingFastTravelStation = True
+        original = self.depths()
+        guard.begin("CheckMapChangeConditions",self.get_pc,self.game,Record(),lambda:True)
+        self.assertEqual(self.depths(),original)
+        guard.end("CheckMapChangeConditions",self.get_pc)
+        self.fast.host_menu = True
+        self.game.TravelInstigator = None
+        self.game.remaining = 4
+        self.game.TravelCountdownInProcess.return_value = True
+        self.tick()
+        self.tick()
+        self.untouched()
+
+    def test_unattributed_fast_timer_skips_unsafe_travel_and_reports_once(self):
+        self.team_menus((1,))
+        self.fast.host_menu = True
+        self.game.TravelInstigator = None
+        self.game.remaining = 2
+        self.game.NumPendingPlayers = 1
+        self.assertIn("Durata normale",self.tick())
+        self.assertIsNone(self.tick())
+        self.game.NumPendingPlayers = 0
+        self.game.TravelStationDef.bSendOnly = True
+        self.tick()
+        self.tick()
+        self.untouched()
+
     def test_station_nested_checks_count_once_and_preserve_new_menu(self):
         guard,args = self.station_open()
         movie = obj(820,Class=Record(Name="FastTravelStationGFxMovie"),

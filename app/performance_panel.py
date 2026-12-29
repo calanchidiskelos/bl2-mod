@@ -57,7 +57,7 @@ _WEAPONS = (("Armi bonus", (("weapon_pistol", "Pistole"), ("weapon_smg", "Mitrag
 _SERVICES = {"teleport": "Teleport", "lobby": "Lobby", "damage": "Danni", "travel": "Viaggio",
              "quest": "Missioni", "gate": "Raduno", "dialog": "Dialoghi", "loot": "Raccolta",
              "revive": "Rianimazione", "voice": "Voce", "rank": "Grado Duro", "bonus": "Bottino bonus",
-             "onslaught": "Onslaught"}
+             "onslaught": "Abilità"}
 _FAULTS = {1: ("In pausa", GOLD), 2: ("In pausa", GOLD), 3: ("Sospeso", RED), 4: ("Verifica", RED)}
 _MODULES = {"enemies": "nemici", "loot": "bottino", "chance": "rilascio standard", "collect": "raccolta"}
 _QUALITY = {"Regolare": GREEN, "Variabile": GOLD, "Ping alto": RED, "In misura": BLUE}
@@ -666,8 +666,8 @@ class Panel:
         self._check_group(checks, px, label, "Controlli viaggio · Sessione", 3,
                           ("Menu esclusi", "    di cui stazione dell’iniziatore", "Menu non esclusi"))
         tk.Frame(checks, bg=SOFT, height=px(1)).pack(fill="x", pady=px(4))
-        self._check_group(checks, px, label, "Onslaught · Sessione", 6,
-                          ("Picco di copie simultanee", "Bonus velocità duplicati corretti", "Anomalie non risolte"))
+        self._check_group(checks, px, label, "Abilità dopo le uccisioni · Sessione", 6,
+                          ("Picco di copie simultanee", "Copie in eccesso rimosse", "Anomalie non risolte"))
         self.session_snapshot = None
 
     def _match_layout(self, parent, combat, px, make_label, cells):

@@ -1794,6 +1794,116 @@ class ContainerLootTests(unittest.TestCase):
         self.step()
         self.take.assert_called_once_with(last, False)
 
+    def test_new_ground_drops_reach_stationary_host_and_guest_before_next_full_sweep(self):
+        guest, = self.team()
+        self.pickups.extend([None]*2000)
+        self.step()
+        host_pack = self.ground(ERIDIUM,0)
+        guest_pack = self.ground(MONEY,1500)
+        guest_pack.bPickupAtRest = False
+        self.step(.04)
+        self.take.assert_not_called()
+        self.step()
+        self.take.assert_called_once_with(host_pack,False)
+        guest.PickupPickupable.assert_not_called()
+        guest_pack.bPickupAtRest = True
+        self.step()
+        guest.PickupPickupable.assert_called_once_with(guest_pack,False)
+        self.step()
+        self.take.assert_called_once()
+        guest.PickupPickupable.assert_called_once()
+
+    def test_stationary_silent_rejection_retries_after_cooldown_without_another_notice(self):
+        self.collector = loot.ContainerLoot(weakref.ref)
+        self.pickups.extend([None]*2000)
+        self.step()
+        cash = self.ground()
+        self.assertEqual(self.step(),loot._ATTEMPT)
+        self.take.assert_called_once_with(cash,False)
+        self.assertIsNone(self.step(1.75))
+        self.take.assert_called_once()
+        self.take.side_effect = lambda pack,_:setattr(pack,"PickedUpByActor",self.pawn)
+        self.assertIsNone(self.step(.25))
+        self.assertEqual(self.take.call_count,2)
+        self.assertEqual(self.collector.stats()["pickups"],1)
+
+    def test_stationary_guest_after_same_size_turnover_waits_for_capacity_and_shares_once(self):
+        guest, = self.team()
+        self.collector = loot.ContainerLoot(weakref.ref)
+        self.pool(self.pc)
+        ammo = self.pool(guest)
+        self.pickups.extend([None]*2000)
+        self.step()
+        self.pickups.pop(0)
+        pack = self.ground(AMMO,1500)
+        definition = pack.Inventory.DefinitionData.ItemDefinition
+        definition.bUseCoopRange = False
+        self.assertEqual(self.step(),loot._RESERVED)
+        self.assertIsNone(self.step(.75))
+        pack.DenyPickupAttempt.assert_not_called()
+        guest.PickupPickupable.assert_not_called()
+        ammo.CurrentValue -= 1.
+        def claim(item,_):
+            self.assertTrue(definition.bUseCoopRange)
+            self.assertEqual(guest.CoopRange,loot._SHARE_RANGE)
+            item.PickedUpByActor = guest.Pawn
+        guest.PickupPickupable.side_effect = claim
+        self.step(.75)
+        self.step(.75)
+        self.take.assert_not_called()
+        guest.PickupPickupable.assert_called_once_with(pack,False)
+        self.assertEqual(self.collector.stats()["reserve_used"],1)
+        self.assertEqual(self.collector.stats()["shared_attempts"],1)
+        self.assertFalse(definition.bUseCoopRange)
+        self.assertEqual(guest.CoopRange,10000.)
+
+    def test_stationary_drop_rechecks_live_slot_and_never_takes_gear_or_full_ammo(self):
+        self.collector = loot.ContainerLoot(weakref.ref)
+        self.world.NetMode = 0
+        self.pickups.extend([None]*2000)
+        self.step()
+        pack = self.ground(AMMO)
+        self.pool(self.pc)
+        self.ground("GD_Weap_Pistol.A_Weapons.Pistol_Vladof")
+        self.ground(MONEY).bIsMissionItem = True
+        self.ground(MONEY).bCostsToPickUp = True
+        falling = self.ground()
+        falling.bPickupAtRest = False
+        self.assertEqual(self.step(),loot._RESERVED)
+        self.pickups.pop()
+        falling.bPickupAtRest = True
+        for _ in range(5):
+            self.assertIsNone(self.step())
+        self.assertIn(pack.addr,self.collector._reserve)
+        self.pc.HasRoomInInventoryFor.assert_not_called()
+        pack.DenyPickupAttempt.assert_not_called()
+        self.take.assert_not_called()
+
+    def test_new_drops_share_pressure_limit_and_never_starve_older_slots(self):
+        self.collector.pressure = 2
+        self.pickups.extend([None]*2000)
+        self.step()
+        old = self.ground(ERIDIUM)
+        self.pickups[16] = self.pickups.pop()
+        fresh = self.ground(MONEY)
+        self.step()
+        self.take.assert_called_once_with(fresh,False)
+        self.ground(MONEY)
+        self.step()
+        self.assertEqual(self.take.call_args_list,[call(fresh,False),call(old,False)])
+
+    def test_drop_hints_are_bounded_and_cleared_with_the_map(self):
+        self.pickups.extend([None]*2000)
+        self.step()
+        for _ in range(12):
+            self.pickups.extend([None]*20)
+            self.step()
+            self.assertLessEqual(len(self.collector._hints),loot._HINT_LIMIT)
+        self.assertTrue(self.collector._hints)
+        self.collector.update(self.get_pc,None)
+        self.assertFalse(self.collector._hints)
+        self.take.assert_not_called()
+
     def test_slow_native_check_yields_before_next_item_and_resumes(self):
         first,second,third = self.item(),self.item(),self.item()
         def delayed(pc):

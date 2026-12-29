@@ -52,15 +52,28 @@ def _observed_route(pc,game,*,host_menu=False,check_trade=False):
     kind = station.Class.Name
     if kind not in _STATIONS:
         return None
-    # BL2 can leave TravelInstigator empty throughout a normal [E] exit.
-    # Never infer a player from proximity or apply this exception to fast travel.
+    # BL2 can clear the guest controller when its station movie closes.
+    # Accept an anonymous station timer only through the opted-in host hooks,
+    # with a concrete destination, stable connections and a native countdown.
+    station_user = None
+    if kind=="FastTravelStationDefinition" and host_menu:
+        players = pc.WorldInfo.GRI.PRIArray
+        if getattr(station,"bSendOnly",False) or not _settled(pc.WorldInfo,players):
+            return None
+        if origin is None:
+            users = _station_users(players)
+            if len(users)>1:
+                return None
+            origin = next(iter(users),None)
+        if origin is not None:
+            station_user = _station_screen(pc,players,origin,station,countdown=True)
     if origin is None:
-        if kind!="LevelTravelStationDefinition":
+        if kind!="LevelTravelStationDefinition" and not host_menu:
             return None
     elif _address(origin)==_address(pc) and kind!="LevelTravelStationDefinition":
         return None
     group = _group(pc,game,origin,host_menu,level_exit=kind=="LevelTravelStationDefinition",
-                   check_trade=check_trade)
+                   station_user=station_user,check_trade=check_trade,observed=True)
     # HostMenu also calls _group before BL2 starts a countdown. Require
     # native timing here only, for every observed initiator.
     if group and game.TravelCountdownInProcess() is True and game.TravelPostCountdownInProcess() is False:
@@ -114,37 +127,52 @@ def _occupant(pc,pri,owner,pawn):
     return driver,_address(vehicle),index
 
 
-def _station_user(pc,players,name,args):
-    """Recognize only a guest's own single fast-travel screen before countdown.
+def _station_users(players):
+    # A precheck can omit InstigatingPlayer. Never pick the nearest player.
+    return tuple(p.Owner for p in players if p is not None and p.Owner is not None
+                 and getattr(p.Owner,"bUsingFastTravelStation",False) is True)
 
-    CheckMapChangeConditions supplies no destination. The host's station
-    flag can identify the interaction even when the movie lives only on the
-    guest PC. TravelStationDef can still refer to an earlier trip.
-    """
-    if name not in ("CheckMapChangeConditions","InitiateTravel"):
-        return None
-    origin = _address(getattr(args,"InstigatingPlayer",None))
+
+def _station_screen(pc,players,player,station,*,countdown=False):
+    origin = _address(player)
     if not origin or origin==_address(pc):
         return None
-    pri = next((p for p in players if _address(p.Owner)==origin),None)
-    if pri is None or type(pri.bGFxMenuOpen) is not int or pri.bGFxMenuOpen!=1:
+    pri = next((p for p in players if p is not None and _address(p.Owner)==origin),None)
+    if pri is None or type(pri.bGFxMenuOpen) is not int or not 1<=pri.bGFxMenuOpen<=255:
         return None
     owner = pri.Owner
-    if (getattr(owner,"bUsingFastTravelStation",False) is not True
-            or getattr(owner,"bUsingVehicleSpawnStation",False)
+    if (getattr(owner,"bUsingVehicleSpawnStation",False)
             or getattr(owner,"bCinematicMode",False) or getattr(owner,"bIsTyping",False)
-            or not connections_ready(pc.WorldInfo,players)):
+            or getattr(owner,"bStatusMenuOpen",False) or _shopping(owner)
+            or owner.TradeManager is not None
+            or not (_settled(pc.WorldInfo,players) if countdown else connections_ready(pc.WorldInfo,players))):
         return None
-    station = getattr(args,"StationDefinition",None)
     if station is not None and (not _address(station) or station.Class.Name!="FastTravelStationDefinition"
                                 or getattr(station,"bSendOnly",False)):
         return None
+    using = getattr(owner,"bUsingFastTravelStation",False) is True
     movie = owner.CurrentThirdPersonMovie
-    if movie is not None and (getattr(getattr(movie,"Class",None),"Name",None)!="FastTravelStationGFxMovie"
-                              or not _address(movie) or _address(getattr(movie,"WPCOwner",None))!=origin
-                              or getattr(movie,"bClosing",True)):
+    if movie is not None:
+        if (not using or pri.bGFxMenuOpen!=1
+                or getattr(getattr(movie,"Class",None),"Name",None)!="FastTravelStationGFxMovie"
+                or not _address(movie) or _address(getattr(movie,"WPCOwner",None))!=origin
+                or getattr(movie,"bClosing",True)):
+            return None
+    elif not using:
         return None
-    return origin,_address(station),_address(movie)
+    return origin,_address(station),_address(movie),pri.bGFxMenuOpen
+
+
+def _station_user(pc,players,name,args):
+    if name not in ("CheckMapChangeConditions","InitiateTravel"):
+        return None
+    origin = getattr(args,"InstigatingPlayer",None)
+    if origin is None and name=="CheckMapChangeConditions":
+        users = _station_users(players)
+        if len(users)!=1:
+            return None
+        origin = users[0]
+    return _station_screen(pc,players,origin,getattr(args,"StationDefinition",None))
 
 
 def _shopping(owner):
@@ -163,7 +191,7 @@ def _settled(world,players):
                 "NumTravellingPlayers","NumPendingPlayers","NumSpectators","NumBots")))
 
 
-def _group(pc,game,origin,host_menu,*,level_exit=False,station_user=None,check_trade=False):
+def _group(pc,game,origin,host_menu,*,level_exit=False,station_user=None,check_trade=False,observed=False):
     session = _session(pc)
     if (not session or not all(session) or session[-1]!=_address(game) or pc.IsPaused()
             or not host_menu and (pc.CurrentThirdPersonMovie is not None or pc.bViewingThirdPersonMenu)):
@@ -193,7 +221,7 @@ def _group(pc,game,origin,host_menu,*,level_exit=False,station_user=None,check_t
         if _address(owner)==_address(origin):
             if trading or shop:
                 return None
-            allow = host_menu and station_user is not None and station_user[0]==_address(owner) and depth==1
+            allow = host_menu and station_user is not None and station_user[0]==_address(owner) and depth==station_user[3]
         elif shop or trading:
             if (not host_menu or not _settled(world,players) or pawn is None
                     or pawn.Class.Name!="WillowPlayerPawn" or getattr(owner,"bCinematicMode",False)
@@ -204,14 +232,23 @@ def _group(pc,game,origin,host_menu,*,level_exit=False,station_user=None,check_t
             # A trade is admitted ONLY for validating a possible cancellation.
             allow = type(depth) is int and 1<=depth<=255
         else:
-            allow = host_menu and depth in (1,2)
+            allow = host_menu and (depth in (1,2) or (
+                type(depth) is int and 3<=depth<=255 and _settled(world,players)
+                and (getattr(owner,"bStatusMenuOpen",False) is True
+                     or getattr(owner,"bWantsToShowPauseMenu",False) is True
+                     or owner.CurrentThirdPersonMovie is None and not getattr(owner,"bIsShopping",False))
+                and not getattr(owner,"bCinematicMode",False)
+                and not getattr(owner,"bUsingVehicleSpawnStation",False)))
         if (pawn is None or type(depth) is not int or (depth!=0 and not allow)
                 or getattr(owner,"bReturningToMenu",False)):
             return None
         identity = _address(pri),_address(owner),_address(pawn)
         body,vehicle,seat = pawn,0,-1
         if pawn.Class.Name!="WillowPlayerPawn":
-            if not level_exit:
+            # A verified rider elsewhere in the party need not exit the
+            # vehicle for a guest on foot to operate a fast travel station.
+            if not level_exit and (not host_menu or (origin is None and not observed) or owner==origin
+                                   or host_request or not _settled(world,players)):
                 return None
             rider = _occupant(pc,pri,owner,pawn)
             if not rider:
@@ -337,6 +374,7 @@ class HostMenu:
         self.stack = []
         self._masked = self._station = self._skipped = 0
         self._outcome = None
+        self.refusal = None
         self._pending_trade = None
         self._cancelling = False
 
@@ -381,7 +419,7 @@ class HostMenu:
 
     def begin(self, name, get_pc, game, args, allowed):
         if not self.stack:
-            self._outcome = None
+            self._outcome = self.refusal = None
         self.stack.append((name,None))
         if (self._cancelling or name not in ("InitiateTravel","CheckMapChangeConditions","TravelCountdown")
                 or allowed() is not True):
@@ -402,9 +440,14 @@ class HostMenu:
         if self._outcome is None and any(depths):
             self._outcome = "skipped"
         if pc.bReturningToMenu or pc.IsLoadingMoviePlaying():
+            self.refusal = "caricamento o ritorno al menu"
+            return
+        if not _settled(world,players):
+            self.refusal = "ingresso o cambio mappa in corso"
             return
         if trading:
             if not self._cancel_offer(name,get_pc,game,args,allowed,pc):
+                self.refusal = "scambio non ancora concluso"
                 return
             pc = get_pc()
             world = pc.WorldInfo
@@ -412,6 +455,7 @@ class HostMenu:
             depths = tuple(p.bGFxMenuOpen for p in players)
             if not any(depths):
                 return
+        self.refusal = "stazione o richiesta non riconosciuta"
         station_user = None
         station = getattr(args,"StationDefinition",None)
         if station is not None and (not _address(station) or station.Class.Name not in _STATIONS):
@@ -421,8 +465,17 @@ class HostMenu:
         # accept that native request with an explicit level-exit definition.
         exit_request = (name=="InitiateTravel" and station is not None
                         and station.Class.Name=="LevelTravelStationDefinition")
-        countdown = name=="TravelCountdown" or (origin is None and not exit_request)
+        precheck = (name=="CheckMapChangeConditions" and origin is None and station is None
+                    and not game.TravelCountdownTime and connections_ready(world,players))
+        if precheck:
+            users = _station_users(players)
+            if len(users)>1:
+                self.refusal = "più giocatori alla stazione"
+                return
+            origin = next(iter(users),None)
+        countdown = name=="TravelCountdown" or (origin is None and not exit_request and not precheck)
         if countdown:
+            self.refusal = "conto alla rovescia o destinazione non confermati"
             if not 1<=game.TravelCountdownTime<=5:
                 return
             route = _observed_route(pc,game,host_menu=True)
@@ -432,15 +485,27 @@ class HostMenu:
         else:
             station_user = _station_user(pc,players,name,args)
             level_exit = (station.Class.Name=="LevelTravelStationDefinition" if station is not None
-                          else name=="CheckMapChangeConditions" and not station_user)
+                          else name=="CheckMapChangeConditions" and origin is not None and not station_user)
             group = _group(pc,game,origin,True,level_exit=level_exit,station_user=station_user)
             if not group:
+                if any(p.bIsSaving or not p.bSaveGameLoaded for p in players):
+                    self.refusal = "salvataggio o caricamento personaggio"
+                elif any(p.InjuredState or p.InjuredDeadState for p in players):
+                    self.refusal = "giocatore a terra o in attesa di rientro"
+                elif origin is not None and not station_user and any(
+                        p.Owner==origin and p.bGFxMenuOpen for p in players):
+                    self.refusal = "menu dell’iniziatore non riconosciuto come stazione"
+                else:
+                    self.refusal = "gruppo, veicolo o menu non confermati"
                 return
             session,members = group
+        self.refusal = "sessione o menu cambiati durante il controllo"
         roster = tuple(map(_address,players))
-        if allowed() is not True or _session(pc)!=session:
+        if (allowed() is not True or _session(pc)!=session or not _settled(world,players)
+                or precheck and _station_users(players)!=users):
             return
-        if station_user or any(member[-1] is not None for member in members):
+        if (station_user or precheck or countdown or any(d>2 for d in depths)
+                or any(member[-1] is not None for member in members)):
             if countdown:
                 if (not 1<=game.TravelCountdownTime<=5 or _observed_route(pc,game,host_menu=True)!=route):
                     return
@@ -481,6 +546,7 @@ class HostMenu:
             if self._outcome=="skipped":
                 self._skipped = min(65535,self._skipped+1)
             else:
+                self.refusal = None
                 self._masked = min(65535,self._masked+1)
                 if self._outcome=="station":
                     self._station = min(65535,self._station+1)
@@ -583,13 +649,16 @@ class FastTravel:
             timer = _timer(game) if ticket is not None else None
             if not _running(timer,1.):
                 # Log at most once, late enough to ignore transient setup frames.
-                if (remaining==2 and not self._reported and game.TravelInstigator is None
-                        and game.TravelStationDef is not None
-                        and game.TravelStationDef.Class.Name=="LevelTravelStationDefinition"):
+                if (remaining==2 and not self._reported and game.TravelStationDef is not None
+                        and (game.TravelInstigator is None and
+                             game.TravelStationDef.Class.Name=="LevelTravelStationDefinition"
+                             or self.host_menu and game.TravelStationDef.Class.Name=="FastTravelStationDefinition")):
                     self._reported = True
                     reason = ("Timer di viaggio non riconosciuto." if ticket is not None
                               else "Gruppo o stato del viaggio non confermati.")
-                    return "Uscita tra mappe. "+reason+" Durata normale."
+                    label = ("Stazione di viaggio." if game.TravelStationDef.Class.Name=="FastTravelStationDefinition"
+                             else "Uscita tra mappe.")
+                    return label+" "+reason+" Durata normale."
                 return
             rate = timer.Rate
         except Exception as exc:
