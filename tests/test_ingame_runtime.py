@@ -119,6 +119,16 @@ class RuntimeTest(unittest.TestCase):
     def host(self):
         self.info.return_value = ("host","Axton")
 
+    def test_combat_sample_requires_active_coop_host_and_farm(self):
+        pc = Mock()
+        with patch.object(self.app._combat,"sample") as sample:
+            for host,role,farm in ((None,"host",True),(True,"solo",True),(True,"host",False),
+                                   (True,"guest",True),(True,"host",True)):
+                with patch.object(self.app,"_hosting",host), patch.object(self.app,"_role",role), \
+                        patch.object(self.core,"farm_active",farm):
+                    self.app.sample_combat(pc)
+            sample.assert_called_once_with(pc)
+
     def test_reset_after_command_is_not_deduplicated_against_previous_poll(self):
         self.app._emit("tick","")
         self.app._emit("tick","")

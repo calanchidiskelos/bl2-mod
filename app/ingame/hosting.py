@@ -1,4 +1,5 @@
 """An opt-in, session-bound host. No saved preferences or simulated input."""
+from collections import deque
 from dataclasses import dataclass, field
 from time import monotonic
 
@@ -12,13 +13,13 @@ _BACKUP_RETRY = 60.
 BACKUP_FAILURE = "Backup periodico non riuscito"
 BACKUP_FAILED = BACKUP_FAILURE+". I salvataggi di BL2 restano invariati."
 BACKUP_VERIFIED = "Backup periodico verificato."
-_COPIES = 8
+_RECENT_LABELS = 8
 _LOST = "Host permanente OFF. La partita è cambiata."
 _WAIT = "Host permanente in attesa di un compagno."
 
 
 def _snapshot_name():
-    # A stable filename or batch digest lets unchanged saves reuse the same quota.
+    # A stable filename or batch digest suppresses duplicate success messages.
     return engine._backup().rsplit(" · ",1)[-1]
 
 
@@ -41,7 +42,7 @@ class Hosting:
     identity: tuple
     inherited_gate: bool
     next_backup: float
-    _snapshots: set[str] = field(repr=False)
+    _recent: deque[str] = field(repr=False)
     waiting_until: float = 0.
     _note: str = ""
     _retrying: bool = False
@@ -55,10 +56,6 @@ class Hosting:
     def note(self,value):
         self._note = value
 
-    @property
-    def copies(self):
-        return len(self._snapshots)
-
     @classmethod
     def begin(cls,data,core):
         before,ready = _identity(data)
@@ -67,7 +64,8 @@ class Hosting:
         initial = _snapshot_name()
         if _identity(data)!=(before,True):
             raise PatchError(_LOST)
-        return cls(before,core.gate_active,monotonic()+_BACKUP_INTERVAL,{initial})
+        return cls(before,core.gate_active,monotonic()+_BACKUP_INTERVAL,
+                   deque([initial],maxlen=_RECENT_LABELS))
 
     def verify(self,data):
         ready = False
@@ -90,7 +88,7 @@ class Hosting:
     def backup(self):
         # Copy a stable on-disk save, never request a save or write to SaveData.
         now = monotonic()
-        if now<self.next_backup or self.copies>=_COPIES:
+        if now<self.next_backup:
             return ""
         try:
             name = _snapshot_name()
@@ -101,7 +99,9 @@ class Hosting:
         self.next_backup = now+_BACKUP_INTERVAL
         # Rechecking an unchanged archive also resolves a previous failure.
         recovered,self._retrying = self._retrying,False
-        if name in self._snapshots and not recovered:
-            return ""
-        self._snapshots.add(name)
+        # Bound only the notification history. All saves are still checked
+        # every interval, and older archives remain on disk for reuse.
+        if name in self._recent:
+            return BACKUP_VERIFIED if recovered else ""
+        self._recent.append(name)
         return BACKUP_VERIFIED

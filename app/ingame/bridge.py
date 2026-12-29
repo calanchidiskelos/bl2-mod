@@ -318,6 +318,7 @@ class Bridge:
             from .server_mode import connect
             self.server = connect(self.runtime,self._bind)
             if getattr(self.server,"scene",None) is not None:
+                self.server.report = self.log.info
                 self.server.scene.weak = getattr(self.sdk,"weak",None)
         except Exception as exc:
             self.log.warning("BL2 Mod | Monitor non disponibile | "+type(exc).__name__)
@@ -1056,7 +1057,7 @@ class Bridge:
         call = self.guard.call
         call("teleport",self.runtime.service_guests,self._pc)
         mark = self._frames.section(started,"teleport")
-        if self.server is not None and hasattr(type(self.runtime),"sample_combat"):
+        if hasattr(type(self.runtime),"sample_combat"):
             self.runtime.sample_combat(self._pc)
         lobby_note = call("lobby",self.runtime.service_lobby,self._pc)
         damage_note = call("damage",self.fifth_damage.update,self._pc,self.sdk,self.runtime.lobby)

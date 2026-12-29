@@ -387,7 +387,10 @@ class Server:
             candidate = self.link.selection() if self.pid and not bound else ""
         except (ValueError, OSError) as exc:
             bound, candidate = None, ""
-            message = str(exc) if isinstance(exc, ValueError) else _INVALID
+            if self.pid and server_link.busy_io(exc):
+                message = "BL2 non risponde al monitor. Verifica il gioco."
+            else:
+                message = str(exc) if isinstance(exc, ValueError) else _INVALID
         network = ""
         if self.pid and self.job == "watch" and not self.stop.is_set():
             self.telegram.observe("status", message)

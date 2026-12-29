@@ -413,6 +413,78 @@ class SeparateHostTests(unittest.TestCase):
         self.assertTrue(all(pc.PlayerReplicationInfo.Team is self.teams[0] for pc in self.others))
         self.assertEqual([t.Size for t in self.teams],[len(self.others),0,1])
 
+    def public_four(self):
+        self.settings.NumPrivateConnections = 0
+        self.settings.NumPublicConnections = 4
+        self.settings.NumOpenPublicConnections = 1
+        self.settings.bShouldAdvertise = self.settings.bAllowJoinInProgress = True
+        self.settings.bIsLanMatch = False
+        self.pc.IsLoadingMoviePlaying = self.pc.IsPaused = lambda:False
+        self.mode = self.enterContext(patch.object(lobby.server_frontend,"live_mode",
+                                                   return_value="Pubblica online"))
+        self.lobby.toggle(self.pc,True,separate_host=True)
+        self.update = self.pc.SetNeedsUpdateOnlineGameSettings
+        self.update.reset_mock()
+        self.tick()
+
+    def test_public_last_slot_refresh_once_even_without_monitor(self):
+        self.public_four()
+        old = vars(self.settings).copy()
+        for _ in range(4):
+            self.tick()
+        self.update.assert_not_called()
+        self.assertIn("Richiesto",self.tick())
+        self.assertFalse(self.lobby.refresh_vacancies(self.pc,self.gri.PRIArray))
+        for _ in range(60):
+            self.tick()
+        self.update.assert_called_once_with()
+        self.assertEqual(old,vars(self.settings))
+        self.check_teams()
+
+    def test_existing_departure_refresh_consumes_last_seat_request(self):
+        self.public_four()
+        self.assertTrue(self.lobby.refresh_vacancies(self.pc,self.gri.PRIArray))
+        for _ in range(40):
+            self.tick()
+        self.update.assert_called_once_with()
+
+    def test_public_join_in_progress_and_fifth_player_cancel_refresh(self):
+        self.public_four()
+        self.game.NumPendingPlayers = 1
+        for _ in range(8):
+            self.tick()
+        self.game.NumPendingPlayers = 0
+        self.member()
+        for _ in range(8):
+            self.tick()
+        self.update.assert_not_called()
+
+    def test_public_refresh_requires_consistent_mode_and_map_and_expires(self):
+        self.public_four()
+        self.mode.return_value = "Solo amici online"
+        self.clock.return_value += 7
+        self.tick()
+        self.mode.return_value = "Pubblica online"
+        self.level.addr += 1
+        self.tick()
+        self.settings.bAllowJoinInProgress = False
+        self.clock.return_value += 7
+        self.tick()
+        self.settings.bAllowJoinInProgress = True
+        self.clock.return_value += 45
+        self.tick()
+        self.update.assert_not_called()
+
+    def test_native_refresh_failure_is_not_repeated(self):
+        self.public_four()
+        self.update.side_effect = RuntimeError("private")
+        self.clock.return_value += 6
+        self.assertIn("non confermato",self.tick())
+        for _ in range(50):
+            self.tick()
+        self.update.assert_called_once_with()
+        self.check_teams()
+
     def test_isolate_only_the_host_and_restore_on_disable_with_one_to_four_players(self):
         for count in (4,3,2,1):
             with self.subTest(count=count):

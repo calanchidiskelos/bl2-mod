@@ -1203,6 +1203,62 @@ class HostPresetTests(unittest.TestCase):
         self.assertEqual(client.token, "1" * 32)
         self.runtime.request.assert_not_called()
 
+    def test_bound_session_survives_long_conflict_and_restores_only_enabled_mods(self):
+        flags = self.coop()
+        self.mode.report = Mock()
+        flags["party_tp"] = False
+        self.mode.reply(runtime.Reply("party_tp",True,"",role="host",**flags))
+        self.change_zone()
+        self.client.presence, self.client.metrics = (1,1,0), {"players":1}
+        self.client.publish.reset_mock()
+        self.client.connected.side_effect = mode.server_link.save_backup.ReadConflict("private")
+        for _ in range(mode.server_link.MAX_BUSY_POLLS+3):
+            self.assertTrue(self.tick(2))
+        flags["farm"] = False
+        self.mode.reply(runtime.Reply("tick",True,"",role="host",**flags))
+        self.assertIsNone(self.client.presence)
+        self.assertIsNone(self.client.metrics)
+        self.client.publish.assert_not_called()
+        self.client.connected.side_effect = None
+        self.tick(.7)
+        self.client.publish.assert_not_called()
+        self.tick(2)
+        self.runtime.request.assert_not_called()
+        self.tick(2)
+        self.assertEqual(self.mode.pending,"farm")
+        flags["farm"] = True
+        self.mode.reply(runtime.Reply("farm",True,"",role="host",**flags))
+        self.tick(10)
+        self.runtime.request.assert_called_once_with("farm",mode._FARM,server_session=STAMP)
+        self.front.launch.assert_called_once()
+        self.front.bind.assert_called_once()
+        self.assertEqual(self.mode.report.call_count,2)
+        self.assertNotIn("private",str(self.mode.report.call_args_list))
+
+    def test_character_renewal_before_observe_and_during_menu_binds_once(self):
+        conflict = mode.server_link.save_backup.ReadConflict("private")
+        self.client.expected.side_effect = [conflict,SAVE,conflict,SAVE,SAVE]
+        self.assertTrue(self.tick())
+        self.front.bind.assert_not_called()
+        self.assertTrue(self.tick())
+        self.front.launch.assert_not_called()
+        self.start()
+        self.front.bind.assert_called_once()
+
+    def test_busy_bound_session_keeps_pending_action_and_rejects_bad_data(self):
+        self.start()
+        self.tick()
+        self.client.connected.side_effect = PermissionError()
+        for _ in range(mode.server_link.MAX_BUSY_POLLS+2):
+            self.assertTrue(self.tick(2))
+        self.client.connected.side_effect = None
+        self.assertTrue(self.tick(2))
+        self.assertEqual(self.mode.pending,"hosting")
+        self.runtime.request.assert_called_once_with("hosting",True,server_session=STAMP)
+        self.client.connected.side_effect = ValueError("invalid")
+        with self.assertRaises(ValueError):
+            self.tick()
+
     def test_connection_conflicts_are_bounded_and_other_errors_propagate(self):
         self.client.connected.side_effect = PermissionError()
         for _ in range(mode.server_link.MAX_BUSY_POLLS):

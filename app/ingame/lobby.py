@@ -8,6 +8,7 @@ from time import monotonic
 
 import party_size
 from deathtrap import PatchError
+from . import server_frontend
 from .session_tools import connections_ready
 
 
@@ -131,6 +132,8 @@ class Lobby:
     retry_at = 0.
     retry_solo = False
     known = frozenset()
+    _four = None
+    _last_four_refresh = None
 
     @property
     def active(self):
@@ -144,6 +147,8 @@ class Lobby:
         self.changes = ()
         self.status = ""
         self.known = frozenset()
+        self._four = None
+        self._last_four_refresh = None
         self.original_team = None
         self.retry_at = 0.
         self.retry_solo = False
@@ -385,15 +390,18 @@ class Lobby:
         self.known = self.known.union((_addr(pri),))
         return "Ospite nella squadra principale."
 
-    def refresh_vacancies(self,pc,members):
-        """Ask BL2 to recalculate its own open counts once after a departure."""
+    def refresh_vacancies(self,pc,members,*,public_level=None):
+        """Request a native refresh. Only BL2 owns the open counts."""
         if (not self.active or not self.separate_host or self.closing or not self.changes
+                or (len(members)==4 and self._last_four_refresh is not None
+                    and monotonic()-self._last_four_refresh<30.)
                 or not 1<=len(members)<self.limit or _identity(pc)!=self.identity):
             return False
         def ready():
             world = pc.WorldInfo
             game = world.Game
             return (world.NetMode==2 and not pc.bReturningToMenu
+                    and (public_level is None or _addr(world.CommittedPersistentLevel)==public_level)
                     and not pc.IsLoadingMoviePlaying() and not pc.IsPaused()
                     and not pc.PlayerReplicationInfo.bGFxMenuOpen and self._owns_split(pc)
                     and _members(pc)==tuple(members)
@@ -403,13 +411,50 @@ class Lobby:
                     and connections_ready(world,members))
         if not ready():
             return False
+        if public_level is not None and server_frontend.live_mode(pc)!=server_frontend._PUBLIC:
+            return False
         objects = self._objects(pc)
+        if public_level is not None:
+            settings = [v for k,v in objects.items() if k!=_addr(pc.WorldInfo.Game)]
+            if not settings or not all(s.NumPublicConnections==self.limit and s.NumPrivateConnections==0
+                    and s.bShouldAdvertise and s.bAllowJoinInProgress and not s.bIsLanMatch for s in settings):
+                return False
         # The native settings lookup may have admitted a new connection.
         if (any(op.address not in objects or getattr(objects[op.address],op.field)!=op.target
                 for op in self.changes) or _identity(pc)!=self.identity or not ready()):
             return False
+        if len(members)==4:
+            # Coalesce with the Monitor's departure refresh, even on failure.
+            self._last_four_refresh = monotonic()
         pc.SetNeedsUpdateOnlineGameSettings()
         return True
+
+    def _last_seat(self,pc,players,level,objects):
+        # The friends panel can report 4/4 while the public game still has
+        # an open seat. Ask once after a stable transition, even without IPC.
+        if (len(players)!=4 or not self.changes or pc.WorldInfo.NetMode!=2
+                or any(obj.NumPublicConnections!=self.limit for k,obj in objects.items()
+                       if k!=self.identity[-1])):
+            self._four = None
+            return
+        key = _addr(level),frozenset(map(_addr,players))
+        now = monotonic()
+        if not self._four or key!=self._four[0]:
+            self._four = key,now
+            return
+        since = self._four[1]
+        if since is None or now-since<5.:
+            return
+        if now-since>45. or (self._last_four_refresh is not None and self._last_four_refresh>=since):
+            self._four = key,None
+            return
+        try:
+            if self.refresh_vacancies(pc,players,public_level=key[0]):
+                self._four = key,None
+                return "Quattro presenti su cinque. Richiesto a BL2 l’aggiornamento della lobby pubblica."
+        except Exception:
+            self._four = key,None
+            return "Aggiornamento della lobby pubblica non confermato."
 
     def _guest_status(self,pc,players):
         # PostLogin and travel can replace an earlier team assignment. Only
@@ -495,6 +540,9 @@ class Lobby:
                         self._publish(pc,players,changes)
                 else:
                     text = self._guest_status(pc,players)
+                    notice = self._last_seat(pc,players,level,objects)
+                    if notice:
+                        return notice
             elif len(players)==5:
                 count = sum(p.Team==world.Game.Teams[0] for p in players)
                 extra = len(world.Game.Teams)==3 and any(p.Team==world.Game.Teams[2] for p in players)

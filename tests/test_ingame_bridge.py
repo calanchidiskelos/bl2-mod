@@ -414,6 +414,12 @@ class BridgeTests(unittest.TestCase):
             self.log.info.assert_any_call("BL2 Mod | Teleport per tutti | "+status)
         self.assertNotIn("private", str(self.log.info.call_args_list))
 
+    def test_combat_sampling_still_reaches_runtime_without_monitor(self):
+        self.ui.server = None
+        with patch.object(type(self.runtime),"sample_combat",create=True) as sample:
+            self.ui._tick(None,None)
+            sample.assert_called_once_with(self.ui._pc)
+
     def test_one_failed_service_does_not_cancel_the_other_periodic_services(self):
         self.runtime.service_guests.side_effect = ValueError("private")
         self.runtime.service_loot.return_value = None

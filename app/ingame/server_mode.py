@@ -77,8 +77,13 @@ def connect(runtime, bind):
         # A first launch can race the monitor's process check.
         folder = None
     session = Session(runtime, bind, server_link.Client(folder,background=True) if folder else None)
-    if session.client and session._connected():
-        session.observe()
+    try:
+        if session.client and session._connected():
+            session.observe()
+    except (OSError, ValueError) as exc:
+        if not server_link.busy_io(exc):
+            raise
+        session._pause(exc)
     return session
 
 
@@ -279,6 +284,7 @@ class Session:
         self.title = server_frontend.TitleScreen()
         self.until, self.poll = monotonic()+45, 0.
         self._read_conflicts = 0
+        self.report = None
         self._quick = False
         self.started = self.attempted = False
         self.paired = self.expected = self.stable = self.problem = ""
@@ -308,32 +314,38 @@ class Session:
         self.graphics = MinimalRender()
 
     def _connected(self, *, force=False):
-        """None suspends this poll until the same monitor can be verified again."""
-        try:
-            # The writer verifies the on-disk session on steady-state polls.
-            # Still check the live Windows event, and revalidate on startup,
-            # travel, pairing and before any change to the profile.
-            stable = (self.started and self.last and self.last.hosting and self.zone
-                      and (not self.todo or self.todo==["exit_key"])
-                      and not (self.pending or self.candidate or self.detected or self.problem
-                               or self.partial or self.recheck and monotonic()<self.recheck_until))
-            self._quick = bool(stable and not force and hasattr(type(self.client),"alive"))
-            connected = self.client.alive() if self._quick else self.client.connected()
-        except PermissionError:
-            self._read_conflicts += 1
-            if self._read_conflicts > server_link.MAX_BUSY_POLLS:
-                raise
-            self.stable = ""
-            self.title.since = self.candidate = self.partial = None
-            return None
-        self._read_conflicts = 0
+        # After a conflict require a fresh session check, even on a stable map.
+        stable = (self.started and self.last and self.last.hosting and self.zone
+                  and (not self.todo or self.todo==["exit_key"])
+                  and not (self.pending or self.candidate or self.detected or self.problem
+                           or self.partial or self._read_conflicts
+                           or self.recheck and monotonic()<self.recheck_until))
+        self._quick = bool(stable and not force and hasattr(type(self.client),"alive"))
+        connected = self.client.alive() if self._quick else self.client.connected()
         return connected is True
 
+    def _pause(self, exc):
+        # Keep the original binding, in-flight actions and manual choices. A
+        # pause is never permission to bind to another monitor or replay Continue.
+        self._read_conflicts += 1
+        if self._read_conflicts > server_link.MAX_BUSY_POLLS:
+            if not self.started:
+                raise exc
+            self.poll = monotonic()+2.
+        if self._read_conflicts == 1 and self.report:
+            self.report("BL2 Mod | Monitor | Lettura sospesa · "+server_link._cause(exc))
+        self.stable = self.client.network = ""
+        self.title.since = self.candidate = self.partial = None
+        self.client.presence = self.client.metrics = None
+        self.client.scene = self.scene.restore()
+        self.next_network = 0.
+
     def observe(self):
+        expected = self.client.expected()
         self.started = True
         if not self.front.bind(self.bind):
             self.problem = "Menu di BL2 non disponibile. Profilo sospeso."
-        elif self.client.expected():
+        elif expected:
             self.title.bind(self.bind)
 
     def reply(self, result):
@@ -595,8 +607,6 @@ class Session:
                 or self.detected or (self.recheck and now < self.recheck_until)):
             if self._quick:
                 connected = self._connected(force=True)
-                if connected is None:
-                    return _WAIT
                 if not connected:
                     return _LOST
             if self.client.expected() != self.paired:
@@ -831,6 +841,25 @@ class Session:
         if now < self.poll:
             return True
         self.poll = now + .6
+        if self.report and getattr(type(self.client),"take_notice",None):
+            notice = self.client.take_notice()
+            if notice:
+                self.report("BL2 Mod | Monitor | "+notice)
+        previous = self._read_conflicts
+        try:
+            active = self._poll(get_pc,idle,now)
+        except (OSError,ValueError) as exc:
+            if not server_link.busy_io(exc):
+                raise
+            self._pause(exc)
+            return True
+        if previous and self.started and active:
+            self._read_conflicts = 0
+            if self.report:
+                self.report(f"BL2 Mod | Monitor | Lettura ripresa · {previous} verifiche rinviate")
+        return active
+
+    def _poll(self, get_pc, idle, now):
         if not self.started and now > self.until:
             return False
         if not self.client:
@@ -838,13 +867,11 @@ class Session:
                 self.client = server_link.Client(server_link._root(),background=True)
             except FileNotFoundError:
                 return True
-            except (OSError, ValueError):
-                return False
+            except (OSError, ValueError) as exc:
+                return server_link.busy_io(exc)
         connected = self._connected()
         if not connected or self.problem or self.exiting:
             self.client.scene = self.scene.restore()
-        if connected is None:
-            return True
         if not connected:
             return not self.started
         if not self.started:
@@ -887,7 +914,9 @@ class Session:
         else:
             try:
                 status = self._world(pc, idle, now)
-            except Exception:
+            except Exception as exc:
+                if server_link.busy_io(exc):
+                    raise
                 self.candidate = None
                 status = "Attendo i dati della partita. Verifica la mappa in BL2."
             if status in (_LOST, _TIMEOUT, _NO_REPLY):

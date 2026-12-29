@@ -32,8 +32,25 @@ SERVICE_FIELDS = ("teleport","lobby","damage","travel","quest","gate","dialog","
                   "revive","voice","rank","bonus")
 _STATE_LIMIT = 4096
 _METRICS_LIMIT = 2700
-# Four later 0.6 s polls fit between an ordinary heartbeat (3 s) and expiry (7 s).
+# Start spacing out retries after four polls. Never block the game on a file.
 MAX_BUSY_POLLS = 4
+
+
+def busy_io(exc):
+    return (isinstance(exc,(PermissionError,save_backup.ReadConflict))
+            or isinstance(exc,OSError) and getattr(exc,"winerror",None) in (32,33))
+
+
+def _cause(exc):
+    if isinstance(exc,save_backup.ReadConflict):
+        return "sostituzione del file durante la lettura"
+    if isinstance(exc,OSError) and getattr(exc,"winerror",None) in (32,33):
+        return "file occupato da un altro processo"
+    if isinstance(exc,PermissionError):
+        return "accesso temporaneamente negato"
+    if isinstance(exc,ValueError):
+        return "dati non validi"
+    return "errore di sistema" if isinstance(exc,OSError) else "errore interno"
 
 
 def _event(token, create=False):
@@ -257,7 +274,11 @@ class Control:
                 _put(_root(), "character.json", save="")
 
     def _active(self):
-        if not self.token or _get(self.folder, "session.json").get("token") != self.token:
+        if not self.token:
+            return {}
+        session = _get(self.folder,"session.json")
+        if (session.get("token")!=self.token or type(session.get("game")) is not int
+                or session["game"]!=self.pid):
             return {}
         info = _get(self.folder, "state.json")
         stamp = info.get("time")
@@ -271,7 +292,13 @@ class Control:
             self.shown = ""
             self.metrics = None
             self.presence = None
-            info = self._active()
+            self.scene = self.network = ""
+            self.graphics = None
+            try:
+                info = self._active()
+            except save_backup.ReadConflict:
+                # One atomic replacement, one complete re-read. Never reuse the old roster.
+                info = self._active()
             self.scene = info.get("scene") if info.get("scene") in _SCENES else ""
             self.graphics = graphics_state(info.get("graphics"))
             self.network = info.get("network") if info.get("network") in _ONLINE else ""
@@ -311,6 +338,8 @@ class Client:
         self.last = None
         self.written = 0.
         self._write_conflicts = 0
+        self._retry_at = 0.
+        self._notice = self._cause = ""
         self.metrics = None
         self.presence = None
         self._signal = Condition() if background else None
@@ -429,18 +458,36 @@ class Client:
                         return
                     packet,self._pending = self._pending,None
                 self._write(*packet)
-        except Exception:
-            # Surface the failure on the next monitor tick. Never retry a bad
-            # file indefinitely or raise into the engine's processing loop.
-            self._failed = True
+        except Exception as exc:
+            # Invalid records and unknown failures must not silently rebind.
+            with self._signal:
+                self._notice = "Invio interrotto · "+_cause(exc)
+                self._failed = True
+
+    def take_notice(self):
+        # Only the game thread logs. Never include a path, record or exception text.
+        if self._signal is None or not self._notice:
+            return ""
+        with self._signal:
+            message,self._notice = self._notice,""
+            return message
 
     def _write(self,now,text,candidate,extra):
+        step = "lettura sessione"
         try:
-            if self._signal is not None and (not self.connected() or monotonic()-now>=7.):
-                return
             key = text, candidate, extra.get("exit_ack"), extra.get("scene"), extra.get("graphics")
             period = .5 if key[2] and key[2][1]=="menu" else 3.
-            if not self._write_conflicts and key == self.last and now - self.written < period:
+            limited = not self._write_conflicts and key==self.last and now-self.written<period
+            if self._signal is not None:
+                if self._closed or now<self._retry_at or not 0<=monotonic()-now<7.:
+                    return
+                verified = self._verified
+                # Refresh the session off the game thread, even between heartbeats.
+                if limited and verified is not None and 0<=now-verified<1.:
+                    return
+                if not self.connected():
+                    return
+            if limited:
                 return
             if "seats" in extra and not seats(extra["seats"]):
                 del extra["seats"]
@@ -479,14 +526,31 @@ class Client:
                     valid = False
                 if not valid:
                     del extra["metrics"]
+            if self._signal is not None and (self._closed or not 0<=monotonic()-now<7.):
+                return
+            step = "pubblicazione stato"
             _put(self.folder, "state.json", token=self.token, time=now,
                  message=text, candidate=candidate, **extra)
-        except PermissionError:
-            # A Windows reader can briefly prevent atomic replacement. Leave the
-            # last successful heartbeat intact and publish fresh data next poll.
-            self._write_conflicts += 1
-            if self._write_conflicts > MAX_BUSY_POLLS:
+        except (OSError,save_backup.ReadConflict) as exc:
+            if not busy_io(exc):
                 raise
+            self._write_conflicts += 1
+            if self._signal is None:
+                if self._write_conflicts>MAX_BUSY_POLLS:
+                    raise
+                return
+            # Drop the affected packet, including any exit acknowledgement.
+            # Only a later poll may publish after verifying the original session.
+            if self._write_conflicts==1:
+                self._cause = step+" · "+_cause(exc)
+                with self._signal:
+                    self._notice = "Invio sospeso · "+self._cause
+            if self._write_conflicts>=MAX_BUSY_POLLS:
+                self._retry_at = now+2.
             return
+        if self._write_conflicts and self._signal is not None:
+            with self._signal:
+                self._notice = f"Invio ripreso · {self._write_conflicts} tentativi scartati · "+self._cause
+        self._retry_at = 0.
         self._write_conflicts = 0
         self.written, self.last = now, key

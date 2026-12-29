@@ -66,21 +66,25 @@ def _stamp(info):
             getattr(info, "st_birthtime_ns", info.st_ctime_ns))
 
 
+class ReadConflict(ValueError):
+    """A checked file was replaced while being read. No bytes were accepted."""
+
+
 def _read(path, maximum, expected=None):
     _directory(path.parent)
     before = _stamp(path.lstat())
     if expected is not None and before != expected:
-        raise ValueError(_BUSY)
+        raise ReadConflict(_BUSY)
     if not 0 < before[2] <= maximum:
         raise ValueError("File vuoto o di dimensione inattesa. Backup annullato.")
     with path.open("rb") as src:
         if _stamp(os.fstat(src.fileno())) != before:
-            raise ValueError(_BUSY)
+            raise ReadConflict(_BUSY)
         data = src.read(before[2] + 1)
         if _stamp(os.fstat(src.fileno())) != before or len(data) != before[2]:
-            raise ValueError(_BUSY)
+            raise ReadConflict(_BUSY)
     if _stamp(path.lstat()) != before:
-        raise ValueError(_BUSY)
+        raise ReadConflict(_BUSY)
     return before, data
 
 
@@ -200,7 +204,7 @@ def _snapshot(all_characters):
         name, created = copies[0]
         note = "Backup creato e verificato" if created else "Backup già presente e verificato"
         return f"{note} · {name}"
-    # Hosting counts distinct snapshots by the stable suffix after the separator.
+    # Hosting recognises recent snapshots by the stable suffix after the separator.
     names = sorted(name for name, _ in copies)
     digest = sha256("\n".join(names).encode("ascii")).hexdigest()[:20]
     return f"Backup verificato per {len(copies)} salvataggi · {digest}"

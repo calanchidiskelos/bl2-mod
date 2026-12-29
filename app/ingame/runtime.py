@@ -348,7 +348,11 @@ class Runtime:
         return ()
 
     def sample_combat(self,get_pc):
-        self._combat.sample(get_pc)
+        # Reinforcements consume a fresh in-game sample independently of
+        # Monitor telemetry. The worker still checks identity and roster.
+        if (self._hosting is not None and self._role=="host" and not self._closing
+                and not self._stopping and self._core.farm_active):
+            self._combat.sample(get_pc)
 
     def stats(self):
         result = dict(kills=0,second_wind=0,revive=0,travel_ok=0,travel_fail=0,shared=0,collected=0)

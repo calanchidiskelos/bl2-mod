@@ -1,6 +1,14 @@
-# BL2 Mod Server 0.10.3 · ramo sperimentale
+# BL2 Mod Server 0.10.4 · ramo sperimentale
 
 Menu interno sperimentale per **Borderlands 2 su Steam, Windows, build 9218157**. Il profilo del Monitor riguarda il PC host. In cooperativa gli ospiti possono entrare senza installare il Monitor.
+
+## 0.10.4 · Collegamento al Monitor e backup
+
+- Se Windows sta sostituendo un file durante la lettura o impedisce temporaneamente la scrittura, BL2 scarta il campione e riprova con dati nuovi. Dopo più conflitti distanzia i tentativi. Il registro `unrealsdk.log` indica la sospensione e la ripresa. Un cambio di processo o di sessione interrompe il collegamento.
+- Al ritorno dei dati il profilo conserva le scelte di F8. Prima del ripristino dopo un viaggio ricontrolla host, mappa e personaggio. Un elenco vecchio o incompleto non autorizza «Salva ed esci».
+- Con Host permanente e Nemici e bottino attivi in cooperativa, la verifica dei giocatori vicini ai rinforzi continua anche se il Monitor perde il collegamento. Restano i limiti sulle ondate e il moltiplicatore ×2.
+- I backup periodici proseguono anche dopo l’ottava copia distinta. I salvataggi invariati riutilizzano l’archivio verificato. Le copie precedenti restano su disco.
+- Quando nella lobby pubblica restano l’host separato e tre ospiti per almeno cinque secondi, la mod chiede una volta a BL2 di aggiornare l’annuncio. Il controllo funziona anche senza telemetria del Monitor e lascia al gioco il conteggio dei posti liberi. Il quinto posto locale non garantisce che il riquadro amici mostri 4/5 o che la partita compaia nella ricerca.
 
 ## Esperimento 0.10.3 · Rendering minimo
 
@@ -231,7 +239,7 @@ Se Windows blocca temporaneamente la lettura della sessione o la scrittura dello
 
 Il monitor riconosce alcuni arresti anomali e chiede a Steam fino a tre riavvii, dopo 15, 45 e 120 secondi. Una chiusura volontaria, un blocco senza uscita, il ritorno al menu o una disconnessione richiedono un intervento. **Ferma monitor** lascia aperto BL2 con le mod correnti. Per spegnerle usa **F8 → 5 → 3**. Se Windows viene riavviato, accedi e riapri il monitor. Avviando il gioco direttamente da Steam le mod partono spente.
 
-Il monitor conserva l’impronta del personaggio abbinato in `%LOCALAPPDATA%\BL2 Mod\Server`. Il collegamento locale con BL2 non richiede password, porte aggiuntive o un servizio di rete. Host permanente controlla tutti i salvataggi dei personaggi locali, anche se ci sono più profili, all’attivazione e ogni 15 minuti fino a otto serie distinte per attivazione. Se la copia periodica fallisce, il Monitor e F8 mostrano l’avviso fino a una verifica riuscita. Il server riprova dopo un minuto e il bot già configurato segnala il problema se persiste per 20 secondi. Conserva una copia separata dei salvataggi importanti.
+Il monitor conserva l’impronta del personaggio abbinato in `%LOCALAPPDATA%\BL2 Mod\Server`. Il collegamento locale con BL2 non richiede password, porte aggiuntive o un servizio di rete. Host permanente controlla tutti i salvataggi dei personaggi locali, anche se ci sono più profili, all’attivazione e ogni 15 minuti per tutta la sessione. Se la copia periodica fallisce, il Monitor e F8 mostrano l’avviso fino a una verifica riuscita. Il server riprova dopo un minuto e il bot già configurato segnala il problema se persiste per 20 secondi. Conserva una copia separata dei salvataggi importanti.
 
 ### Notifiche Telegram facoltative
 

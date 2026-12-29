@@ -1,9 +1,13 @@
 """Synthetic listen-server lifecycle, SDK handoff and F8 routes."""
 from contextlib import nullcontext
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from threading import get_ident
 from time import monotonic,sleep
 from unittest.mock import Mock,patch
 import unittest
+from zipfile import ZipFile
 
 import test_fifth_lobby as seats
 import test_ingame_menu as menus
@@ -58,38 +62,74 @@ class HostIdentityTests(unittest.TestCase):
             host.verify(self.data)
         self.assertFalse(self.s.writes)
 
-    def test_periodic_backup_is_bounded_and_retry_is_throttled(self):
+    def test_day_long_session_still_checks_every_quarter_hour_and_retries(self):
         host = hosting.Hosting.begin(self.data,self.core)
         self.assertFalse(host.backup())
+        self.copy.side_effect = (f"Backup creato e verificato · Save0001-{n:020x}.zip" for n in range(96))
+        for _ in range(96):
+            self.clock.return_value += 899.
+            self.assertFalse(host.backup())
+            self.clock.return_value += 1.
+            self.assertEqual(host.backup(),hosting.BACKUP_VERIFIED)
+            self.assertLessEqual(len(host._recent),hosting._RECENT_LABELS)
+        self.assertEqual(self.copy.call_count,97)
         self.clock.return_value += 900.
         self.copy.side_effect = ValueError("private path")
-        self.assertIn("non riuscito",host.backup())
+        self.assertEqual(host.backup(),hosting.BACKUP_FAILED)
+        self.clock.return_value += 59.
         self.assertFalse(host.backup())
-        self.copy.side_effect = (f"Backup creato e verificato · Save0001-{n:020x}.zip" for n in range(10))
-        for _ in range(10):
-            self.clock.return_value += 900.
-            host.backup()
-        self.assertEqual(self.copy.call_count,hosting._COPIES+1)
-        self.assertEqual(host.copies,hosting._COPIES)
+        self.copy.side_effect = None
+        self.copy.return_value = "Backup già presente e verificato · "+host._recent[-1]
+        self.clock.return_value += 1.
+        self.assertEqual(host.backup(),hosting.BACKUP_VERIFIED)
+        self.assertNotIn(hosting.BACKUP_FAILURE,host.note)
+        self.assertEqual(self.copy.call_count,99)
 
-    def test_idle_host_reuses_verified_copies_without_spending_the_quota(self):
+    def test_archives_outlive_notification_history_and_are_reused(self):
+        base = Path(self.enterContext(TemporaryDirectory())).resolve()
+        saves = base/"WillowGame"/"SaveData"
+        saves.mkdir(parents=True)
+        main = saves/"Save0001.sav"
+        main.write_bytes(b"initial")
+        backup = hosting.engine.save_backup
+        self.enterContext(patch.object(backup.map_bl2,"_directory",return_value=saves.parent/"Logs"))
+        self.enterContext(patch.dict(os.environ,LOCALAPPDATA=str(base)))
+        self.copy.side_effect = lambda:backup.snapshot(all_characters=True)
+        host = hosting.Hosting.begin(self.data,self.core)
+        folder = base/"BL2 Mod"/"Backup"/"Salvataggi"
+        initial, = folder.glob("*.zip")
+        before = initial.read_bytes()
+        for n in range(10):
+            main.write_bytes(bytes([n]))
+            self.clock.return_value += 900.
+            self.assertEqual(host.backup(),hosting.BACKUP_VERIFIED)
+        self.assertNotIn(initial.name,host._recent)
+        main.write_bytes(b"initial")
+        self.clock.return_value += 900.
+        host.backup()
+        self.assertEqual(initial.read_bytes(),before)
+        self.assertEqual(len(list(folder.glob("*.zip"))),11)
+        with ZipFile(folder/host._recent[-1]) as archive:
+            self.assertEqual(archive.read(main.name),b"initial")
+
+    def test_idle_host_reuses_verified_copies_without_repeating_messages(self):
         first = "Save0001-1234567890abcdef1234.zip"
         self.copy.return_value = "Backup creato e verificato · "+first
         host = hosting.Hosting.begin(self.data,self.core)
         self.copy.return_value = "Backup già presente e verificato · "+first
-        for _ in range(hosting._COPIES+1):
+        for _ in range(12):
             self.clock.return_value += 900.
             self.assertFalse(host.backup())
             self.assertFalse(host.backup())
-        self.assertEqual(self.copy.call_count,hosting._COPIES+2)
-        self.assertEqual(host.copies,1)
+        self.assertEqual(self.copy.call_count,13)
+        self.assertEqual(len(host._recent),1)
         self.clock.return_value += 900.
         self.copy.return_value = "Backup creato e verificato · Save0001-ffffffffffffffffffff.zip"
         self.assertIn("verificato",host.backup())
         self.clock.return_value += 900.
         self.copy.return_value = "Backup già presente e verificato · "+first
         self.assertFalse(host.backup())
-        self.assertEqual(host.copies,2)
+        self.assertEqual(len(host._recent),2)
 
     def test_periodic_failure_waits_one_minute_and_reverification_clears_warning(self):
         host = hosting.Hosting.begin(self.data,self.core)
@@ -97,7 +137,7 @@ class HostIdentityTests(unittest.TestCase):
         self.copy.side_effect = [OSError("private path"),ValueError("private path"),"backup","backup"]
         for _ in range(2):
             self.assertEqual(host.backup(),hosting.BACKUP_FAILED)
-            self.assertEqual(host.copies,1)
+            self.assertEqual(len(host._recent),1)
             self.assertTrue(host.verify(self.data))
             self.assertIn(hosting.BACKUP_FAILED,host.note)
             self.assertNotIn("private",host.note)
@@ -106,7 +146,7 @@ class HostIdentityTests(unittest.TestCase):
             self.clock.return_value += 1.
         self.assertEqual(host.backup(),hosting.BACKUP_VERIFIED)
         self.assertNotIn(hosting.BACKUP_FAILURE,host.note)
-        self.assertEqual(host.copies,1)
+        self.assertEqual(len(host._recent),1)
         self.clock.return_value += 899.
         self.assertFalse(host.backup())
         self.assertEqual(self.copy.call_count,4)
