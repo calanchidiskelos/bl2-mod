@@ -358,12 +358,12 @@ class NativeMenuTests(unittest.TestCase):
         self.request.assert_called_with("stop",None)
 
     def test_robot_switch_uses_actual_preset_and_returns_to_main(self):
-        for current in (None,Tuning(),Tuning(100,100,15)):
+        for current in (None,Tuning(),Tuning(2,3,13),Tuning(100,100,15)):
             page = self.start(robot=current)
             self.assertEqual(page.buttons[2],"Deathtrap  ·  OFF")
             self.click("Deathtrap")
-            self.request.assert_called_once_with("robot",Tuning(2,3,13))
-            page = self.display(self.answer("robot",robot=Tuning(2,3,13)))
+            self.request.assert_called_once_with("robot",Tuning(5,10,13))
+            page = self.display(self.answer("robot",robot=Tuning(5,10,13)))
             self.assertEqual(page.buttons[2],"Deathtrap  ·  ON")
             self.click("Deathtrap")
             self.request.assert_called_with("robot",None)

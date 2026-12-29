@@ -13,6 +13,7 @@ from tkinter import messagebox
 from tkinter.scrolledtext import ScrolledText
 
 from controls import VERSION
+from deathtrap import SERVER_TUNING
 import game_install
 import server_alerts
 import server_background
@@ -246,7 +247,7 @@ class Server:
         label(right, "Host permanente · Nemici e bottino ×2 fissi · "
                      "Secondarie in dialogo · 4 ospiti + host separato",
               gap=10, width=400)
-        label(right, "Deathtrap · danni ×3 · salute ×2 · volo ×1,3\n"
+        label(right, f"Deathtrap · {SERVER_TUNING.summary()}\n"
                      "Salta dialoghi OFF · F8 → 5 → 5\n"
                      "Grado Duro +100% ON · F8 → 5 → 2 → 5\n"
                      "Con ospiti si attivano Raduno e Viaggio con E.",

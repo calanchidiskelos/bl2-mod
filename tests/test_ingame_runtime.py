@@ -996,15 +996,15 @@ class RuntimeTest(unittest.TestCase):
     def test_server_robot_accepts_only_the_verified_host_preset(self):
         enable = self.robot_host()
         dt = rt.deathtrap
-        self.assertEqual(dt.SERVER_TUNING.values(),(20.,13.5,1560.))
-        for target in (None,True,dt.DEFAULT,dt.Tuning(100,100,10)):
+        self.assertEqual(dt.SERVER_TUNING.values(),(50.,45.,1560.))
+        for target in (None,True,dt.DEFAULT,dt.Tuning(2,3,13),dt.Tuning(100,100,10)):
             self.assertFalse(self.app.request("robot",target,server_session=(10,30,50,90)))
         self.assertFalse(enable().ok)
         self.assertTrue(self.send("hosting",True).hosting)
         self.assertFalse(enable((1,2,3,4)).ok)
         self.apply.assert_not_called()
         self.apply.return_value = dt.State(dt.SERVER_TUNING,"ok","b",(1,2,3,4))
-        self.assertEqual(enable().robot,dt.Tuning(2,3,13))
+        self.assertEqual(enable().robot,dt.Tuning(5,10,13))
         self.apply.assert_called_once_with("fixture",dt.SERVER_TUNING,"a")
         self.robot.return_value = dt.State(dt.SERVER_TUNING,"ok","new",(1,2,3,4)),"",True
         self.assertTrue(enable().ok)

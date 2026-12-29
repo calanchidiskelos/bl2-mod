@@ -1,6 +1,6 @@
 # Nemici e bottino
 
-Il Monitor 0.10.11 attiva la mod con il profilo dell’host. Per gestirla a mano, entra in partita in singolo o da host con uno qualsiasi dei sei personaggi e usa **F8 → Nemici e bottino ×2**. Lo stesso interruttore disattiva la mod. Gli ospiti possono giocare senza installarla.
+Il Monitor 0.10.12 attiva la mod con il profilo dell’host. Per gestirla a mano, entra in partita in singolo o da host con uno qualsiasi dei sei personaggi e usa **F8 → Nemici e bottino ×2**. Lo stesso interruttore disattiva la mod. Gli ospiti possono giocare senza installarla.
 
 ## Come funziona il moltiplicatore
 

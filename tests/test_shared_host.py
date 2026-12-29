@@ -331,7 +331,7 @@ class SharedHostTests(unittest.TestCase):
                 s.memory.update({0x12004+4*i:p for i,p in enumerate(peers)})
                 state,shared = s.robot()
                 self.assertEqual((state.definition,shared),(current.definition,fields))
-                self.assertEqual(state.tuning.values(),(20.,13.5,1560.))
+                self.assertEqual(state.tuning.values(),(50.,45.,1560.))
                 s.set_robot(SERVER_TUNING,state.digest)
             self.assertEqual([c.args[0] for c in s._float_change.call_args_list],list(fields))
 

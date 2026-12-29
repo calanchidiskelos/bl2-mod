@@ -1,18 +1,24 @@
-# BL2 Mod Server 0.10.11
+# BL2 Mod Server 0.10.12
 
 Il Monitor avvia una partita pubblica o riservata agli amici su **Borderlands 2 per Steam, Windows x64, build 9218157**. L’host occupa un posto separato e può accogliere fino a quattro ospiti. Gli ospiti entrano con il gioco normale e possono usare i comandi `!tp` in chat.
 
 ## Download per il PC host
 
-| File della [release 0.10.11](https://github.com/calanchidiskelos/bl2-mod/releases/tag/server-v0.10.11) | A cosa serve |
+| File della [release 0.10.12](https://github.com/calanchidiskelos/bl2-mod/releases/tag/server-v0.10.12) | A cosa serve |
 | --- | --- |
-| [BL2-Mod-Server-0.10.11.exe](https://github.com/calanchidiskelos/bl2-mod/releases/download/server-v0.10.11/BL2-Mod-Server-0.10.11.exe) | Installa la mod, avvia BL2 tramite Steam e monitora la partita. |
-| [Updater-Server.exe](https://github.com/calanchidiskelos/bl2-mod/releases/download/server-v0.10.11/Updater-Server.exe) | Verifica gli aggiornamenti e scarica il Monitor nella stessa cartella. |
-| [BL2-Indipendente-0.3.0.zip](https://github.com/calanchidiskelos/bl2-mod/releases/download/server-v0.10.11/BL2-Indipendente-0.3.0.zip) | Componente facoltativo con il driver nativo compatibile e la console di verifica. |
+| [BL2-Mod-Server-0.10.12.exe](https://github.com/calanchidiskelos/bl2-mod/releases/download/server-v0.10.12/BL2-Mod-Server-0.10.12.exe) | Installa la mod, avvia BL2 tramite Steam e monitora la partita. |
+| [Updater-Server.exe](https://github.com/calanchidiskelos/bl2-mod/releases/download/server-v0.10.12/Updater-Server.exe) | Verifica gli aggiornamenti e scarica il Monitor nella stessa cartella. |
+| [BL2-Indipendente-0.3.0.zip](https://github.com/calanchidiskelos/bl2-mod/releases/download/server-v0.10.12/BL2-Indipendente-0.3.0.zip) | Componente facoltativo con il driver nativo compatibile e la console di verifica. |
 
 Tieni i due EXE nella stessa cartella con i nomi originali. Se hai già un personaggio abbinato, segui la [procedura di aggiornamento](#aggiornare-il-monitor-da-github). Per una nuova installazione crea prima un salvataggio in BL2 e poi segui il [primo avvio](#primo-avvio-e-abbinamento).
 
 **Distributori** — il profilo controlla anche il primo assortimento dei tre negozi standard. Cerca armi, scudi, mod di classe e mod granata dal blu in su e un’offerta leggendaria. Se il negozio è già in uso o le tabelle non sono verificabili, conserva la merce del gioco. Le cure e le munizioni restano disponibili.
+
+## Novità della 0.10.12
+
+Il profilo automatico di **Deathtrap** ora usa **salute ×5, danni base ×10 e volo ×1,3**. I valori sono riferiti a quelli originali di BL2. Si applicano dalla prossima evocazione a tutte le Gaige in partita. La durata resta invariata. Il danno finale degli artigli dipende anche dagli altri bonus e dalle resistenze del nemico.
+
+Il Monitor e il menu F8 mostrano gli stessi valori. Puoi disattivare il profilo con **F8 → 3**. La mod rispetta le regolazioni personalizzate e lascia intatti i salvataggi.
 
 ## Novità della 0.10.11
 
@@ -28,7 +34,7 @@ Tieni i due EXE nella stessa cartella con i nomi originali. Se hai già un perso
 
 ## Novità della 0.10.9
 
-Il Monitor attiva **Deathtrap** insieme alle altre mod quando Gaige è in partita. Dalla prossima evocazione il robot ha **danni base ×3**, **salute ×2** e **velocità di volo ×1,3**. Il bonus riguarda gli attacchi che usano il moltiplicatore di Deathtrap. Il danno effettivo dipende anche dal bersaglio e dalle abilità. Durata dell’evocazione e velocità dei personaggi restano quelle di BL2.
+Il Monitor attiva **Deathtrap** insieme alle altre mod quando Gaige è in partita. La 0.10.9 ha introdotto il profilo automatico con valori aggiornati nella [0.10.12](#novità-della-01012). Il bonus riguarda gli attacchi che usano il moltiplicatore di Deathtrap. Il danno effettivo dipende anche dal bersaglio e dalle abilità. Durata dell’evocazione e velocità dei personaggi restano quelle di BL2.
 
 Il profilo attende Gaige senza fermare le altre mod e ricontrolla i valori al cambio mappa. Con **F8 → 3** puoi disattivare Deathtrap per la sessione. Il Monitor rispetta le regolazioni manuali e riprova il profilo automatico al prossimo avvio. La modifica automatica avviene in memoria e lascia intatti i salvataggi e il pacchetto di gioco.
 
@@ -129,7 +135,7 @@ Se il monitor sospende il profilo dopo un ripristino incerto, controlla **F8 →
 
 ### Aggiornare il monitor da GitHub
 
-1. Scarica [Updater-Server.exe](https://github.com/calanchidiskelos/bl2-mod/releases/download/server-v0.10.11/Updater-Server.exe) una volta sul PC host. Tienilo nella stessa cartella di **BL2-Mod-Server-0.10.11.exe** e conserva i nomi originali. Se manca il monitor, puoi scaricarlo anche da una cartella vuota con il solo updater.
+1. Scarica [Updater-Server.exe](https://github.com/calanchidiskelos/bl2-mod/releases/download/server-v0.10.12/Updater-Server.exe) una volta sul PC host. Tienilo nella stessa cartella di **BL2-Mod-Server-0.10.12.exe** e conserva i nomi originali. Se manca il monitor, puoi scaricarlo anche da una cartella vuota con il solo updater.
 2. Apri **Updater-Server.exe**. Il controllo usa il profilo GitHub CLI del PC host con accesso al repository privato. Per accedere, apri un nuovo terminale sul server e usa [gh auth login](https://cli.github.com/manual/gh_auth_login) con `gh auth login --hostname github.com --web`. In alternativa seleziona **Usa token temporaneo** e inserisci sul server un token GitHub fine-grained limitato a `calanchidiskelos/bl2-mod`, con **Contents** in sola lettura. Premi **Verifica**. L’updater tiene il token in memoria per questa operazione. Evita di condividere il token o di salvarlo nella cartella del programma.
 3. Confronta la versione locale con quella disponibile. **Aggiorna** scarica il nuovo monitor accanto al precedente, verifica dimensioni e SHA-256 e conserva gli altri file. Questo passaggio si può fare anche durante una partita. Il controllo parte solo quando apri l’updater o premi **Verifica**.
 4. Premi **Apri monitor** quando l’host è solo. Se stai passando da una versione precedente, prima usa **Salva ed esci** in BL2, chiudi il gioco e il vecchio Monitor. Se necessario, conferma **Aggiorna BL2 Mod** per aggiornare anche i file della mod in Steam. Il personaggio rimane abbinato. Quando compare **BL2 Mod verificato**, premi **Avvia host**.
@@ -226,7 +232,7 @@ F8 usa la freccia di Windows quando è visibile. Quando BL2 la nasconde, muovend
 
 - **Nemici e bottino ×2** aumenta i nemici nei gruppi compatibili, aggiunge estrazioni di equipaggiamento e raccoglie le risorse idonee. Il bottino normale dei nemici può includere armi bianche e verdi. Il filtro dei distributori si applica alla merce in vendita.
 - **Raduno con un giocatore** si attiva con **F8 → 2** dall’host in gruppi con almeno un ospite. Con ON basta un giocatore. Con OFF servono tutti. Se l’host o un compagno è già dentro, la mod chiede una volta a BL2 di ricontrollare l’ingresso nei punti compatibili. Se un compagno è fuori e il gioco prevede la disattivazione all’uscita, OFF fa ricontrollare anche il pulsante già abilitato. Le fasi già avviate restano attive. In pausa, riprendi entro 30 secondi. Durante la guida la ricerca dei nuovi punti si sospende. Al cambio di mappa la mod attende fino a un minuto e verifica di nuovo l’host e la zona. Se perde l’host o la sessione, si disattiva e indica il motivo nel pannello.
-- **Deathtrap** applica danni base ×3, salute ×2 e velocità di volo ×1,3 dalla prossima evocazione. Serve Gaige nella squadra e il file originale di Deathtrap.
+- **Deathtrap** applica danni base ×10, salute ×5 e velocità di volo ×1,3 dalla prossima evocazione. Serve Gaige nella squadra e il file originale di Deathtrap.
 
 In **Strage di banditi**, se attivi il raduno dopo un ingresso rifiutato, BL2 Mod prova una sola volta a far ricontrollare la presenza di un giocatore già dentro l’arena. Guarda l’obiettivo **Adunata nell’arena**. L’avviso «Necessari tutti i giocatori» scompare da solo dopo 20 secondi. Se l’obiettivo rimane in sospeso, torna nel corridoio d’ingresso e rientra con la mod attiva. Quando l’adunata è completata, usa il pulsante dell’arena per iniziare il round. Chi resta fuori può trovare la porta chiusa.
 

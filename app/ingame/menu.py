@@ -218,7 +218,7 @@ class Menu:
                 ("Spegnendo il raduno disattivi anche Host permanente." if s.hosting and s.gate else "") or
                 (s.gate_note if s.gate else "") or "Basta un giocatore. BL2 ricontrolla anche un compagno già dentro la zona. "
                 "Chi resta fuori può trovare la porta chiusa.",
-                "Dalla prossima evocazione di Gaige · danni base ×3, salute ×2 e volo ×1,3.",
+                f"Dalla prossima evocazione di Gaige · {_ROBOT.summary()}.",
                 "Raggiungi un obiettivo, liberati dagli ostacoli o cambia mappa con il gruppo.",
                 "Gestisci le missioni secondarie, il salto dei dialoghi e la cooperativa, consulta il registro o spegni tutte le mod."))
 

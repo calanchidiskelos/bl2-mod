@@ -12,7 +12,7 @@ from ingame import runtime, server_mode as mode
 
 SAVE = "a"*64
 STAMP = (101,102,103,104)
-ROBOT = deathtrap.Tuning(2,3,13)
+ROBOT = deathtrap.Tuning(5,10,13)
 SOLO_PLAN = ("hosting","commands_only","voice_muted","fifth","farm","missions","party_tp","rank50","robot")
 COOP_PLAN = (*SOLO_PLAN,"exit_key")
 PAYLOADS = {"farm":mode._FARM, "robot":ROBOT}

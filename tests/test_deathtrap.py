@@ -25,6 +25,11 @@ class TuningTests(unittest.TestCase):
                 with self.subTest(field=field, value=value), self.assertRaises(dt.PatchError):
                     dt.Tuning(**{field: value})
 
+    def test_server_preset_matches_original_scales_and_display(self):
+        self.assertEqual(dt.DEFAULT.values(), (10., 4.5, 1200.))
+        self.assertEqual(dt.SERVER_TUNING.values(), (50., 45., 1560.))
+        self.assertEqual(dt.SERVER_TUNING.summary(), "salute ×5, danni base ×10 e volo ×1,3")
+
     def test_untrusted_input_is_rejected_before_decompression(self):
         data = bytes(dt.FILE_SIZE)
         with patch.object(dt.lzo1x, "decode") as decoder:

@@ -55,9 +55,13 @@ class Tuning:
         speed = f"{self.speed/10:.1f}".replace(".", ",")
         return f"Salute ×{self.health}   ·   Danni ×{self.damage}   ·   Volo ×{speed}"
 
+    def summary(self):
+        speed = f"{self.speed/10:.1f}".replace(".", ",")
+        return f"salute ×{self.health}, danni base ×{self.damage} e volo ×{speed}"
+
 
 DEFAULT = Tuning()
-SERVER_TUNING = Tuning(health=2, damage=3, speed=13)
+SERVER_TUNING = Tuning(health=5, damage=10, speed=13)
 
 
 @dataclass(frozen=True)

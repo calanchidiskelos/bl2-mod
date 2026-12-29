@@ -1,10 +1,10 @@
 # Deathtrap
 
-Il Monitor 0.10.11 attiva Deathtrap quando in partita è presente Gaige, anche come ospite. Applica **salute ×2, danni base ×3 e volo ×1,3** in memoria, dalla prossima evocazione. Tutte le Gaige usano la stessa regolazione. Anche con quattro robot il moltiplicatore si applica una sola volta. Al cambio mappa il Monitor ricontrolla la configurazione. Se preferisci i valori originali, premi **F8 → 3** per disattivarlo per la sessione. Le impostazioni automatiche lasciano invariati il file di gioco e i salvataggi.
+Il Monitor 0.10.12 attiva Deathtrap quando in partita è presente Gaige, anche come ospite. Applica **salute ×5, danni base ×10 e volo ×1,3** in memoria, dalla prossima evocazione. Tutte le Gaige usano la stessa regolazione. Anche con quattro robot il moltiplicatore si applica una sola volta. Al cambio mappa il Monitor ricontrolla la configurazione. Se preferisci i valori originali, premi **F8 → 3** per disattivarlo per la sessione. Le impostazioni automatiche lasciano invariati il file di gioco e i salvataggi.
 
 ## Regolazione manuale
 
-Apri **Libreria mod → Deathtrap**. Con i valori originali, il pannello propone salute ×2, danni base ×3 e volo ×1,3. Puoi regolare i cursori separatamente. La voce **Attuale** indica il valore letto. Le modifiche richiedono **Applica** e una conferma. Per tornare ai valori standard usa **Ripristina ×1** nella modalità che hai utilizzato. **Annulla regolazioni** scarta soltanto i valori non ancora confermati.
+Apri **Libreria mod → Deathtrap**. Con i valori originali, il pannello propone salute ×5, danni base ×10 e volo ×1,3. Puoi regolare i cursori separatamente. La voce **Attuale** indica il valore letto. Le modifiche richiedono **Applica** e una conferma. Per tornare ai valori standard usa **Ripristina ×1** nella modalità che hai utilizzato. **Annulla regolazioni** scarta soltanto i valori non ancora confermati.
 
 | Cursore | Intervallo | Valore a ×1 |
 |---|---|---|
