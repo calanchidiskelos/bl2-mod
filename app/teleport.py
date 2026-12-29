@@ -7,6 +7,7 @@ import struct
 from threading import RLock
 
 import party_gate
+import mission_map
 import travel_floor
 import travel_echo
 import travel_stations
@@ -48,6 +49,7 @@ class Point:
     barriers: tuple = field(default=(),repr=False)
     alternate: bool = field(default=False,repr=False)
     station_position: tuple = field(default=(),repr=False)
+    step: bool = False
 
 
 @dataclass(frozen=True)
@@ -93,16 +95,15 @@ def _vector(v):
 
 
 def _probe_target(p):
-    return (p.category=="objective" and p.kind!=_TANNIS and not p.notice
+    return (p.category=="objective" and p.kind!=_TANNIS and not p.notice and not p.step
             and not p.station_actor and not p.turnin_actor and type(p.objective) is int and p.objective>0
             and p.allowed is False and p.landing==() and type(p.radius) is int and 0<=p.radius<=100000
             and type(p.position) is tuple and all(type(x) in (int,float) for x in p.position)
             and _vector(p.position))
 
 
-def probe_candidate(p):
-    """A read-only marker for a game-thread ground test, never an authorized landing."""
-    if type(p) is not Point or p.probe is not True or not _probe_target(p) or type(p.barriers) is not tuple:
+def _barriers_valid(p):
+    if type(p.barriers) is not tuple or len(p.barriers)>64:
         return False
     for bounds in p.barriers:
         if type(bounds) is not tuple or len(bounds)!=2:
@@ -113,6 +114,26 @@ def probe_candidate(p):
                 or not all(0<x<=8192 for x in extent) or extent[2]>4096):
             return False
     return True
+
+
+def probe_candidate(p):
+    """A read-only marker for a game-thread ground test, never an authorized landing."""
+    return type(p) is Point and p.probe is True and _probe_target(p) and _barriers_valid(p)
+
+
+def step_candidate(p):
+    """A detour is a separate guest destination, never permission to jump to the marker."""
+    if (type(p) is not Point or p.step is not True or p.allowed is not True
+            or p.category!="objective" or p.probe or p.notice or p.alternate or p.kind==_TANNIS
+            or p.station_actor or p.turnin_actor or type(p.objective) is not int or p.objective<=0
+            or not p.barriers or not _barriers_valid(p)):
+        return False
+    for v in (p.position,p.landing):
+        if type(v) is not tuple or not all(type(x) in (int,float) for x in v) or not _vector(v):
+            return False
+    return any((entry:=travel_floor._entry(center,half,p.landing,p.position)) is not None
+               and abs(entry[2]-center[2])<=half[2] and dist(p.landing,entry)<=650
+               for center,half in p.barriers)
 
 
 def _text(s, objective):
@@ -419,7 +440,14 @@ def _mission(s, identity, origin, nodes, stations=()):
     return tuple(results)
 
 
-def _points(s, identity, origin, echoes=None):
+_CARRIER = "Nemico di missione"
+
+
+def _station_key(identity,st):
+    return sha256(repr((identity,st.category,st.key)).encode()).hexdigest()
+
+
+def _points(s, identity, origin, echoes=None, guest=False, sources=None):
     (_,level,_,_),_,pawn,world,_ = identity
     try:
         nodes = tuple(_nodes(s,world))
@@ -428,24 +456,30 @@ def _points(s, identity, origin, echoes=None):
     triggers = []
     stations = travel_stations.stations(s,world,level,triggers=triggers)
     try:
-        points = list(_mission(s,identity,origin,nodes,stations))
+        points = list(_mission(s,identity,origin,nodes,stations)) if sources is None else []
     except _ERRORS:
         points = []
     kinds = {"exit":"Uscita a piedi","fast":"Viaggio rapido","ride":"Terminale veicoli",
-             "echo":"Registrazione"}
-    local = stations + travel_echo.recordings(s,world,level)
+             "echo":"Registrazione","side":"Missione secondaria","hidden":"Oggetto di missione"}
+    local = stations + travel_echo.recordings(s,world,level) if sources is None else sources
     for st in local:
         if echoes is not None and st.category == "echo":
             echoes.append(st.key)
-        key = sha256(repr((identity,st.category,st.key)).encode()).hexdigest()
+        key = _station_key(identity,st)
+        enemy = st.category=="hidden" and st.key[2:3]==("enemy",)
         landing = st.landing
-        if st.category in ("ride","echo"):
-            node = _landing(st.position,nodes)
-            if node and (not landing or dist(node,st.position) < dist(landing,st.position)):
+        if st.category in ("ride","echo","side","hidden"):
+            # Target a walking anchor near a carrier, never the enemy itself.
+            nearby = (pos for pos in nodes if dist(pos[:2],st.position[:2])>=350) if enemy else nodes
+            node = _landing(st.position,nearby)
+            if node and st.category in ("side","hidden") and (
+                    dist(node,st.position)>1600 or abs(node[2]-st.position[2])>300):
+                node = ()
+            if node and (not landing or dist(node,st.position)<dist(landing,st.position)):
                 landing = node
-        p = Point(key,st.position,st.label,kinds[st.category],round(dist(origin,st.position)),
+        p = Point(key,st.position,st.label,_CARRIER if enemy else kinds[st.category],round(dist(origin,st.position)),
                   bool(landing),"",landing,st.category)
-        points.append((p,1600 if st.category in ("ride","echo") else 0))
+        points.append((p,1600 if st.category in ("ride","echo","side","hidden") else 0))
     pending = {i:(p.position,limit) for i,(p,limit) in enumerate(points)
                if limit and (not p.landing or dist(p.landing,p.position)>400)}
     if pending:
@@ -463,6 +497,8 @@ def _points(s, identity, origin, echoes=None):
                 arrivals = travel_floor.arrivals(s,world,sector,height,radius,tuple(pending.values()),inset=True)
                 for i,arrive in zip(pending,arrivals):
                     p,limit = points[i]
+                    if p.kind==_CARRIER and arrive and dist(arrive[:2],p.position[:2])<350:
+                        continue
                     if arrive and (not p.landing or dist(arrive,p.position)<dist(p.landing,p.position)):
                         points[i] = replace(p,landing=arrive,allowed=True),limit
             except _ERRORS:
@@ -480,7 +516,8 @@ def _points(s, identity, origin, echoes=None):
     # A positive search limit is assigned only to verified local targets. Never
     # upgrade an invalid actor or a protected transition when the mesh is missing.
     ready = tuple(replace(p,reason=describe(p),probe=bool(limit and _probe_target(p))) for p,limit in points)
-    return travel_route.review(s,identity,origin,ready,triggers,_size,alternates=echoes is not None)
+    return travel_route.review(s,identity,origin,ready,triggers,_size,alternates=echoes is not None,
+                               guest=guest)
 
 
 def _anchor(s, ref, world=None):
@@ -595,7 +632,14 @@ def _local_route(s,identity,selection):
     return LocalRoute(tuple(sorted(bounds)))
 
 
-def guest_points(steam,host,guest,origin,*,local=False):
+def _offers(s,host,category):
+    _check(category in ("side","hidden"))
+    rows = mission_map.travel_sources(s,host[:3],enemies=category=="hidden")
+    _check(type(rows) is tuple and len(rows)<=64)
+    return tuple(st for st in rows if st.category==category)
+
+
+def guest_points(steam,host,guest,origin,*,local=False,sources=False):
     """Resolve a verified guest's current destinations in one read-only worker session."""
     try:
         pid,folder = steam["pid"],steam["folder"]
@@ -610,7 +654,27 @@ def guest_points(steam,host,guest,origin,*,local=False):
             _check(s.pid==pid)
             identity,pos,state = _guest_state(s,host,guest,origin)
             echoes = []
-            points = _local_route(s,identity,state[-1]) if local else _points(s,identity,pos,echoes)
+            _check(not (local and sources))
+            offers = None
+            if sources:
+                # Only scan for mission givers on a dedicated request. Never accept an offer.
+                offers = _offers(s,host,sources)
+            if local:
+                points = _local_route(s,identity,state[-1])
+            elif offers==():
+                points = ()
+            else:
+                points = _points(s,identity,pos,echoes,True,offers)
+            if offers:
+                current_offers = _offers(s,host,sources)
+                if offers!=current_offers and sources=="hidden":
+                    # A moving carrier must not invalidate a different, stationary drop.
+                    stable = {st for st in offers if st in current_offers}
+                    _check(stable)
+                    keys = {_station_key(identity,st) for st in stable}
+                    points = tuple(p for p in points if p.key in keys)
+                else:
+                    _check(offers==current_offers)
             current,observed,final = _guest_state(s,host,guest,origin)
             _check(s.pid==pid==steam["pid"] and steam["folder"]==folder
                    and steam.get("role")=="host" and steam.get("status")=="running"
@@ -618,9 +682,12 @@ def guest_points(steam,host,guest,origin,*,local=False):
                    and dist(observed,pos)<100 and _echoes_present(s,echoes))
             if local:
                 return points
-            return tuple(p for p in points if probe_candidate(p) or
-                         (type(p) is Point and p.allowed is True and not p.probe and p.kind!=_TANNIS
-                          and not p.notice and _vector(p.position) and _vector(p.landing)))
+            return tuple(p for p in points if step_candidate(p) or probe_candidate(p) or
+                         (type(p) is Point and p.step is False and p.allowed is True and not p.probe and p.kind!=_TANNIS
+                          and not p.notice and _vector(p.position) and _vector(p.landing)
+                          and (p.category not in ("side","hidden") or (sources and p.alternate is True
+                               and _barriers_valid(p) and dist(p.position,p.landing)<=1600
+                               and abs(p.position[2]-p.landing[2])<=300))))
     except _ERRORS:
         raise PatchError(_STALE) from None
 

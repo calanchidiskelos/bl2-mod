@@ -376,7 +376,8 @@ class GuestTravelTests(unittest.TestCase):
 
     def test_exact_english_commands_only(self):
         for action in ("","help","go","next","prev","list","list 2","quest","quest 2","echo",
-                       "team","team 2","team 3","ride 3","exit","fast","1","94","999"):
+                       "side","side 2","hidden","hidden 3","team","team 2","team 3",
+                       "ride 3","exit","fast","1","94","999"):
             with self.subTest(action=action):
                 self.assertTrue(tp.Guests.is_command(("!tp "+action).rstrip()))
         self.assertTrue(self.tp.is_command(" \t!TP  QueSt\t2 "))
@@ -398,7 +399,7 @@ class GuestTravelTests(unittest.TestCase):
         self.assertTrue(self.send("!tp"))
         lines = [args[1] for args,_ in self.guest.TeamMessage.call_args_list]
         self.assertEqual(len(lines),3)
-        for command in ("go","list","team","quest","echo","ride","exit","fast","next","prev","N"):
+        for command in ("go","list","team","quest","side","hidden","echo","ride","exit","fast","next","prev","N"):
             self.assertIn("!tp "+command," ".join(lines))
         self.assertTrue(all(len(line)<=60 for line in lines))
         self.assertTrue(all(message.isascii() and len(message)<=50 for message in tp._REPLIES.values()))
@@ -752,13 +753,15 @@ class GuestTravelTests(unittest.TestCase):
 
     def test_filters_id_pages_and_help_fit_in_three_short_private_messages(self):
         points = [point(i,category) for i,category in enumerate(tp._FILTERS.values(),1)]
+        ordinary = [name for name in tp._FILTERS if name not in ("side","hidden")]
         for number,kind in enumerate(tp._FILTERS,1):
             with self.subTest(kind=kind):
                 self.guest.TeamMessage.reset_mock()
                 self.assertTrue(self.send("!tp "+kind.upper()))
                 self.finish(*points)
                 self.assertEqual(self.guest.TeamMessage.call_count,2)
-                self.assertIn(f"{number} - Mappa {number}",self.last_text())
+                choice = ordinary.index(kind)+1 if kind in ordinary else 1
+                self.assertIn(f"{choice} - Mappa {number}",self.last_text())
                 self.assertIn("!tp help",self.guest.TeamMessage.call_args_list[0].args[1])
         self.guest.TeamMessage.reset_mock()
         self.send("!tp help")
@@ -984,6 +987,70 @@ class GuestTravelTests(unittest.TestCase):
         self.host.TeleportPlayer.assert_not_called()
         self.other.TeleportPlayer.assert_not_called()
         self.other.ClientMessage.assert_not_called()
+
+    def test_go_with_no_safe_quest_does_not_offer_stations_or_quest_givers(self):
+        self.tp.on_result = Mock()
+        self.send("!tp go")
+        self.finish(point(9,"side"),point(8,"hidden"),point(100,"fast"),point(20,"exit"),
+                    point(22,"ride"),point(11,"echo"),point(2,allowed=False),point(5,notice="danger"))
+        self.guest.TeamMessage.assert_called_once()
+        self.assertIn("No safe quest target. Follow the marker on foot.",self.last_text())
+        self.assertFalse(self.tp._lists)
+        self.tp.on_result.assert_not_called()
+        self.guest.TeleportPlayer.assert_not_called()
+
+    def test_go_with_multiple_objectives_only_offers_private_quest_pages(self):
+        rows = (point(10),point(20),point(30),point(12,"side"),point(11,"hidden"),point(3,"fast"))
+        self.send("!tp go")
+        self.assertFalse(tp.needs_sources(self.queue[0]))
+        self.finish(*rows)
+        self.assertIn("!tp quest 2",self.guest.TeamMessage.call_args_list[0].args[1])
+        self.send("!tp next")
+        self.assertEqual(self.queue[0].action,"quest 2")
+        self.finish(*rows)
+        self.assertIn("3 - Mappa 30",self.last_text())
+        for name in ("Mappa 12","Mappa 11","Mappa 3 "):
+            self.assertNotIn(name,str(self.guest.TeamMessage.call_args_list))
+        self.host.TeamMessage.assert_not_called()
+        self.other.TeamMessage.assert_not_called()
+        self.guest.TeleportPlayer.assert_not_called()
+
+    def test_sources_are_opt_in_paginated_and_bound_to_sender_category_key_and_location(self):
+        for kind,other in (("side","hidden"),("hidden","side")):
+            with self.subTest(kind=kind):
+                rows = [point(i,kind) for i in (11,12,13)]+[point(51,other),point(80),point(90,"fast")]
+                self.send("!tp list")
+                self.assertFalse(tp.needs_sources(self.queue[0]))
+                self.finish(*rows)
+                self.assertNotIn("Mappa 11",str(self.guest.TeamMessage.call_args_list))
+                self.guest.TeamMessage.reset_mock()
+                self.send("!tp "+kind)
+                self.assertTrue(tp.needs_sources(self.queue[0]))
+                self.finish(*rows)
+                self.assertIn(f"!tp {kind} 2",self.guest.TeamMessage.call_args_list[0].args[1])
+                self.send("!tp next")
+                self.assertTrue(tp.needs_sources(self.queue[0]))
+                self.finish(*rows)
+                lines = str(self.guest.TeamMessage.call_args_list)
+                for n in (11,12,13):
+                    self.assertIn(f"Mappa {n}",lines)
+                for n in (51,80,90):
+                    self.assertNotIn(f"Mappa {n}",lines)
+                self.send("!tp 3",self.other)
+                self.assertFalse(self.queue)
+                for replacement in (dict(category=other),dict(key="other"),dict(position=(13.,30.,40.))):
+                    self.send(f"!tp {kind} 2")
+                    self.finish(*rows)
+                    self.send("!tp 3")
+                    self.assertTrue(tp.needs_sources(self.queue[0]))
+                    self.finish(replace(rows[2],**replacement))
+                    self.assertIn(tp._REPLIES["changed"],self.last_text())
+                self.guest.TeamMessage.reset_mock()
+        self.guest.TeleportPlayer.assert_not_called()
+        self.host.TeamMessage.assert_not_called()
+        for job in (None,Record(action="123",selected=("side",)),Record(action="!tp side"),
+                    Record(action="sidekick"),Record(action="91",selected=tp._Ally((1,2,3)))):
+            self.assertFalse(tp.needs_sources(job))
 
     def test_unverified_scan_cannot_authorize_an_ally_jump(self):
         self.walking_party()
@@ -1660,6 +1727,183 @@ class GuestTravelTests(unittest.TestCase):
         pawn.Weapon.ground.side_effect = lambda start:impact(self.world,start,1120.)
         return replace(point(800),position=(8000.,5000.,1200.),objective=123,
                        probe=True,allowed=False,landing=())
+
+    def mission_step(self):
+        self.walking_party()
+        self.world.Game.NumPlayers = len(self.world.GRI.PRIArray)
+        return replace(point(2200),position=(2200.,1.,80.),landing=(1200.,1.,80.),
+                       step=True,objective=123,radius=30,
+                       barriers=(((1500.,1.,80.),(100.,120.,160.)),))
+
+    def test_step_verifies_floor_and_space_then_stops_before_trigger_ignoring_marker_radius(self):
+        target = self.mission_step()
+        self.assertTrue(teleport.step_candidate(target))
+        self.tp.log = Mock()
+        pawn = self.guest.Pawn
+        self.send("!tp go")
+        self.finish(target,point(400,"fast"))
+        self.guest.TeleportPlayer.assert_called_once()
+        self.assertEqual(tp._xyz(pawn.Location),(1200.,1.,88.))
+        self.assertEqual(pawn.Weapon.ground.call_count,6)
+        pawn.FindSpot.assert_called_once()
+        self.assertIn("on foot",self.last_text())
+        self.assertIn(tp._NOTES["step"],str(self.tp.log.info.call_args_list))
+        self.host.TeamMessage.assert_not_called()
+        self.other.TeamMessage.assert_not_called()
+        self.host.TeleportPlayer.assert_not_called()
+
+    def test_occupied_step_uses_only_a_supported_nearby_stop_and_never_the_marker(self):
+        target = self.mission_step()
+        pawn = self.guest.Pawn
+        self.host.Pawn.Location.X = target.landing[0]
+        pawn.Weapon.obstacle.return_value = self.host.Pawn
+        self.send("!tp quest")
+        self.finish(target)
+        self.assertIn("1 - Step ",self.last_text())
+        pawn.FindSpot.assert_not_called()
+        self.send("!tp 1")
+        self.finish(target)
+        self.guest.TeleportPlayer.assert_called_once()
+        self.assertEqual(tp._xyz(pawn.Location),(1330.,1.,88.))
+        self.assertLessEqual(tp.dist(tp._xyz(pawn.Location),target.landing),140)
+        self.assertIn(tp._REPLIES["step"],self.last_text())
+
+    def test_invalid_steps_cannot_fall_through_to_regular_jumps_or_replace_a_choice(self):
+        target = self.mission_step()
+        pawn = self.guest.Pawn
+        for changes in (dict(barriers=()),dict(alternate=True),dict(probe=True),dict(step=1),
+                        dict(objective=0),dict(landing=target.position),dict(notice="unsafe")):
+            with self.subTest(changes=changes):
+                self.send("!tp go")
+                self.finish(replace(target,**changes))
+                self.assertIn(tp._REPLIES["no_quest"],self.last_text())
+        for changes in (dict(step=False),dict(objective=124),dict(landing=(1202.,1.,80.)),
+                        dict(barriers=(((1510.,1.,80.),(100.,120.,160.)),))):
+            self.send("!tp quest")
+            self.finish(target)
+            self.send("!tp 1")
+            self.finish(replace(target,**changes))
+            self.assertIn(tp._REPLIES["changed"],self.last_text())
+        pawn.FindSpot.assert_not_called()
+        self.guest.TeleportPlayer.assert_not_called()
+
+    def test_step_blocks_walls_gaps_out_of_range_side_steps_and_crossed_volumes(self):
+        for reason in ("wall","far","blocked","drop","edge","crossed","inside","timeout"):
+            with self.subTest(reason=reason):
+                target = self.mission_step()
+                pawn = self.guest.Pawn
+                self.host.Pawn.Location.X = 1200.
+                if reason=="wall":
+                    pawn.Weapon.obstacle.return_value = self.world
+                if reason=="far":
+                    def too_far(extent,probe):
+                        probe.X += 11
+                        return probe.X>1340,probe
+                    pawn.FindSpot.side_effect = too_far
+                if reason=="blocked":
+                    pawn.FindSpot.side_effect = lambda extent,probe:(False,probe)
+                if reason=="drop":
+                    pawn.Weapon.ground.side_effect = lambda start:impact(None,start,0)
+                if reason=="edge":
+                    pawn.Weapon.ground.side_effect = lambda start:impact(self.world if start.Z>100 else None,start,0.)
+                if reason in ("crossed","inside"):
+                    x = 500. if reason=="crossed" else 40.
+                    target = replace(target,barriers=target.barriers+(((x,1.,80.),(20.,500.,150.)),))
+                if reason=="timeout":
+                    def slow(extent,probe):
+                        self.now += .02
+                        return True,probe
+                    pawn.FindSpot.side_effect = slow
+                self.send("!tp go")
+                self.finish(target)
+                self.assertLessEqual(pawn.FindSpot.call_count,9)
+                self.guest.TeleportPlayer.assert_not_called()
+                self.guest.ClientSetLocation.assert_not_called()
+
+    def test_step_rechecks_party_identity_location_and_session_after_ground_tests(self):
+        for reason in ("pending","gone","id","save","moved","occupied","uncertain","different level"):
+            with self.subTest(reason=reason):
+                target = self.mission_step()
+                pawn = self.guest.Pawn
+                def check_last(start):
+                    if pawn.Weapon.ground.call_count==6:
+                        obj,key,value = {
+                            "pending":(self.world.Game,"NumPendingPlayers",1),
+                            "gone":(self.other,"Pawn",None),
+                            "id":(self.other.Pawn,"id",999999),
+                            "save":(self.guest.PlayerReplicationInfo,"bIsSaving",True),
+                            "moved":(pawn.Location,"X",68.),
+                            "occupied":(self.other.Pawn.Location,"X",1200.),
+                            "uncertain":(self.other.Pawn.Location,"Z",float("nan")),
+                            "different level":(self.world,"CommittedPersistentLevel",Actor("Level")),
+                        }[reason]
+                        change = patch.object(obj,key,value,create=True)
+                        change.start()
+                        changed.append(change)
+                    return impact(self.world,start,0.)
+                changed = []
+                pawn.Weapon.ground.side_effect = check_last
+                try:
+                    self.send("!tp go")
+                    self.finish(target)
+                    self.assertTrue(changed)
+                    self.guest.TeleportPlayer.assert_not_called()
+                    self.guest.ClientSetLocation.assert_not_called()
+                finally:
+                    for change in changed:
+                        change.stop()
+
+    def test_step_native_rejection_never_falls_back_to_marker_or_another_move(self):
+        target = self.mission_step()
+        self.guest.TeleportPlayer.side_effect = [False]
+        self.send("!tp go")
+        self.finish(target)
+        self.guest.TeleportPlayer.assert_called_once()
+        self.assertNotEqual(tp._xyz(self.guest.TeleportPlayer.call_args.args[0]),target.position)
+        self.guest.ClientSetLocation.assert_not_called()
+
+    def test_empty_side_and_hidden_have_distinct_private_hints(self):
+        for kind in ("side","hidden"):
+            self.send("!tp "+kind)
+            self.finish()
+            self.assertIn(tp._REPLIES["no_"+kind],self.last_text())
+        self.host.TeamMessage.assert_not_called()
+
+    def test_source_landing_requires_live_clearance_and_a_safe_route_inside_source_limits(self):
+        for kind in ("side","hidden"):
+            for issue in ("ok","occupied","no floor","far","high","trigger","tight","bad extent","carrier"):
+                with self.subTest(kind=kind,issue=issue):
+                    pawn = self.walking_party()
+                    self.world.Game.NumPlayers = len(self.world.GRI.PRIArray)
+                    target = replace(point(1200,kind),position=(1500.,1.,80.),landing=(1200.,1.,80.),alternate=True)
+                    if issue=="carrier":
+                        target = replace(target,kind=tp.teleport._CARRIER,position=(1210.,1.,80.))
+                    if issue in ("occupied","tight"):
+                        self.host.Pawn.Location.X = 1200.
+                    if issue=="tight":
+                        target = replace(target,radius=50)
+                    if issue=="no floor":
+                        pawn.Weapon.ground.side_effect = lambda start:impact(None,start,0.)
+                    if issue=="far":
+                        target = replace(target,position=(2801.,1.,80.))
+                    if issue=="high":
+                        target = replace(target,position=(1200.,1.,390.))
+                    if issue in ("trigger","bad extent"):
+                        extent = 500. if issue=="trigger" else float("nan")
+                        target = replace(target,barriers=(((500.,1.,80.),(30.,extent,100.)),))
+                    self.guest.TeleportPlayer.reset_mock()
+                    self.send("!tp "+kind)
+                    self.finish(target)
+                    if self.tp._lists:
+                        self.send("!tp 1")
+                        self.finish(target)
+                    if issue in ("ok","occupied"):
+                        self.guest.TeleportPlayer.assert_called_once()
+                        self.assertTrue(pawn.FindSpot.called)
+                        self.assertGreaterEqual(pawn.Weapon.ground.call_count,6)
+                        self.assertEqual(pawn.Location.X,1200. if issue=="ok" else 1330.)
+                    else:
+                        self.guest.TeleportPlayer.assert_not_called()
 
     def select_probe(self,*points):
         self.send("!tp quest")

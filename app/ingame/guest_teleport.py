@@ -12,14 +12,17 @@ from .coop import guest_pawn, respawning, valid_size
 from .session_tools import connections_ready
 
 
-_FILTERS = {"quest":"objective","echo":"echo","fast":"fast","exit":"exit","ride":"ride"}
+_FILTERS = {"quest":"objective","side":"side","hidden":"hidden",
+            "echo":"echo","fast":"fast","exit":"exit","ride":"ride"}
+_SOURCES = ("side","hidden")
+_INTERACTIONS = ("ride","echo")+_SOURCES
 _COMMAND = re.compile(r"!tp(?: (help|go|next|prev|team(?: [123])?|(?:list|"+"|".join(_FILTERS)
                       +r")(?: [1-9][0-9]{0,2})?|[1-9][0-9]{0,2}))?",re.ASCII|re.I)
 _INFO = ("ping","ammo","mods","stats")
 _LOCAL = ("back","stuck")
-_HELP = ("!tp go !tp list !tp quest !tp team !back !stuck",
-         "!tp echo !tp fast !tp exit !tp ride !ammo !ping",
-         "!tp N !tp next !tp prev !tp list 2 !stats !mods")
+_HELP = ("!tp go !tp quest !tp side !tp hidden !stats !stuck",
+         "!tp team !tp echo !tp fast !tp exit !tp ride !tp N",
+         "!tp list !tp next !tp prev !ammo !ping !mods !back")
 _TTL = 35.
 _BACK_TTL = 120.
 _MOVE_WINDOW = 2.
@@ -50,6 +53,10 @@ _REPLIES = {
     "selection":"Invalid or expired choice. Use !tp list.",
     "changed":"Destination changed. Use !tp list.",
     "empty":"No destinations here. Use !tp help.",
+    "no_quest":"No safe quest target. Follow the marker on foot.",
+    "no_side":"No reachable side quests here.",
+    "no_hidden":"No hidden starter found. Check again after kills.",
+    "step":"Quest stop. Follow the marker on foot.",
     "first":"Already on the first page.",
     "last":"Already on the last page.",
     "alone":"No other teammates here.",
@@ -97,6 +104,10 @@ _NOTES = {
     "selection":"Selezione non valida o scaduta.",
     "changed":"Destinazione cambiata.",
     "empty":"Nessun arrivo in questa lista.",
+    "no_quest":"Nessun obiettivo sicuro. Prosegui a piedi verso il rombo.",
+    "no_side":"Nessuna missione secondaria raggiungibile.",
+    "no_hidden":"Nessun avvio nascosto verificato. Riprova dopo le uccisioni.",
+    "step":"Tappa raggiunta prima dell’evento di missione. Prosegui a piedi.",
     "first":"Prima pagina già visualizzata.",
     "last":"Ultima pagina già visualizzata.",
     "alone":"Nessun compagno disponibile.",
@@ -267,7 +278,39 @@ def _check(pc,owner,session,*,info=False):
 
 def _token(point):
     return (point.key,tuple(point.position),tuple(point.landing),point.probe,point.barriers,
-            point.radius,point.objective,point.alternate,point.station_actor,point.station_position)
+            point.radius,point.objective,point.alternate,point.station_actor,point.station_position,
+            point.step,point.turnin_actor,point.category)
+
+
+def needs_sources(job):
+    """Include quest givers only for their own pages and the matching private choice."""
+    action = getattr(job,"action","")
+    if type(action) is not str:
+        return False
+    kind = action.partition(" ")[0]
+    if kind in _SOURCES:
+        return kind
+    token = getattr(job,"selected",())
+    if action.isdecimal() and type(token) is tuple and len(token)==13 and token[-1] in _SOURCES:
+        return token[-1]
+    return False
+
+
+def _candidate(point):
+    if type(point) is not teleport.Point:
+        return False
+    if point.step is not False:
+        # Never treat a rejected quest stop as an ordinary authorized landing.
+        return point.step is True and teleport.step_candidate(point)
+    if point.category in _SOURCES:
+        if (not teleport._vector(point.position) or not teleport._vector(point.landing)
+                or type(point.radius) is not int or not 0<=point.radius<=100000
+                or not teleport._barriers_valid(point) or dist(point.landing,point.position)>1600
+                or abs(point.landing[2]-point.position[2])>300):
+            return False
+    return (teleport.probe_candidate(point) or
+            (point.allowed is True and not point.probe and not point.notice
+             and point.kind!="Passaggio di Tannis" and teleport._vector(point.landing)))
 
 
 def _kismet(pc,owner):
@@ -459,8 +502,13 @@ def _supported(pawn,spot,height,radius):
 
 
 def _crosses(point,origin,pos,height,radius):
+    strict = getattr(point,"step",False) or getattr(point,"category",None) in _SOURCES
     for center,extent in point.barriers:
         expanded = extent[0]+radius,extent[1]+radius,extent[2]+height
+        if strict:
+            if travel_floor._touches(origin,pos,center,expanded):
+                return True
+            continue
         if all(abs(x-y)<=size for x,y,size in zip(pos,center,expanded)):
             return True
         hit = travel_floor._entry(center,expanded,origin,pos)
@@ -482,6 +530,28 @@ def _occupied(bodies,pos,size):
     return any(abs(body[2]-pos[2])<height+140 and dist(body[:2],pos[:2])<radius+76 for _,body in bodies)
 
 
+def _route_party(pc):
+    """The compact landing search requires a complete, stable roster on this map."""
+    members = lobby._members(pc)
+    if not connections_ready(pc.WorldInfo,members):
+        raise _Blocked("travel")
+    keys = []
+    for pri in members:
+        player = pri.Owner
+        body = getattr(player,"Pawn",None)
+        if (not pri.bSaveGameLoaded or body is None or body.bDeleteMe or player.bDeleteMe
+                or player.bReturningToMenu or player.WorldInfo!=pc.WorldInfo or body.WorldInfo!=pc.WorldInfo
+                or player.PlayerReplicationInfo!=pri or body.Controller!=player
+                or body.PlayerReplicationInfo!=pri or body.Class.Name!="WillowPlayerPawn"
+                or not teleport._vector(_xyz(body.Location))):
+            raise _Blocked("blocked")
+        key = tuple(map(lobby._addr,(pri,player,body)))
+        if not all(key):
+            raise _Blocked("blocked")
+        keys.append(key)
+    return tuple(sorted(keys))
+
+
 def _recovery_spot(pc,pawn,route,anchor,size,action):
     """Probe at most nine local alternatives without moving. Never accept a supplied vector."""
     height,radius = size
@@ -490,8 +560,12 @@ def _recovery_spot(pc,pawn,route,anchor,size,action):
     center.X,center.Y,center.Z = anchor
     extent = copy(center)
     extent.X,extent.Y,extent.Z = radius,radius,height
-    directions = ((0,0),)+_DIRECTIONS if action=="back" else _DIRECTIONS
+    directions = ((0,0),)+_DIRECTIONS if action in ("back","step","source") else _DIRECTIONS
     gap = radius+(48 if action=="stuck" else 90)
+    if action=="step":
+        gap = min(gap,136.)
+    if action=="source" and route.alternate is not True:
+        directions = ((0,0),)
     bodies = _bodies(pc,pawn)
     at_anchor = tuple(actor for actor,body in bodies if action!="stuck" and dist(anchor,body)<60)
     deadline = monotonic()+.005
@@ -515,7 +589,12 @@ def _recovery_spot(pc,pawn,route,anchor,size,action):
         if (not teleport._vector(pos) or dist(pos,expected)>12 or abs(pos[2]-center.Z)>40
                 or _occupied(bodies,pos,size) or _crosses(route,origin,pos,height,radius)):
             continue
-        if action=="alternate":
+        if action=="step":
+            # The marker's interaction radius is beyond the trigger. Stay
+            # beside the verified stop, never search around the marker.
+            if dist(pos,anchor)>140:
+                continue
+        if action in ("alternate","source"):
             if route.radius and dist(pos,route.position)>route.radius:
                 continue
             if route.station_actor or route.category in ("fast","exit"):
@@ -525,10 +604,16 @@ def _recovery_spot(pc,pawn,route,anchor,size,action):
                 if not (teleport._vector(terminal) and 100<=dist(pos,terminal)<=700
                         and abs(pos[2]-terminal[2])<=300):
                     continue
-            elif route.category in ("ride","echo") or route.turnin_actor:
+            elif route.category in _INTERACTIONS or route.turnin_actor:
                 if dist(pos,route.position)>1600 or abs(pos[2]-route.position[2])>300:
                     continue
-        if dx or dy:
+            if action=="source":
+                if route.alternate is not True and pos[:2]!=expected[:2]:
+                    continue
+                minimum = 350 if route.kind==teleport._CARRIER else max(100,2*radius)
+                if dist(pos[:2],route.position[:2])<minimum:
+                    continue
+        if dx or dy or (action in ("step","source") and pos[:2]!=expected[:2]):
             # Keep the short step on the same side of walls, gaps and triggers.
             middle = copy(spot)
             middle.X,middle.Y = (spot.X+center.X)/2,(spot.Y+center.Y)/2
@@ -713,7 +798,7 @@ def _nearby(pawn,point):
             if (pos[:2]!=native[:2] and (not point.alternate
                     or _crosses(point,native,pos,height,radius))):
                 continue
-        elif point.category in ("ride","echo") or point.turnin_actor:
+        elif point.category in _INTERACTIONS or point.turnin_actor:
             if (pos[:2]!=native[:2] or pos[2]<native[2] or dist(pos,point.position)>1600
                     or abs(pos[2]-point.position[2])>300):
                 continue
@@ -1141,20 +1226,27 @@ class Guests:
             if isinstance(job.selected,_Ally):
                 success = self._join(pc,owner,pawn,job,snapshot)
                 return
-            ready = [p for p in points if teleport.probe_candidate(p)
-                     or (type(p) is teleport.Point and p.allowed is True and not p.probe and not p.notice
-                         and p.kind!="Passaggio di Tannis" and teleport._vector(p.landing))]
+            sources = needs_sources(job)
+            ready = [p for p in points if type(p) is teleport.Point
+                     and (p.category==sources if sources else p.category not in _SOURCES)
+                     and _candidate(p)]
             if job.selected:
                 ready = [p for p in ready if _token(p)==job.selected]
                 if len(ready)!=1:
                     return self._reply(pc,owner,"changed")
             ready.sort(key=lambda p:(p.category!="objective",p.distance,p.key))
-            objectives = [p for p in ready if p.category=="objective"]
-            if job.action=="go" and len(objectives)==1:
-                ready = objectives
-            elif not job.selected:
+            if job.action=="go":
+                ready = [p for p in ready if p.category=="objective"]
+                if not ready:
+                    attempt = False
+                    return self._reply(pc,owner,"no_quest")
+            if not job.selected and (job.action!="go" or len(ready)!=1):
                 attempt = False
                 return self._offer(pc,owner,job,ready)
+            if ready[0].step or ready[0].category in _SOURCES:
+                action = "step" if ready[0].step else "source"
+                success = self._recover(pc,owner,pawn,job,snapshot,ready[0],action)
+                return
             if ready[0].probe:
                 success = self._approach(pc,owner,pawn,job,snapshot,ready[0])
                 return
@@ -1184,7 +1276,7 @@ class Guests:
                 # Even a vertical retry at a transition can leave the exit's
                 # height range. Use the same guarded search as a busy exit.
                 if ready[0].station_actor or (size and ready[0].alternate and
-                        (ready[0].category in ("fast","exit","ride","echo") or ready[0].turnin_actor)):
+                        (ready[0].category in ("fast","exit")+_INTERACTIONS or ready[0].turnin_actor)):
                     success = self._recover(pc,owner,pawn,job,snapshot,ready[0],"alternate")
                     return
                 if getattr(pawn,"Weapon",None) is None:
@@ -1244,6 +1336,9 @@ class Guests:
             if not saved or saved!=job.selected or saved[1]!=job.host or monotonic()>=saved[0]:
                 return self._reply(pc,owner,"no_back")
             anchor = saved[2]
+        elif action in ("step","source"):
+            party = _route_party(pc)
+            anchor = route.landing
         elif action=="alternate":
             if route.alternate is not True:
                 return self._reply(pc,owner,"exit_guard" if route.station_actor else "collision")
@@ -1252,6 +1347,8 @@ class Guests:
         if self._session is not job.session or guest_pawn(pc,job.guest)!=pawn:
             return self.note("session")
         if spot is None:
+            if action=="step":
+                return self._reply(pc,owner,"no_quest")
             if action=="alternate" and route.station_actor:
                 return self._reply(pc,owner,"exit_space")
             return self._reply(pc,owner,"collision")
@@ -1260,6 +1357,14 @@ class Guests:
             return self._reply(pc,owner,"blocked")
         if action=="back" and (self._back.get(job.guest)!=saved or monotonic()>=saved[0]):
             return self._reply(pc,owner,"no_back")
+        if action in ("step","source"):
+            pos = _xyz(spot)
+            if (_route_party(pc)!=party or not _candidate(route)
+                    or not teleport._vector(pos) or _crosses(route,snapshot[2],pos,*size)
+                    or action=="step" and dist(pos,anchor)>140):
+                return self._reply(pc,owner,"blocked")
+            if action=="source":
+                return self._move_to_spot(pc,owner,pawn,job,snapshot,spot,"done")
         reply = "adjusted" if action=="alternate" else action
         return self._move_to_spot(pc,owner,pawn,job,snapshot,spot,reply)
 
@@ -1323,6 +1428,8 @@ class Guests:
     def _map_rows(self,job,points,kind):
         # Keep numbers stable when a guest walks between page requests.
         # Cache only the display order. Authorization uses this fresh scan.
+        if kind in _SOURCES:
+            points = [p for p in points if p.category==kind]
         now = monotonic()
         self._orders = {k:v for k,v in self._orders.items() if v[0]>now and v[1]==job.host}
         # Move a refreshed entry to the end so idle cleanup sees the oldest first.
@@ -1343,7 +1450,7 @@ class Guests:
             label = "".join(c for c in title if c.isalnum() or c in " .,-'()").strip() or "Target"
             if len(label)>25:
                 label = label[:16]+"…"+label[-8:]
-            prefix = "~ " if p.probe else ""
+            prefix = "Step " if p.step else "~ " if p.probe else ""
             yield number,f"{prefix}{label} ({p.distance} u)",_token(p)
 
     def _offer(self,pc,owner,job,points):
@@ -1351,7 +1458,7 @@ class Guests:
         # Explicit team pages and longer map labels still use two rows.
         kind,_,arg = job.action.partition(" ")
         if kind=="go":
-            kind = "list"
+            kind = "quest"
         page = int(arg or 1)
         full_team = kind=="team" and not arg
         size = 4 if full_team else _PAGE
@@ -1359,6 +1466,8 @@ class Guests:
         rows = (sorted(_allies(pc,owner)) if kind=="team"
                 else list(self._map_rows(job,points,kind)))
         if not rows:
+            if kind in _SOURCES:
+                return self._reply(pc,owner,"no_"+kind)
             return self._reply(pc,owner,"alone" if kind=="team" else "empty")
         pages = (len(rows)+size-1)//size
         if page>pages:

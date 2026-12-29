@@ -1,18 +1,24 @@
-# BL2 Mod Server 0.10.10
+# BL2 Mod Server 0.10.11
 
 Il Monitor avvia una partita pubblica o riservata agli amici su **Borderlands 2 per Steam, Windows x64, build 9218157**. L’host occupa un posto separato e può accogliere fino a quattro ospiti. Gli ospiti entrano con il gioco normale e possono usare i comandi `!tp` in chat.
 
 ## Download per il PC host
 
-| File della [release 0.10.10](https://github.com/calanchidiskelos/bl2-mod/releases/tag/server-v0.10.10) | A cosa serve |
+| File della [release 0.10.11](https://github.com/calanchidiskelos/bl2-mod/releases/tag/server-v0.10.11) | A cosa serve |
 | --- | --- |
-| [BL2-Mod-Server-0.10.10.exe](https://github.com/calanchidiskelos/bl2-mod/releases/download/server-v0.10.10/BL2-Mod-Server-0.10.10.exe) | Installa la mod, avvia BL2 tramite Steam e monitora la partita. |
-| [Updater-Server.exe](https://github.com/calanchidiskelos/bl2-mod/releases/download/server-v0.10.10/Updater-Server.exe) | Verifica gli aggiornamenti e scarica il Monitor nella stessa cartella. |
-| [BL2-Indipendente-0.3.0.zip](https://github.com/calanchidiskelos/bl2-mod/releases/download/server-v0.10.10/BL2-Indipendente-0.3.0.zip) | Componente facoltativo con il driver nativo compatibile e la console di verifica. |
+| [BL2-Mod-Server-0.10.11.exe](https://github.com/calanchidiskelos/bl2-mod/releases/download/server-v0.10.11/BL2-Mod-Server-0.10.11.exe) | Installa la mod, avvia BL2 tramite Steam e monitora la partita. |
+| [Updater-Server.exe](https://github.com/calanchidiskelos/bl2-mod/releases/download/server-v0.10.11/Updater-Server.exe) | Verifica gli aggiornamenti e scarica il Monitor nella stessa cartella. |
+| [BL2-Indipendente-0.3.0.zip](https://github.com/calanchidiskelos/bl2-mod/releases/download/server-v0.10.11/BL2-Indipendente-0.3.0.zip) | Componente facoltativo con il driver nativo compatibile e la console di verifica. |
 
 Tieni i due EXE nella stessa cartella con i nomi originali. Se hai già un personaggio abbinato, segui la [procedura di aggiornamento](#aggiornare-il-monitor-da-github). Per una nuova installazione crea prima un salvataggio in BL2 e poi segui il [primo avvio](#primo-avvio-e-abbinamento).
 
 **Distributori** — il profilo controlla anche il primo assortimento dei tre negozi standard. Cerca armi, scudi, mod di classe e mod granata dal blu in su e un’offerta leggendaria. Se il negozio è già in uso o le tabelle non sono verificabili, conserva la merce del gioco. Le cure e le munizioni restano disponibili.
+
+## Novità della 0.10.11
+
+- Con `!tp go` raggiungi il rombo attivo. Se rileva un evento lungo il percorso, il server cerca una tappa prima del punto di attivazione. Quando leggi «Quest stop», prosegui a piedi verso il rombo per avviare il dialogo o la scena. Con più obiettivi scegli il numero dalla lista. Se il server non trova un arrivo sicuro, resti dove sei.
+- Usa `!tp side` per i punti esclamativi disponibili nella mappa e `!tp hidden` per cercare gli oggetti a terra che avviano una missione. «Enemy» indica un nemico fermo collegato direttamente a uno di questi oggetti. Il ritrovamento non è garantito. Se il gioco rivela la missione solo dopo l’uccisione, ripeti il comando dopo lo scontro.
+- La ricerca considera solo elementi caricati e verificabili nella mappa attuale. Un’offerta già accettata, un oggetto raccolto o un nemico che si è spostato richiedono una nuova lista. Il salto lascia al giocatore il combattimento, la raccolta e l’accettazione della missione.
 
 ## Novità della 0.10.10
 
@@ -123,7 +129,7 @@ Se il monitor sospende il profilo dopo un ripristino incerto, controlla **F8 →
 
 ### Aggiornare il monitor da GitHub
 
-1. Scarica [Updater-Server.exe](https://github.com/calanchidiskelos/bl2-mod/releases/download/server-v0.10.10/Updater-Server.exe) una volta sul PC host. Tienilo nella stessa cartella di **BL2-Mod-Server-0.10.10.exe** e conserva i nomi originali. Se manca il monitor, puoi scaricarlo anche da una cartella vuota con il solo updater.
+1. Scarica [Updater-Server.exe](https://github.com/calanchidiskelos/bl2-mod/releases/download/server-v0.10.11/Updater-Server.exe) una volta sul PC host. Tienilo nella stessa cartella di **BL2-Mod-Server-0.10.11.exe** e conserva i nomi originali. Se manca il monitor, puoi scaricarlo anche da una cartella vuota con il solo updater.
 2. Apri **Updater-Server.exe**. Il controllo usa il profilo GitHub CLI del PC host con accesso al repository privato. Per accedere, apri un nuovo terminale sul server e usa [gh auth login](https://cli.github.com/manual/gh_auth_login) con `gh auth login --hostname github.com --web`. In alternativa seleziona **Usa token temporaneo** e inserisci sul server un token GitHub fine-grained limitato a `calanchidiskelos/bl2-mod`, con **Contents** in sola lettura. Premi **Verifica**. L’updater tiene il token in memoria per questa operazione. Evita di condividere il token o di salvarlo nella cartella del programma.
 3. Confronta la versione locale con quella disponibile. **Aggiorna** scarica il nuovo monitor accanto al precedente, verifica dimensioni e SHA-256 e conserva gli altri file. Questo passaggio si può fare anche durante una partita. Il controllo parte solo quando apri l’updater o premi **Verifica**.
 4. Premi **Apri monitor** quando l’host è solo. Se stai passando da una versione precedente, prima usa **Salva ed esci** in BL2, chiudi il gioco e il vecchio Monitor. Se necessario, conferma **Aggiorna BL2 Mod** per aggiornare anche i file della mod in Steam. Il personaggio rimane abbinato. Quando compare **BL2 Mod verificato**, premi **Avvia host**.
@@ -314,10 +320,12 @@ Fermati a piedi e scrivi nella chat normale di BL2. Ogni comando riguarda solo c
 | `!ping` | Mostra il tuo ultimo ping replicato da BL2. |
 | `!stats` | Mostra solo le tue uccisioni, raccolte, rianimazioni ricevute e i tuoi salti. Un nuovo personaggio o una nuova connessione possono azzerare i contatori personali. |
 | `!mods` | Riepiloga le principali opzioni del server. |
-| `!tp go` | Se il rombo verificato è uno solo, salta subito. Altrimenti mostra le destinazioni disponibili. |
+| `!tp go` | Se il rombo verificato è uno solo, salta subito o raggiungi una tappa sicura prima dell’evento. Con più rombi scegli dalla lista della missione. |
 | `!tp` o `!tp help` | Riepiloga i comandi e i filtri in tre messaggi privati. |
 | `!tp list` | Mostra due mete della mappa per pagina. La prima riga indica la pagina corrente e il comando successivo. |
-| `!tp quest` | Mostra solo gli obiettivi di missione. |
+| `!tp quest` | Mostra gli obiettivi della missione attiva. «Step» indica una tappa da cui proseguire a piedi. |
+| `!tp side` | Cerca le missioni disponibili con punto esclamativo nella mappa corrente. |
+| `!tp hidden` | Cerca gli oggetti che avviano missioni e i nemici con un collegamento verificabile a questi oggetti. |
 | `!tp echo` | Mostra solo le registrazioni ECHO riconosciute e raggiungibili. |
 | `!tp exit` | Mostra solo le uscite a piedi. |
 | `!tp fast` | Mostra solo le stazioni di viaggio rapido. |
@@ -328,7 +336,7 @@ Fermati a piedi e scrivi nella chat normale di BL2. Ogni comando riguarda solo c
 | `!tp list 2` | Mostra la seconda pagina. Puoi indicare la pagina anche dopo un filtro, per esempio `!tp echo 2` o `!tp team 2`. |
 | `!tp 2` | Seleziona il numero 2 nell’ultima pagina ricevuta. La scelta è personale, vale 35 secondi e si usa una volta. Se l’host è occupato, riprova con lo stesso numero entro la scadenza originale. |
 
-Le pagine di mappa occupano al massimo tre dei sei messaggi visibili in chat e mantengono i numeri della lista generale. `!tp team` mostra fino a quattro nomi e un’intestazione. Con un numero di pagina esplicito mostra due nomi per pagina. Puoi selezionare solo le mete numerate nell’ultima risposta. Se la disponibilità cambia, richiedi un nuovo elenco. Il numero 91 è riservato all’host quando gioca nella squadra. I numeri degli ospiti iniziano da 92.
+Le pagine di mappa occupano al massimo tre dei sei messaggi visibili in chat e mantengono i numeri della lista generale. `!tp side` e `!tp hidden` hanno ciascuno una numerazione separata. `!tp team` mostra fino a quattro nomi e un’intestazione. Con un numero di pagina esplicito mostra due nomi per pagina. Puoi selezionare solo le mete numerate nell’ultima risposta. Se la disponibilità cambia, richiedi un nuovo elenco. Il numero 91 è riservato all’host quando gioca nella squadra. I numeri degli ospiti iniziano da 92.
 
 In **!tp quest** il simbolo **~** indica un rombo senza un punto di arrivo già verificato. Selezionalo con un’arma equipaggiata. Su tutte le mappe la mod cerca fino a 32 posizioni vicino all’altezza del rombo, entro un breve limite di tempo. Controlla il terreno e lo spazio per il personaggio ed evita di saltare oltre gli eventi di missione rilevati. La mod distribuisce le prove anche su piattaforme laterali entro 1.600 unità dal rombo e 300 di dislivello, rispettando eventuali limiti inferiori di missione. La ricerca si ferma dopo circa 5 ms. Se manca un arrivo adatto, resti dove sei. Il messaggio distingue terreno assente, passaggio stretto, altro giocatore, evento di missione e tempo scaduto. In caso di tempo scaduto riprova. Se la zona è lontana avvicinati a piedi, poi riprova con `!tp go`. La ricerca riguarda gli obiettivi ordinari compatibili e non garantisce l’accesso a ogni rombo.
 

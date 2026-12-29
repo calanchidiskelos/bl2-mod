@@ -498,7 +498,7 @@ class Bridge:
                 message = getattr(args,"Msg",None)
             if not limited and (type(message) is not str or len(message)>32
                     or not message.strip(" \t").lower().startswith(
-                        ("!tp","!back","!stuck","!ping","!ammo","!mods","!stats"))):
+                      ("!tp","! tp","!back","!stuck","!ping","!ammo","!mods","!stats"))):
                 return
             if route in ("server","delivery","squadra"):
                 kind = getattr(args,"Type",None)

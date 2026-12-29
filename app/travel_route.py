@@ -196,25 +196,26 @@ def _crossings(s,world,sectors,triggers,mission,stage,objectives,uncertain):
             continue
 
 
-def _approaches(s,world,level,sectors,targets,size,pawn):
+def _approaches(s,world,level,sectors,targets,size,pawn,*,guest=False):
     best = [() for _ in targets]
     if not targets:
         return best
     height,radius = size(s,pawn)
+    search = travel_floor.guest_approaches if guest else travel_floor.approaches
     for sector in sorted(sectors,key=lambda v:(v!=level,v))[:32]:
         try:
-            landings = travel_floor.approaches(s,world,sector,height,radius,targets)
+            landings = search(s,world,sector,height,radius,targets)
             for idx,landing in enumerate(landings):
                 if landing:
-                    entry = travel_floor._entry(*targets[idx])
-                    if not best[idx] or dist(landing,entry)<dist(best[idx],entry):
+                    entry = travel_floor._entry(*targets[idx][:4])
+                    if entry and (not best[idx] or dist(landing,entry)<dist(best[idx],entry)):
                         best[idx] = landing
         except _ERRORS:
             continue
     return best
 
 
-def review(s,identity,origin,points,triggers,size,*,alternates=False):
+def review(s,identity,origin,points,triggers,size,*,alternates=False,guest=False):
     """Keep the original diamond for T. Only a confirmed jump can use an approach."""
     (_,level,_,path),_,pawn,world,gri = identity
     candidates = {p.objective for p in points if p.allowed and p.category=="objective"
@@ -239,7 +240,7 @@ def review(s,identity,origin,points,triggers,size,*,alternates=False):
             if (not p.allowed or not p.landing or p.notice or p.probe or p.station_actor
                     or p.objective or p.kind=="Passaggio di Tannis"):
                 continue
-            if p.category in ("fast","exit","ride","echo") and not p.turnin_actor:
+            if p.category in ("fast","exit","ride","echo","side","hidden") and not p.turnin_actor:
                 local.add(p.key)
             elif p.category=="objective" and p.turnin_actor and p.kind=="Consegna":
                 turnins.add(p.key)
@@ -270,7 +271,7 @@ def review(s,identity,origin,points,triggers,size,*,alternates=False):
     # Check the whole active stage once, without changing how a
     # normal objective's approach is selected or scanning the triggers twice.
     guarded = set()
-    if (transitions or local) and len(triggers)<1024 and 0<len(active)<=32:
+    if (transitions or local or guest and (candidates or probes)) and len(triggers)<1024 and 0<len(active)<=32:
         try:
             if (active<=set(stations._pointers(s,mission+0xE0,512))
                     and all(_is(s,obj,"MissionObjectiveDefinition") for obj in active)):
@@ -282,9 +283,11 @@ def review(s,identity,origin,points,triggers,size,*,alternates=False):
     sectors = set(_sectors(s,world,level,path))
     uncertain = set()
     events = tuple(_crossings(s,world,sectors,triggers,mission,stage,candidates|probes|guarded,uncertain))
+    stage_bounds = ()
     if guarded and not uncertain.intersection(guarded):
         bounds = tuple(sorted({bounds for ref,_,_,_,bounds in events if ref in guarded}))
         if len(bounds)<=64:
+            stage_bounds = bounds
             eligible = transitions | local
             points = tuple(replace(p,alternate=True,barriers=bounds) if p.key in eligible else p
                            for p in points)
@@ -309,22 +312,32 @@ def review(s,identity,origin,points,triggers,size,*,alternates=False):
                        for p in points)
     changes,targets = {},[]
     for i,p in enumerate(points):
-        if not p.allowed or p.station_actor or p.objective not in candidates or p.kind=="Passaggio di Tannis":
+        direct = p.allowed and p.objective in candidates
+        probing = guest and p.probe and p.objective in active
+        if (not (direct or probing) or p.notice or p.station_actor or p.turnin_actor
+                or p.kind=="Passaggio di Tannis"):
             continue
         hits = {}
         for objective,region,event,rank,(center,extent) in events:
             if objective!=p.objective:
                 continue
-            target = center,extent,origin,p.landing
+            end = p.landing if direct else p.position
+            target = center,extent,origin,end
             entry = travel_floor._entry(*target)
-            if (entry and abs(entry[2]-center[2])<=extent[2]
-                    and dist(entry,p.landing)>400):
+            if entry and abs(entry[2]-center[2])<=extent[2] and dist(entry,end)>400:
                 hits[region,event] = rank,target
         if not hits:
             continue
         key = sha256(repr((p.key,mission,stage,sorted(hits))).encode()).hexdigest()
         idx = None
-        if len(hits)==1:
+        if guest and stage_bounds and len(sectors)<=32:
+            # Stop before the first crossing, including a dialogue-only trigger.
+            # A step is useful only if the walk from there to the actual marker
+            # crosses that same event. Keep all active stage volumes as barriers.
+            _,target = min(hits.values(),key=lambda v:dist(origin,travel_floor._entry(*v[1])))
+            idx = len(targets)
+            targets.append((*target[:3],p.position,stage_bounds))
+        elif not guest and len(hits)==1:
             rank,target = next(iter(hits.values()))
             if rank==2:
                 idx = len(targets)
@@ -332,19 +345,32 @@ def review(s,identity,origin,points,triggers,size,*,alternates=False):
         changes[i] = key,idx
     if not changes:
         return points
-    landings = _approaches(s,world,level,sectors,targets,size,pawn)
+    landings = _approaches(s,world,level,sectors,targets,size,pawn,guest=guest)
     if (s._uint(gri+0x354)!=tracker or s._uint(tracker+0x1DC)!=mission
             or current_stage(s,tracker,mission)!=stage
             or set(_sectors(s,world,level,path))!=sectors):
         raise PatchError(_STALE)
+    if guest and targets:
+        # A touch or dialog can be consumed while we read the navigation surface.
+        # Re-read mission links, never advance an objective from the worker.
+        pending = set()
+        if (active!=set(stations._pointers(s,stage+0x3C,512))
+                or events!=tuple(_crossings(s,world,sectors,triggers,mission,stage,
+                                            candidates|probes|guarded,pending))
+                or pending!=uncertain):
+            raise PatchError(_STALE)
     result = list(points)
     for i,(key,idx) in changes.items():
         landing = landings[idx] if idx is not None else ()
-        if landing and dist(origin,landing)>350:
+        if guest and landing and dist(origin,landing)>350:
+            result[i] = replace(points[i],key=key+"-walk",step=True,probe=False,allowed=True,
+                landing=landing,alternate=False,barriers=stage_bounds,distance=round(dist(origin,landing)),
+                reason="Prosegui a piedi verso il rombo per attivare il passaggio di missione.")
+        elif landing and dist(origin,landing)>350:
             result[i] = replace(points[i],key=key+"-step",notice=_STEP,landing=landing,
                 distance=round(dist(origin,landing)),
                 reason="Da questa tappa prosegui a piedi verso il rombo. Attendi il dialogo o il nuovo obiettivo.")
         else:
-            result[i] = replace(points[i],key=key+"-warn",notice=_WARN,
+            result[i] = replace(points[i],key=key+"-warn",notice=_WARN,probe=False,
                 reason="Potresti superare un evento senza attivarlo. Annulla per proseguire a piedi.")
     return tuple(result)

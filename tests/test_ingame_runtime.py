@@ -663,6 +663,16 @@ class RuntimeTest(unittest.TestCase):
         self.addCleanup(self.app.close,2)
         self.assertTrue(self.send("party_tp",True).party_tp)
 
+    def test_only_side_and_hidden_requests_need_the_extra_sources(self):
+        self.guest_chat()
+        for text in ("!tp side","!tp hidden","!tp go"):
+            with self.subTest(command=text):
+                self.app.guest_tp._last.clear()
+                self.app.guest_tp._next = 0.
+                self.guest_scan(text)
+                self.assertEqual(self.scan.call_args.kwargs,{} if text=="!tp go" else {"sources":text.split()[1]})
+                self.app.service_guests(self.get_pc)
+
     def test_team_roster_is_independent_of_map_scan(self):
         self.guest_chat()
         job,points = self.guest_scan("! tp team")

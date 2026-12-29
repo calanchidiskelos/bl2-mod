@@ -33,6 +33,52 @@ class GuestPointTests(unittest.TestCase):
     def local(self):
         return tp.guest_points(self.steam,self.host,self.guest,self.origin,local=True)
 
+    def sources(self,category="hidden"):
+        return tp.guest_points(self.steam,self.host,self.guest,self.origin,sources=category)
+
+    def test_quest_source_scan_never_uses_a_guest_as_host_or_launches_a_mission(self):
+        s = self.s
+        sources = tuple(tp.travel_stations.Station((s.world,s.level,k),s.target,k,k,())
+                        for k in ("side","hidden"))
+        with patch.object(tp.mission_map,"travel_sources",return_value=sources) as scan:
+            self.assertEqual(self.read()[0].category,"objective")
+            scan.assert_not_called()
+            with patch.object(tp,"_mission") as objectives:
+                result = self.sources("side")
+                scan.assert_called_with(s,(s.pc,s.pawn,s.world),enemies=False)
+                result += self.sources()
+                objectives.assert_not_called()
+            self.assertEqual([p.category for p in result],["side","hidden"])
+            self.assertEqual(len(set(p.key for p in result)),2)
+            self.assertTrue(all(p.landing and p.alternate and not p.step for p in result))
+            self.assertEqual(scan.call_count,4)
+            scan.assert_called_with(s,(s.pc,s.pawn,s.world),enemies=True)
+
+    def test_moving_enemy_does_not_invalidate_a_verified_drop(self):
+        s = self.s
+        drop = tp.travel_stations.Station((1,),s.target,"starter","hidden",())
+        carrier = replace(drop,key=(s.world,s.level,"enemy",4),label="Enemy - other")
+        with patch.object(tp.mission_map,"travel_sources",side_effect=[(drop,carrier),(drop,)]):
+            self.assertEqual([p.label for p in self.sources()],["starter"])
+
+    def test_stale_quest_item_or_director_invalidates_the_scan_and_no_offers_skip_floor_search(self):
+        s = self.s
+        item = tp.travel_stations.Station((1,),s.target,"starter","hidden",())
+        for new in ((),(replace(item,key=(2,)),),(replace(item,position=(820.,470.,200.)),)):
+            with self.subTest(new=new),patch.object(tp.mission_map,"travel_sources",
+                    side_effect=[(item,),new]),self.assertRaises(PatchError):
+                self.sources()
+        with patch.object(tp.mission_map,"travel_sources",return_value=()),patch.object(tp,"_points") as scan:
+            self.assertEqual(self.sources(),())
+            scan.assert_not_called()
+
+    def test_unreadable_mission_volumes_cannot_allow_side_landings(self):
+        s = self.s
+        item = tp.travel_stations.Station((1,),s.target,"offer","side",())
+        with patch.object(tp.mission_map,"travel_sources",return_value=(item,)),patch.object(
+                tp.travel_stations,"stations",side_effect=self._unknown_trigger):
+            self.assertEqual(self.sources("side"),())
+
     def test_recovery_checks_roster_and_map_without_building_destination_lists(self):
         with patch.object(tp,"_points") as scan:
             self.assertEqual(self.local(),tp.LocalRoute(()))
@@ -92,7 +138,9 @@ class GuestPointTests(unittest.TestCase):
         self.assertEqual((point.position,point.radius),(s.target,s.radius))
         self.assertEqual(point.distance,round(dist(self.origin,s.target)))
         self.assertNotEqual(point.distance,round(dist(s.origin,s.target)))
-        _,identity,pos,_ = scan.call_args.args
+        _,identity,pos,_,guest,sources = scan.call_args.args
+        self.assertTrue(guest)
+        self.assertIsNone(sources)
         self.assertEqual(identity[1:],(s.ally,s.other,s.world,s.gri))
         self.assertEqual(tp._size(s,identity[2]),(98.,47.))
         self.assertEqual(pos,self.origin)

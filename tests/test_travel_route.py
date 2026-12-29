@@ -91,6 +91,66 @@ class MissionRouteTests(unittest.TestCase):
         self.assertEqual((point.notice,point.landing),("",self.s.direct))
         return point
 
+    def guest(self):
+        identity,_ = tp._world(self.s,preview=True,shared=True)
+        point, = tp._points(self.s,identity,self.s.origin,[],True)
+        self.assertFalse(self.s.writes)
+        return point
+
+    def test_guest_dialogue_uses_the_first_walkable_stop_without_authorizing_host_move(self):
+        s = self.s
+        dialog = s.obj("GearboxSeqAct_TriggerDialog",s.sequence)
+        s.connect(s.event,dialog)
+        s.mem[dialog+0x58] = (0,0,0)
+        with patch.object(tp.travel_floor,"_landings",return_value=[s.entry]):
+            step = self.guest()
+        self.assertEqual(step.position,s.target)
+        self.assertEqual(step.landing,s.entry)
+        self.assertTrue(tp.step_candidate(step))
+        self.assertNotEqual(step.key,self.point().key)
+        self.assertEqual(self.point().notice,"Verifica il percorso")
+        self.assertFalse(tp.probe_candidate(step))
+        for invalid in (dict(allowed=False),dict(barriers=()),dict(alternate=True),dict(probe=True),
+                        dict(landing=s.target),dict(position=(0.,0.,0.)),dict(notice="warn"),
+                        dict(category="side"),dict(objective=0),dict(turnin_actor=1),dict(station_actor=1)):
+            self.assertFalse(tp.step_candidate(replace(step,**invalid)))
+        with patch.dict(s.mem,{s.event+0xA4:1}):
+            point = self.guest()
+            self.assertFalse(point.step or point.notice)
+            self.assertEqual(point.landing,s.direct)
+
+    def test_guest_with_two_events_stops_before_the_first_and_does_not_use_wrong_side(self):
+        s = self.s
+        second,*_ = s.trigger(4300.)
+        s.pointers(s.level+0x3C,second,s.volume)
+        with patch.object(tp.travel_floor,"_landings",return_value=[(3990.,100.,200.),s.entry]):
+            step = self.guest()
+        self.assertTrue(tp.step_candidate(step))
+        self.assertEqual((step.landing,len(step.barriers)),(s.entry,2))
+        with patch.object(tp.travel_floor,"_landings",return_value=[(3990.,100.,200.)]):
+            denied = self.guest()
+        self.assertTrue(denied.notice)
+        self.assertFalse(denied.step)
+
+    def test_guest_path_is_rechecked_when_touch_disappears_during_navigation_scan(self):
+        def consumed(*args):
+            self.s.mem[self.s.event+0xA4] = 1
+            return [self.s.entry]
+        with patch.object(tp.travel_floor,"guest_approaches",side_effect=consumed),self.assertRaises(PatchError):
+            self.guest()
+
+    def test_guest_without_confirmed_approach_cannot_use_the_marker_as_fallback(self):
+        s = self.s
+        with patch.object(tp.travel_floor,"_landings",return_value=[]):
+            point = self.guest()
+        self.assertTrue(point.notice)
+        self.assertFalse(tp.step_candidate(point) or tp.probe_candidate(point))
+        with patch.object(tp.travel_floor,"_landings",return_value=[s.entry]),patch.dict(
+                s.mem,{s.world+0x3B0:0}):
+            probe = self.guest()
+        self.assertTrue(tp.step_candidate(probe))
+        self.assertFalse(probe.probe)
+
     def test_transition_alternative_guards_all_active_objectives_even_without_a_reference(self):
         s = self.s
         s.pointers(s.mission+0xE0,s.objective,s.other)
@@ -130,7 +190,7 @@ class MissionRouteTests(unittest.TestCase):
 
     def test_unlinked_map_rows_share_all_active_stage_barriers_in_a_single_pass(self):
         s = self.s
-        rows = tuple(map(self.map_row,("fast","exit","ride","echo")))
+        rows = tuple(map(self.map_row,("fast","exit","ride","echo","side","hidden")))
         s.pointers(s.mission+0xE0,s.objective,s.other)
         s.pointers(s.stage+0x3C,s.other,s.objective)
         route = tp.travel_route

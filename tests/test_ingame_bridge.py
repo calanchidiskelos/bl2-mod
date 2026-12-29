@@ -528,11 +528,12 @@ class BridgeTests(unittest.TestCase):
     def test_all_shortcuts_also_reach_guest_service_in_normal_chat(self):
         self.runtime.commands_only = False
         self.runtime.guest_command.return_value = True
-        for text in ("!back","!ammo","!ping"," !stats ","!STUCK","!mods"):
+        commands = ("!back","!ammo","!ping"," !stats ","!STUCK","!mods","! tp go","!tp hidden","!tp side")
+        for text in commands:
             self.assertIs(self.ui._guest_chat(self.pc,Record(msg=text)),self.block)
             self.runtime.guest_command.assert_called_with(self.ui._pc,self.pc,text)
         self.assertIsNone(self.ui._guest_chat(self.pc,Record(msg="hello")))
-        self.assertEqual(self.runtime.guest_command.call_count,6)
+        self.assertEqual(self.runtime.guest_command.call_count,len(commands))
 
     def test_recovery_and_kill_observers_are_separate(self):
         self.ui.server = Record()

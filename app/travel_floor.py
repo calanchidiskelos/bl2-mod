@@ -229,3 +229,111 @@ def approaches(s, world, level, height, radius, targets):
             if (cost,landing) < (best[i],result[i]):
                 result[i],best[i] = landing,cost
     return result
+
+
+def _touches(start, end, center, expanded):
+    """Intersect the full segment with a volume expanded by the player's cylinder."""
+    near,far = 0.,1.
+    for a,b,c,half in zip(start,end,center,expanded):
+        delta = b-a
+        if not delta:
+            if abs(a-c)>half:
+                return False
+            continue
+        left,right = (c-half-a)/delta,(c+half-a)/delta
+        near,far = max(near,min(left,right)),min(far,max(left,right))
+        if near>far:
+            return False
+    return True  # Starting inside or touching the boundary also counts.
+
+
+def _dialog_route(center,extent,origin,goal,barriers,height,radius):
+    def valid(v):
+        return (isinstance(v,tuple) and len(v)==3
+                and all(type(x) in (int,float) and isfinite(x) and abs(x)<1_000_000 for x in v))
+
+    if (not valid(origin) or not valid(goal) or not isinstance(barriers,(tuple,list))
+            or not 1<=len(barriers)<=64 or (center,extent) not in barriers):
+        return
+    expanded = []
+    for bounds in barriers:
+        if not isinstance(bounds,tuple) or len(bounds)!=2:
+            return
+        pivot,half = bounds
+        if (not valid(pivot) or not valid(half) or not all(0<x<=8192 for x in half)
+                or half[2]>4096):
+            return
+        expanded.append((pivot,(half[0]+radius,half[1]+radius,half[2]+height),bounds==(center,extent)))
+    entry = _entry(center,extent,origin,goal)
+    if not entry or abs(entry[2]-center[2])>extent[2]:
+        return
+    length = dist(entry[:2],origin[:2])
+    if length<=radius+30:
+        return
+    # A distant walking step is only useful for an event *on the way*,
+    # never for a marker deep inside a large volume.
+    distant = dist(entry,goal)>_MAX_RANGE and any(abs(goal[i]-center[i])>extent[i] for i in (0,1))
+    faces = tuple(i for i in (0,1) if abs(abs(entry[i]-center[i])-extent[i])<1e-6)
+    return entry,faces,length,distant,expanded
+
+
+def guest_approaches(s,world,level,height,radius,targets):
+    """Pick a pre-event walking start, using one verified mesh scan for the whole sector."""
+    _require(len(targets)<=32 and 35<=height<=140 and 20<=radius<=70)
+    result = [()] * len(targets)
+    routes,nearby = [],[]
+    for i,(center,extent,origin,goal,barriers) in enumerate(targets):
+        route = _dialog_route(center,extent,origin,goal,barriers,height,radius)
+        if route:
+            entry,faces,length,distant,expanded = route
+            routes.append((i,entry,faces,length,distant,expanded))
+            nearby.append((entry,_WALK) if distant else (goal,_MAX_RANGE))
+    if not routes:
+        return result
+    best = [float("inf")] * len(targets)
+    for landing in _landings(s,world,level,height,radius,nearby,True):
+        x,y,z = landing
+        if not (abs(x)<1_000_000 and abs(y)<1_000_000 and abs(z)<1_000_000):
+            continue
+        for i,entry,faces,length,distant,expanded in routes:
+            center,extent,origin,goal,_ = targets[i]
+            if abs(z-center[2])+height>extent[2]:
+                continue
+            if distant:
+                # Retain the stricter alignment of approaches for a marker
+                # beyond the event, where there is no nearby diamond to aim at.
+                dx,dy = entry[0]-x,entry[1]-y
+                if abs(dx)>_WALK or abs(dy)>_WALK:
+                    continue
+                ux,uy = (entry[0]-origin[0])/length,(entry[1]-origin[1])/length
+                back,side = dx*ux+dy*uy,abs(dx*uy-dy*ux)
+                walk,dz = hypot(dx,dy),abs(z-entry[2])
+                if not radius+30<=back<length or side>min(back,300) or walk>_WALK or dz>300:
+                    continue
+                cost = walk+side+dz
+            else:
+                dz = abs(z-goal[2])
+                if dz>300 or abs(x-goal[0])>_MAX_RANGE:
+                    continue
+                gap = dist(landing,goal)
+                if gap>_MAX_RANGE:
+                    continue
+                cost = gap+dz
+            # A wide trigger admits several valid paths to the same face.
+            # Use the player's side, then measure the actual walk to the event.
+            if (dist(origin,landing)<=350 or dist(origin,goal)<=dist(landing,goal)
+                    or not any((entry[k]-center[k])*(landing[k]-center[k])>0
+                               and extent[k]+radius+30<=abs(landing[k]-center[k])<abs(origin[k]-center[k])
+                               for k in faces)):
+                continue
+            crossing = _entry(center,extent,landing,goal)
+            if (not crossing or dist(landing,crossing)>_WALK
+                    or abs(crossing[2]-center[2])+height>extent[2]):
+                continue
+            if (cost,landing)>=(best[i],result[i]):
+                continue
+            if any(_touches(origin,landing,c,e) or (not primary and _touches(landing,crossing,c,e))
+                   for c,e,primary in expanded):
+                continue
+            result[i],best[i] = landing,cost
+    return result

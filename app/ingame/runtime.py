@@ -408,6 +408,8 @@ class Runtime:
                         points = ()
                     else:
                         options = {"local":True} if action in ("back","stuck") else {}
+                        if sources := guest_teleport.needs_sources(job):
+                            options["sources"] = sources
                         points = teleport.guest_points(steam,job.host,job.guest,job.origin,**options)
         except Exception:
             points = None
