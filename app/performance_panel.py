@@ -6,7 +6,7 @@ import re
 import tkinter as tk
 from tkinter.scrolledtext import ScrolledText
 
-from server_performance import _DEN_REASONS, _SECTIONS, _checks, _density, _muzzle
+from server_performance import _DEN_REASONS, _SECTIONS, _checks, _density, _hit_labels, _muzzle
 
 
 BG, CARD, SOFT = "#10151d", "#192331", "#29394c"
@@ -68,6 +68,8 @@ _HIT_COLUMNS = (("ping", "Ping", 70), ("events", "Eventi", 60), ("applied", "Con
                 ("protected", "Protetti", 70), ("flat", "Senza calo", 87), ("streak", "Serie max", 83),
                 ("unknown", "Incerti", 62), ("raw", "In ingresso", 113), ("shield", "Scudo perso", 113),
                 ("hp", "Vita persa", 113))
+_HIT_DETAILS = (("friendly", "Non ostili"), ("zero", "Danno zero"), ("late", "Calo successivo"),
+                ("family", "Serie max · Arma osservata"), ("damage", "Serie max · Tipo di danno"))
 
 
 def _number(value, digits=0, unit=""):
@@ -103,13 +105,18 @@ def _hit_notice(active, rows):
     if not any(rows):
         return "Nessun ospite osservato in questo intervallo.", DIM
     if not any(row.get("events") for row in rows):
+        if any(row.get("zero") for row in rows):
+            return "L’host ha ricevuto solo eventi con danno zero.", BLUE
         return "Nessun evento di danno rilevato in questo intervallo.", DIM
     alerts = [str(i) for i, row in enumerate(rows, 1) if row.get("streak", 0)>=3]
     if alerts:
         group = "Ospite " if len(alerts)==1 else "Ospiti "
-        return "Da verificare  ·  " + group + ", ".join(alerts) + "  ·  Serie di almeno 3 eventi senza calo.", GOLD
+        return ("Da verificare  ·  " + group + ", ".join(alerts)
+                + "  ·  Almeno 3 eventi senza calo. La serie da sola non dimostra una desincronizzazione."), GOLD
     if any(row.get("unknown") for row in rows):
         return "Misura parziale  ·  Per alcuni eventi manca il confronto prima e dopo.", BLUE
+    if any(row.get("late") for row in rows):
+        return "Calo successivo rilevato  ·  Il collegamento con il colpo resta incerto.", BLUE
     return "Nessuna serie di 3 o più eventi senza calo sullo stesso bersaglio.", DIM
 
 
@@ -506,7 +513,7 @@ class Panel:
         self._hit_layout(hits, px, label)
 
     def _hit_layout(self, page, px, label):
-        table = tk.Frame(page, bg=CARD, padx=px(13), pady=px(10))
+        table = tk.Frame(page, bg=CARD, padx=px(13), pady=px(5))
         table.pack(fill="both", expand=True)
         label(table, "Danni degli ospiti all’IA  ·  Ultimi 10 s", 17, TEXT, True).grid(
             row=0, column=0, columnspan=5, sticky="w", pady=(0, px(8)))
@@ -525,18 +532,26 @@ class Panel:
                 value = label(table, size=14, color=TEXT, bold=key in ("events", "streak"))
                 value.grid(row=row, column=col, sticky="e")
                 widgets[key] = value
+        details = tk.Frame(page, bg=CARD, padx=px(13), pady=px(4))
+        details.pack(fill="x", pady=(px(5), 0))
+        label(details, "Ospite", 14).grid(row=0, column=0, sticky="w")
+        self.hit_details = []
+        for i in range(4):
+            label(details, str(i+1), 14, TEXT, True).grid(row=i+1, column=0, sticky="w")
+            self.hit_details.append({})
+        for col, (key, title) in enumerate(_HIT_DETAILS, 1):
+            details.columnconfigure(col, weight=1)
+            label(details, title, 14).grid(row=0, column=col, sticky="e")
+            for row, widgets in enumerate(self.hit_details, 1):
+                value = label(details, size=14, color=TEXT)
+                value.grid(row=row, column=col, sticky="e")
+                widgets[key] = value
         self.hit_notice = label(page, size=15, bold=True)
-        self.hit_notice.pack(fill="x", pady=px(8))
-        info = tk.Frame(page, bg=CARD, padx=px(13), pady=px(10))
+        self.hit_notice.pack(fill="x", pady=px(5))
+        info = tk.Frame(page, bg=CARD, padx=px(13), pady=px(4))
         info.pack(fill="x")
-        for note in (
-            "L’host conta gli eventi di danno che riceve. Non può vedere i colpi persi prima dell’arrivo.",
-            "Il danno in ingresso precede le riduzioni. Resistenze e scudo possono ridurre la perdita di vita.",
-            "«Con calo» indica una perdita di scudo o vita. Gli eventi protetti hanno un blocco noto, quelli incerti dati incompleti.",
-            "«Serie max» conta gli eventi consecutivi senza calo sullo stesso bersaglio, escluse le protezioni note.",
-            "Una serie può dipendere dalle regole del gioco. Da sola non dimostra un problema di sincronizzazione.",
-        ):
-            label(info, note, 14).pack(fill="x")
+        label(info, "«Eventi» esclude i danni a zero. La serie riguarda lo stesso bersaglio. "
+                    "L’arma osservata può essere cambiata dopo lo sparo.", 14).pack(fill="x")
 
     def _render_hits(self, hits):
         hits = hits if isinstance(hits, dict) else {}
@@ -553,6 +568,12 @@ class Panel:
             color = GOLD if row.get("streak", 0)>=3 else TEXT
             if widgets["streak"]["fg"]!=color:
                 widgets["streak"].configure(fg=color)
+        for widgets, row in zip(self.hit_details, rows):
+            for key in ("friendly","zero","late"):
+                self._set(widgets[key], _number(row.get(key)))
+            family, damage = _hit_labels(row)
+            self._set(widgets["family"], family)
+            self._set(widgets["damage"], damage)
         text, color = _hit_notice(active, rows)
         if self.hit_notice["text"]!=text:
             self.hit_notice.configure(text=text, fg=color)

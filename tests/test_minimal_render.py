@@ -57,9 +57,14 @@ class Trial(unittest.TestCase):
     def test_muzzle_stall_latches_restoration_no_double_toggle(self):
         self.calibrate()
         self.flags["fog"] = True
-        with patch.object(self.r.guard,"observe",return_value=True):
+        with patch.object(self.r.guard,"observe",return_value=True) as observe:
             self.r.update(self.pc,80,False,True)
+            after = self.commands[:]
             self.r.update(self.pc,81,False,True)
+            self.r.update(self.pc,82,True,False)
+            self.assertEqual(observe.call_count,2)
+            observe.assert_called_with(self.pc,81)
+            self.assertEqual(self.commands,after)
         self.assertEqual(self.r.report(),(100,0,1))
         self.assertTrue(self.flags["fog"] and self.flags["skelmeshes"] and self.flags["particles"])
         self.assertFalse(self.flags["foliage"])

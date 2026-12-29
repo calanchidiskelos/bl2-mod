@@ -61,6 +61,37 @@ class PanelTests(unittest.TestCase):
         with patch.object(ui, "_render_hits", side_effect=AssertionError):
             ui.update({}, dict(report, session=dict(label="Online")), (), "")
 
+    def test_extended_damage_details_keep_seats_anonymous_and_clear_for_old_or_stale_reports(self):
+        ui = self.dashboard()
+        row = dict(events=5, flat=1, streak=1, friendly=2, zero=7, late=2, family=6, damage=2)
+        def show(item):
+            ui.update({}, dict(hits=dict(active=True, rows=[None,item,None,None])), (), "")
+        show(row)
+        self.assertEqual({k:w["text"] for k,w in ui.hit_details[1].items()},
+                         dict(friendly="2", zero="7", late="2", family="Lanciarazzi", damage="Esplosione"))
+        self.assertTrue(all(w["text"]=="—" for i in (0,2,3) for w in ui.hit_details[i].values()))
+        self.assertEqual(ui.hit_notice["fg"], panel.BLUE)
+        self.assertIn("collegamento con il colpo resta incerto", ui.hit_notice["text"])
+        show(dict(row, streak=3, flat=3, events=7, family=5, damage=10))
+        self.assertEqual(ui.hit_notice["fg"], panel.GOLD)
+        self.assertIn("non dimostra una desincronizzazione", ui.hit_notice["text"])
+        self.assertEqual(ui.hit_details[1]["family"]["text"], "Fucile di precisione")
+        self.assertEqual(ui.hit_details[1]["damage"]["text"], "Amp")
+        for item in (dict(events=1, flat=1, streak=1, family="private", damage=-1),
+                     dict(events=8, flat=4, streak=4), None):
+            show(item)
+            self.assertTrue(all(w["text"]=="—" for row in ui.hit_details for w in row.values()))
+
+    def test_extended_damage_with_only_zero_events_is_not_idle_or_an_alert(self):
+        ui = self.dashboard()
+        row = dict(events=0, flat=0, streak=0, friendly=0, zero=100000, late=0, family=0, damage=0)
+        ui.update({}, dict(hits=dict(active=True,rows=[None,None,None,row])), (), "")
+        self.assertEqual(ui.hit_rows[3]["events"]["text"], "0")
+        self.assertEqual({k:w["text"] for k,w in ui.hit_details[3].items()},
+                         dict(friendly="0", zero="100000", late="0", family="—", damage="—"))
+        self.assertIn("solo eventi con danno zero", ui.hit_notice["text"])
+        self.assertEqual(ui.hit_notice["fg"], panel.BLUE)
+
     def test_damage_threshold_requires_a_run_and_does_not_treat_ping_or_protection_as_desync(self):
         ui = self.dashboard()
         row = dict(events=10, protected=5, applied=1, flat=4, unknown=0, ping=1020, streak=2)

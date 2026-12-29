@@ -15,11 +15,15 @@ _LOG = "prestazioni.log"
 _OLD = "prestazioni-precedenti.log"
 _HEADER = b"BL2 Mod Server - prestazioni v1\n"
 _LIMIT = 1024 * 1024
-_LINE_LIMIT = 3072
+_LINE_LIMIT = 4096  # Includes four extended damage rows and UTF-8 labels.
 _SECTIONS = server_link.SECTION_FIELDS
 _SERVICES = server_link.SERVICE_FIELDS
 _TOTALS = server_link.STAT_FIELDS
 _HIT_FIELDS = ("events","applied","protected","flat","unknown","raw","hp","shield","ping","streak")
+_HIT_V2 = _HIT_FIELDS + ("friendly","zero","late","family","damage")
+_FAMILIES = ("—","Pistola","Fucile d’assalto","Mitra","Fucile a pompa","Fucile di precisione","Lanciarazzi")
+_DAMAGE_TYPES = ("—","Proiettile","Esplosione","Mischia","Fuoco","Elettrico","Corrosivo","Slag","Granata",
+                 "Impatto","Amp")
 _DEN_REASONS = ("Gruppo disabilitato", "Area esclusa", "Script o missione", "Gruppo speciale",
                 "Varianti non riconosciute", "Dati non verificati")
 
@@ -52,24 +56,38 @@ def _muzzle(value):
 def _hits(value,players):
     """Keep fixed seat order and distinguish unavailable readings from measured zeros."""
     if (not players or type(value) is not list or len(value)!=5
-            or type(value[0]) is not int or value[0] not in (0,1)):
+            or type(value[0]) is not int or value[0] not in (0,1,2)):
         return
     active = bool(value[0])
+    fields = _HIT_V2 if value[0]==2 else _HIT_FIELDS
     rows = []
     for entry in value[1:]:
         if entry is None:
             rows.append(None)
             continue
-        if (not active or type(entry) is not list or len(entry)!=len(_HIT_FIELDS)
+        if (not active or type(entry) is not list or len(entry)!=len(fields)
                 or any(type(n) is not int or not 0<=n<2**31 for n in entry)):
             return
-        row = dict(zip(_HIT_FIELDS,entry))
-        if (row["events"]>100000 or row["events"]!=sum(entry[1:5])
+        row = dict(zip(fields,entry))
+        # A zero-damage callback is separate from the positive event counts.
+        if (row["events"]>100000 or row.get("zero",0)>100000
+                or row["events"]!=sum(entry[1:5])+row.get("friendly",0)+row.get("late",0)
                 or row["ping"]>1020 or row["streak"]>row["flat"]):
+            return
+        if value[0]==2 and (row["family"]>=len(_FAMILIES) or row["damage"]>=len(_DAMAGE_TYPES)
+                            or not row["streak"] and (row["family"] or row["damage"])):
             return
         rows.append(row)
     if sum(row is not None for row in rows)<players:
         return dict(active=active,rows=rows)
+
+
+def _hit_labels(row):
+    """Use only local captions for the longest run. Never display incoming strings."""
+    def caption(key, labels):
+        value = row.get(key)
+        return labels[value] if row.get("streak") and type(value) is int and 0<value<len(labels) else "—"
+    return caption("family",_FAMILIES),caption("damage",_DAMAGE_TYPES)
 
 
 def _validated(data,now):
@@ -245,6 +263,12 @@ def _line(row):
                        f" · ping {ping} · serie senza calo {hit['streak']}")
             if hit["streak"]>=3:
                 detail += " da verificare"
+            if "friendly" in hit:
+                detail += (f" · non ostili {hit['friendly']}, a zero {hit['zero']}, "
+                           f"cali successivi {hit['late']}")
+                if hit["streak"]:
+                    family,damage = _hit_labels(hit)
+                    detail += f" · serie max · arma osservata {family}, tipo {damage}"
     return (f"{row['time']} · {row['zone']} · {players} · IA {val('ai')} · "
             f"{val('fps')} {rate} · max {val('peak_ms')} ms alle {row['peak_time']} · "
             f"oltre 100 ms {val('slow')} · controlli {val('mod_ms')} ms · bottino {val('drop_ms')} ms · "

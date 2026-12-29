@@ -1,18 +1,25 @@
-# BL2 Mod Server 0.10.13
+# BL2 Mod Server 0.10.14
 
 Il Monitor avvia una partita pubblica o riservata agli amici su **Borderlands 2 per Steam, Windows x64, build 9218157**. L’host occupa un posto separato e può accogliere fino a quattro ospiti. Gli ospiti entrano con il gioco normale e possono usare i comandi `!tp` in chat.
 
 ## Download per il PC host
 
-| File della [release 0.10.13](https://github.com/calanchidiskelos/bl2-mod/releases/tag/server-v0.10.13) | A cosa serve |
+| File della [release 0.10.14](https://github.com/calanchidiskelos/bl2-mod/releases/tag/server-v0.10.14) | A cosa serve |
 | --- | --- |
-| [BL2-Mod-Server-0.10.13.exe](https://github.com/calanchidiskelos/bl2-mod/releases/download/server-v0.10.13/BL2-Mod-Server-0.10.13.exe) | Installa la mod, avvia BL2 tramite Steam e monitora la partita. |
-| [Updater-Server.exe](https://github.com/calanchidiskelos/bl2-mod/releases/download/server-v0.10.13/Updater-Server.exe) | Verifica gli aggiornamenti e scarica il Monitor nella stessa cartella. |
-| [BL2-Indipendente-0.3.0.zip](https://github.com/calanchidiskelos/bl2-mod/releases/download/server-v0.10.13/BL2-Indipendente-0.3.0.zip) | Componente facoltativo con il driver nativo compatibile e la console di verifica. |
+| [BL2-Mod-Server-0.10.14.exe](https://github.com/calanchidiskelos/bl2-mod/releases/download/server-v0.10.14/BL2-Mod-Server-0.10.14.exe) | Installa la mod, avvia BL2 tramite Steam e monitora la partita. |
+| [Updater-Server.exe](https://github.com/calanchidiskelos/bl2-mod/releases/download/server-v0.10.14/Updater-Server.exe) | Verifica gli aggiornamenti e scarica il Monitor nella stessa cartella. |
+| [BL2-Indipendente-0.3.0.zip](https://github.com/calanchidiskelos/bl2-mod/releases/download/server-v0.10.14/BL2-Indipendente-0.3.0.zip) | Componente facoltativo con il driver nativo compatibile e la console di verifica. |
 
 Tieni i due EXE nella stessa cartella con i nomi originali. Se hai già un personaggio abbinato, segui la [procedura di aggiornamento](#aggiornare-il-monitor-da-github). Per una nuova installazione crea prima un salvataggio in BL2 e poi segui il [primo avvio](#primo-avvio-e-abbinamento).
 
 **Distributori** — il profilo controlla anche il primo assortimento dei tre negozi standard. Riserva almeno il 40% degli equipaggiamenti ordinari al viola, con E-Tech a parte da Marcus e un’offerta leggendaria in ogni negozio. Se il negozio è già in uso o le tabelle non sono verificabili, conserva la merce del gioco. Le cure e le munizioni restano disponibili.
+
+## Novità della 0.10.14
+
+- In **Prestazioni → Danni** il Monitor distingue le IA non ostili all’ospite, le protezioni segnalate da BL2 e gli eventi che arrivano con danno iniziale zero.
+- Se vita e scudo restano invariati su un nemico, il Monitor ricontrolla al ciclo successivo. Registra a parte un eventuale calo tardivo. Se più eventi si sovrappongono e il calo è ambiguo, il risultato resta incerto.
+- Per la serie più lunga senza calo il Monitor indica la famiglia dell’arma osservata e il tipo di danno, quando riconoscibili. Il controllo dell’origine degli spari continua anche dopo il ripristino delle impostazioni grafiche.
+- Il controllo è in sola lettura. Non genera colpi, non modifica salute, scudo o resistenze e non richiede mod sui PC degli ospiti.
 
 ## Novità della 0.10.13
 
@@ -142,7 +149,7 @@ Se il monitor sospende il profilo dopo un ripristino incerto, controlla **F8 →
 
 ### Aggiornare il monitor da GitHub
 
-1. Scarica [Updater-Server.exe](https://github.com/calanchidiskelos/bl2-mod/releases/download/server-v0.10.13/Updater-Server.exe) una volta sul PC host. Tienilo nella stessa cartella di **BL2-Mod-Server-0.10.13.exe** e conserva i nomi originali. Se manca il monitor, puoi scaricarlo anche da una cartella vuota con il solo updater.
+1. Scarica [Updater-Server.exe](https://github.com/calanchidiskelos/bl2-mod/releases/download/server-v0.10.14/Updater-Server.exe) una volta sul PC host. Tienilo nella stessa cartella di **BL2-Mod-Server-0.10.14.exe** e conserva i nomi originali. Se manca il monitor, puoi scaricarlo anche da una cartella vuota con il solo updater.
 2. Apri **Updater-Server.exe**. Il controllo usa il profilo GitHub CLI del PC host con accesso al repository privato. Per accedere, apri un nuovo terminale sul server e usa [gh auth login](https://cli.github.com/manual/gh_auth_login) con `gh auth login --hostname github.com --web`. In alternativa seleziona **Usa token temporaneo** e inserisci sul server un token GitHub fine-grained limitato a `calanchidiskelos/bl2-mod`, con **Contents** in sola lettura. Premi **Verifica**. L’updater tiene il token in memoria per questa operazione. Evita di condividere il token o di salvarlo nella cartella del programma.
 3. Confronta la versione locale con quella disponibile. **Aggiorna** scarica il nuovo monitor accanto al precedente, verifica dimensioni e SHA-256 e conserva gli altri file. Questo passaggio si può fare anche durante una partita. Il controllo parte solo quando apri l’updater o premi **Verifica**.
 4. Premi **Apri monitor** quando l’host è solo. Se stai passando da una versione precedente, prima usa **Salva ed esci** in BL2, chiudi il gioco e il vecchio Monitor. Se necessario, conferma **Aggiorna BL2 Mod** per aggiornare anche i file della mod in Steam. Il personaggio rimane abbinato. Quando compare **BL2 Mod verificato**, premi **Avvia host**.
@@ -186,9 +193,11 @@ Per controllare gli scatti apri **Prestazioni** nel monitor. Con **Host permanen
 
 ### Danni e connessioni
 
-**Prestazioni → Danni** mostra gli ultimi dieci secondi per ciascuno dei quattro posti ospite. Confronta il danno in ingresso sull’IA prima delle riduzioni con la perdita di scudo e salute misurata sull’host. Mostra il ping del posto e distingue cali, protezioni note, eventi senza calo e misure incerte. Il Monitor salva le stesse informazioni in `prestazioni.log` con orario e mappa.
+**Prestazioni → Danni** riassume circa dieci secondi per ciascuno dei quattro posti ospite. Per ogni evento positivo ricevuto da BL2 il Monitor confronta vita e scudo dell’IA prima e dopo l’impatto. Gli eventi a danno iniziale zero sono contati a parte. Le cure identificate dal gioco vengono escluse. Il registro locale `prestazioni.log` include mappa, ora e ping del posto.
 
-**Come leggere il segnale.** Tre eventi consecutivi senza calo sullo stesso bersaglio nello stesso intervallo fanno comparire «Da verificare». Un evento può derivare da un singolo pallino o da danno nel tempo. Le resistenze, le abilità e la salute residua possono spiegare differenze fra i totali. L’host vede solo gli eventi che riceve e non può stabilire da solo se un colpo visto dal giocatore sia andato perso in rete. Un evento con dati incompleti resta incerto, anche quando il bersaglio scompare.
+**Quando compare «Da verificare»?** Servono almeno tre eventi consecutivi sullo stesso bersaglio ostile, nello stesso intervallo, senza perdita misurata nemmeno al controllo successivo e senza una protezione nota. Il Monitor verifica l’ostilità rispetto all’ospite che attacca. Se il bersaglio sparisce, cambia mappa o non può essere controllato con sicurezza, il risultato resta incerto. La coda è limitata a 16 bersagli per ciclo.
+
+**Come leggere la segnalazione.** Un calo tardivo indica una perdita osservata al controllo successivo. La perdita non si aggiunge ai totali del danno immediato. L’arma osservata può essere quella in mano all’ospite al momento dell’impatto. Un razzo in volo o un effetto elementale possono provenire da un’arma precedente. I singoli pallini e i danni nel tempo possono generare più eventi per sparo. Il Monitor vede solo gli eventi ricevuti dall’host. Resistenze e abilità possono spiegare un mancato calo, e il solo ping non dimostra una perdita di pacchetti.
 
 **Prestazioni → Sessione.** Il Monitor gestisce i quattro posti degli ospiti e il recupero dell’host. BL2 continua a sincronizzare la partita. Gli ospiti possono usare il gioco originale. Il servizio usa il collegamento locale già attivo, senza aprire porte o inviare dati a nuovi servizi.
 

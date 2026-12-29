@@ -126,11 +126,11 @@ class MinimalRender:
         self.hold = False
         if self.profile is None:
             self.profile = _profile()
-        if self.profile!="MonitorEngine.ini":
+        # Keep measuring shot origins after a rollback. Never repeat the
+        # graphics changes or try a second rollback during this session.
+        if self.profile!="MonitorEngine.ini" or self.failed:
             if guests:
                 self.guard.observe(pc,now)
-            return
-        if self.failed:
             return
         try:
             if guests:

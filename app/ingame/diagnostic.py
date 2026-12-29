@@ -79,10 +79,10 @@ def _exercise(session, emit):
     original = ui._frames.hits
     try:
         ui._frames.hits = Record(begin=lambda pawn,params,seats: calls.append((pawn,params,seats)),
-                                 end=lambda pawn: calls.append((pawn,)))
+                                 end=lambda pawn,sdk,params: calls.append((pawn,sdk is ui.sdk,params)))
         _require(emit(damage, Phase.PRE, target, args) is None)
         _require(emit(damage, Phase.POST_UNCONDITIONAL, target, args) is None)
-        _require(calls == [(target,args,None),(target,)] and args.Damage == 42.)
+        _require(calls == [(target,args,None),(target,True,args)] and args.Damage == 42.)
     finally:
         ui._frames.hits = original
 

@@ -32,6 +32,10 @@ SERVICE_FIELDS = ("teleport","lobby","damage","travel","quest","gate","dialog","
                   "revive","voice","rank","bonus","onslaught")
 SECTION_FIELDS = ("teleport","lobby e viaggio","missioni e raduno","dialoghi",
                   "raccolta","menu e rianimazione","grado duro","monitor","telemetria","bottino")
+# Last resort for a four-guest report alongside a long status and save ack.
+# These optional fields are milliseconds. Keep the control envelope intact.
+_TIMINGS = ("frame_mod_ms","frame_drop_ms","section_ms","p95_ms","p99_ms",
+            "mod_ms","drop_ms","worker_ms","scan_ms","peak_ms")
 _STATE_LIMIT = 4096
 _METRICS_LIMIT = 2700
 # Start spacing out retries after four polls. Never block the game on a file.
@@ -119,6 +123,11 @@ def _get(folder, name):
         values = metrics.pop("faults_v1",None)
         if type(values) is list and len(values)<=len(SERVICE_FIELDS) and "faults" not in metrics:
             metrics["faults"] = {k:v for k,v in zip(SERVICE_FIELDS,values) if type(v) is int and 1<=v<=4}
+        values = metrics.pop("timings_v1",None)
+        if type(values) is list and len(values)==len(_TIMINGS):
+            for key,value in zip(_TIMINGS,values):
+                if type(value) in (int,float) and 0<=value<=120000:
+                    metrics.setdefault(key,value)
     return record
 
 
@@ -528,6 +537,13 @@ class Client:
                             if compact_size<size:
                                 extra["metrics"] = metrics = short
                                 size = compact_size
+                    if size>budget and "timings_v1" not in metrics and "hits" in metrics:
+                        short = metrics.copy()
+                        short["timings_v1"] = [short.pop(key,None) for key in _TIMINGS]
+                        compact_size = len(_state_bytes(short))
+                        if compact_size<=budget:
+                            extra["metrics"] = short
+                            size = compact_size
                     valid = size<=budget
                 except (TypeError,ValueError,RecursionError):
                     valid = False

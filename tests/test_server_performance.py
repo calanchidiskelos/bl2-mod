@@ -130,12 +130,41 @@ class PerformanceTests(unittest.TestCase):
         self.monitor.poll(13,self.sample)
         self.assertNotIn("Danni IA",history[-1])
 
+    def test_extended_damage_keeps_zero_separate_and_reports_observed_context(self):
+        second = [12,3,1,3,1,125,50,32,68,3,2,7,2,6,2]
+        fourth = [0]*10+[0,100000,0,0,0]
+        data = dict(self.sample,players=3,hits=[2,None,second,None,fourth],name="private")
+        _,report,history,_ = self.monitor.poll(11,data)
+        second[-1] = 7
+        seats = report["hits"]["rows"]
+        self.assertEqual(seats[1],dict(events=12,applied=3,protected=1,flat=3,unknown=1,raw=125,
+                                       hp=50,shield=32,ping=68,streak=3,friendly=2,zero=7,
+                                       late=2,family=6,damage=2))
+        self.assertEqual((seats[0],seats[2],seats[3]["events"],seats[3]["zero"]),(None,None,0,100000))
+        line = history[-1]
+        self.assertIn("Danni IA posto 2 · eventi 12",line)
+        self.assertIn("non ostili 2, a zero 7, cali successivi 2",line)
+        self.assertIn("arma osservata Lanciarazzi, tipo Esplosione",line)
+        self.assertIn("Danni IA posto 4 · eventi 0",line)
+        self.assertIn("non ostili 0, a zero 100000, cali successivi 0",line)
+        self.assertEqual(line.count("arma osservata"),1)
+        self.assertNotIn("private",line)
+        self.assertEqual(perf.Monitor().history,history)
+        self.assertEqual(perf._hits([2,None,None,None,None],1),dict(active=True,rows=[None]*4))
+
+    def test_extended_damage_displays_short_runs_without_flagging_them(self):
+        for i,kind in enumerate(("Impatto","Amp"),9):
+            first = [1,0,0,1,0,10,0,0,24,1,0,0,0,1,i]
+            _,_,history,_ = self.monitor.poll(i,dict(self.sample,hits=[2,first,None,None,None]))
+            self.assertIn("arma osservata Pistola, tipo "+kind,history[-1])
+            self.assertNotIn("da verificare",history[-1])
+
     def test_invalid_damage_observation_never_displaces_other_metrics(self):
         expected = perf._validated(self.sample,100.)
         def reject(hits):
             self.assertEqual(perf._validated(dict(self.sample,hits=hits),100.),expected)
         empty = [0]*10
-        for active in (True,False,None,1.,-1,2,"private"):
+        for active in (True,False,None,1.,-1,3,"private"):
             reject([active,None,None,None,None])
         for invalid in (None,{},[1],[1]+[None]*5,[0,empty,None,None,None],[1,empty,None,None,empty]):
             reject(invalid)
@@ -147,6 +176,16 @@ class PerformanceTests(unittest.TestCase):
                 bad = empty.copy()
                 bad[index] = invalid
                 reject([1,None,None,None,bad])
+        extended = [0]*15
+        reject([1,extended,None,None,None])
+        reject([2,empty,None,None,None])
+        for index in range(10,15):
+            for invalid in (True,1.,-1,2**31,None,"private",100001 if index==11 else 1):
+                bad = extended.copy()
+                bad[index] = invalid
+                reject([2,None,None,None,bad])
+        for context in ([7,1],[1,11]):
+            reject([2,[1,0,0,1,0,1,0,0,0,1,0,0,0]+context,None,None,None])
         for count in (1,0,True,None):
             data = dict(self.sample,players=count,hits=[1,None,None,None,empty])
             self.assertNotIn("hits",perf._validated(data,100.))
@@ -211,6 +250,16 @@ class PerformanceTests(unittest.TestCase):
     def test_large_counters_and_multibyte_status_preserve_complete_snapshot(self):
         limit = 2**31-1
         peak = [100000,25000,25000,25000,25000,limit,limit,limit,1020,25000]
+        self._check_large_snapshot(1,peak)
+
+    def test_extended_damage_fits_four_guests_in_both_snapshot_and_log(self):
+        limit = 2**31-1
+        peak = [100000,20000,20000,20000,10000,limit,limit,limit,1020,20000,10000,100000,20000,5,2]
+        self._check_large_snapshot(2,peak)
+        self.assertEqual(self.monitor.history[-1].count("arma osservata Fucile di precisione, tipo Esplosione"),4)
+
+    def _check_large_snapshot(self,version,peak):
+        limit = 2**31-1
         sample = dict(self.sample,zone="x"*80,end=10000000.12345679,peak_at=9999998.12345679,
                       seconds=11.999,peak_ms=1499.9,slow=120,fps=9999.9,mod_ms=59999.99,
                       drop_ms=59999.99,worker_ms=119999.99,players=5,ai=256,ping_ms=1020,
@@ -221,18 +270,24 @@ class PerformanceTests(unittest.TestCase):
                       pings=[[1020,1020]]*4,playing=4,fighting=4,hostiles=256,dens=[65535]*7+[1],
                       sections=dict.fromkeys(perf._SECTIONS,59999.99),
                       stats={key:2**31-1-i for i,key in enumerate(perf._TOTALS)},
-                      hits=[1]+[peak]*4,muzzle=[limit,limit],checks=[65535]*9,
+                      hits=[version]+[peak]*4,muzzle=[limit,limit],checks=[65535]*9,
                       costs=dict.fromkeys(perf._SERVICES,59999.99),
                       missing=["loot","enemies","chance","collect"],
                       faults=dict.fromkeys(perf._SERVICES,4),errors=2**31-1,recoveries=2**31-1)
         client = perf.server_link.Client(self.folder)
+        if version==2:
+            sample["clock"] = "tick"
+            client.scene = "external"
+            client.graphics = (100,15,2)
+            client.exit_ack = ("a"*32,"refused",0)
         client.metrics,client.network,client.token = sample,"Solo amici online","a"*32
         client.presence = (limit,1,limit,limit,1020,limit-1,1020,limit-2,1020,limit-3,1020)
         client.publish("\U0001f642"*360,"a"*64)
         blob = (self.folder/"state.json").read_bytes()
         self.assertLessEqual(len(blob),4096)
-        self.assertIn("stats_v1",json.loads(blob)["metrics"])
-        self.assertIn("costs_v1",json.loads(blob)["metrics"])
+        if version==1:
+            self.assertIn("stats_v1",json.loads(blob)["metrics"])
+            self.assertIn("costs_v1",json.loads(blob)["metrics"])
         self.assertEqual(perf.server_link.SERVICE_FIELDS,perf._SERVICES)
         state = perf.server_link._get(self.folder,"state.json")
         self.assertEqual(state["metrics"],sample)

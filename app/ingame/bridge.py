@@ -122,6 +122,9 @@ class _HostFrames:
         elif self.start is not None:
             gap = now-self.last
             if gap>0:
+                # Resolve weak damage observations on the game thread, after
+                # validating this clock and before closing the old window.
+                self.hits.advance(getattr(server,"presence",None))
                 self.frames += 1
                 self.window.record(gap)
                 self.pacing.observe(gap)
@@ -728,7 +731,7 @@ class Bridge:
 
     def _after_damage(self,obj,args):
         if self.damage_available and self._frames.start is not None:
-            self._frames.hits.end(obj)
+            self._frames.hits.end(obj,self.sdk,args)
 
     def _performance(self,report):
         # Piggyback on the next ordinary heartbeat. No new file writes here.

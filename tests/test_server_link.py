@@ -269,6 +269,43 @@ class ServerLinkTests(unittest.TestCase):
             self.show()
             self.assertIsNone(self.control.metrics)
 
+    def test_four_damage_rows_keep_their_details_when_only_compact_timings_fit(self):
+        self.start()
+        limit = 2**31-1
+        self.client.network = "Solo amici online"
+        self.client.presence = (limit,1,limit,limit,1020,limit-1,1020,limit-2,1020,limit-3,1020)
+        self.client.scene = "external"
+        self.client.graphics = (100,15,2)
+        self.client.exit_ack = ("a"*32,"refused",0)
+        message = "\U0001f642"*360
+        self.client.publish(message,_A)
+        budget = link._STATE_LIMIT-len(self.state.read_bytes())-20
+        peak = [100000,20000,20000,20000,10000,limit,limit,limit,1020,20000,15000,100000,15000,6,10]
+        sample = dict(hits=[2]+[peak]*4,extra="",**dict.fromkeys(link._TIMINGS,120.5))
+        sample["extra"] = "x"*(budget-len(link._state_bytes(sample))+50)
+        self.client.metrics = sample
+        self.clock.return_value += 3
+        self.client.publish(message,_A)
+        blob = self.state.read_bytes()
+        self.assertLessEqual(len(blob),4096)
+        self.assertIn("timings_v1",json.loads(blob)["metrics"])
+        self.assertNotIn("timings_v1",sample)
+        self.assertEqual(self.control.status(),message)
+        self.assertEqual(self.control.metrics,sample)
+        self.assertEqual(self.control.presence,(self.clock.return_value,self.client.presence))
+        self.assertEqual(self.control.graphics,self.client.graphics)
+        self.assertEqual(self.control.selection(),_A)
+
+    def test_compact_timings_cannot_inject_fields_or_override_named_values(self):
+        self.start()
+        vector = [False,"value",None,-1,120001,100.,1.25]+[None]*(len(link._TIMINGS)-7)
+        for values,expected in ((vector,{"mod_ms":3.,"drop_ms":1.25}),
+                                (vector[:-1],{"mod_ms":3.}),("bad",{"mod_ms":3.})):
+            link._put(self.folder,"state.json",token=self.control.token,time=self.clock.return_value,
+                      message=_LABEL,candidate=_A,metrics=dict(timings_v1=values,mod_ms=3.))
+            self.assertEqual(self.control.status(),_LABEL)
+            self.assertEqual(self.control.metrics,expected)
+
     def test_short_counter_vector_tolerates_absent_values_and_cannot_override_status(self):
         self.start()
         first,_,_,fourth = link.STAT_FIELDS[:4]
