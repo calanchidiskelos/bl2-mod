@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from functools import partial
 from time import monotonic
 
-from deathtrap import Tuning
+from deathtrap import SERVER_TUNING as _ROBOT
 from engine import FarmSettings
 from mod_features import RANK_BONUS_POINTS, RANK_LABEL
 
@@ -24,7 +24,6 @@ _HOST = "Solo l’host con almeno un compagno può usare questa funzione."
 _SOLO = "Entra in una mappa a piedi, in singolo o da host."
 _GROUP = "La modifica riguarda tutta la squadra."
 _FARM = FarmSettings(enemies=2, loot=2, randomize=True, variants=True, collect=True)
-_ROBOT = Tuning(100,100,10)
 _STOPS = (("Uscite e stazioni", {"exit","fast"}), ("Catch-A-Ride", {"ride"}))
 _HELP = ("bl2 stato   ·   bl2 loot   ·   bl2 registro\n"
          "bl2 farm   ·   bl2 farm on/off   ·   bl2 raduno on/off\n"
@@ -211,7 +210,7 @@ class Menu:
         return self._page("BL2 Mod",self._who()+"\n"+hint,[
             ("Nemici e bottino ×2  ·  "+_farm_flag(s),partial(self._toggle,"farm",None if s.farm else _FARM)),
             ("Raduno con un giocatore  ·  "+_flag(s.gate),partial(self._toggle,"gate",not s.gate)),
-            ("Deathtrap ×100  ·  "+_flag(robot),partial(self._toggle,"robot",None if robot else _ROBOT)),
+            ("Deathtrap  ·  "+_flag(robot),partial(self._toggle,"robot",None if robot else _ROBOT)),
             ("Spostamenti",self._movement),("Missioni e gestione mod",self._more)],
             shortcuts=s.role in ("solo","host") and not (s.farm_warning or (gate_notice and not s.gate)),tips=(
                 s.farm_warning or "Nemici e bottino ×2 fissi. Bonus per élite e Badass. Raccolta a 360°. "
@@ -219,7 +218,7 @@ class Menu:
                 ("Spegnendo il raduno disattivi anche Host permanente." if s.hosting and s.gate else "") or
                 (s.gate_note if s.gate else "") or "Basta un giocatore. BL2 ricontrolla anche un compagno già dentro la zona. "
                 "Chi resta fuori può trovare la porta chiusa.",
-                "Moltiplica per 100 salute e danni di Deathtrap dalla prossima evocazione. Serve Gaige in squadra.",
+                "Dalla prossima evocazione di Gaige · danni base ×3, salute ×2 e volo ×1,3.",
                 "Raggiungi un obiettivo, liberati dagli ostacoli o cambia mappa con il gruppo.",
                 "Gestisci le missioni secondarie, il salto dei dialoghi e la cooperativa, consulta il registro o spegni tutte le mod."))
 

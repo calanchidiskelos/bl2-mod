@@ -1165,6 +1165,11 @@ class Bridge:
                 self.log.info("BL2 Mod | Teleport per tutti | "+status)
             elif reply.action in ("commands_only","voice_muted","rank50"):
                 self.log.info("BL2 Mod | "+reply.message)
+            elif reply.action=="robot":
+                status = "regolazione non confermata"
+                if reply.ok:
+                    status = reply.robot.label() if reply.robot else "in attesa di Gaige"
+                self.log.info("BL2 Mod | Deathtrap | "+status)
             elif reply.action=="assist_exit":
                 self.log.info("BL2 Mod | Viaggio con E | "+reply.message)
             elif reply.action=="station_exit":

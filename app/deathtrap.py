@@ -57,6 +57,7 @@ class Tuning:
 
 
 DEFAULT = Tuning()
+SERVER_TUNING = Tuning(health=2, damage=3, speed=13)
 
 
 @dataclass(frozen=True)
@@ -64,6 +65,8 @@ class State:
     tuning: Tuning | None
     detail: str
     digest: str = ""
+    # A live definition can survive map changes while the player token expires.
+    definition: tuple = ()
 
     @property
     def compatible(self):

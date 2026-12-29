@@ -16,7 +16,7 @@ _CHECK = "Controlla in F8 • "
 _BACKUP = "Backup periodico non riuscito"
 _MODS = ("Host permanente", "Quinto posto", "Nemici e bottino", "Missioni in dialogo", "Salta dialoghi",
          "Teleport per tutti", "Viaggio con E", "Raduno", "Nemici e bottino (parziale)", "Nemici e bottino (in attesa)",
-         "Gruppi di nemici", "Bottino extra", "Rilascio standard", "Raccolta automatica")
+         "Gruppi di nemici", "Bottino extra", "Rilascio standard", "Raccolta automatica", "Deathtrap")
 
 # Only these exact startup prompts can generate an alert. In particular, keep the
 # pairing prompt (which includes save details) and manual verification silent.

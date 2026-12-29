@@ -280,7 +280,8 @@ class Runtime:
         if action=="repair_farm" and server_session is None:
             return False
         if server_session is not None:
-            if (action not in ("hosting","fifth","farm","repair_farm","missions",*_BOUND_OPTIONS,"exit_key") or not value
+            if (action not in ("hosting","fifth","farm","repair_farm","missions",*_BOUND_OPTIONS,"exit_key","robot") or not value
+                    or action=="robot" and value!=deathtrap.SERVER_TUNING
                     or type(server_session) is not tuple or len(server_session)!=4
                     or not all(type(a) is int and a>0 for a in server_session)):
                 return False
@@ -1125,7 +1126,7 @@ class Runtime:
         except Exception as error:
             problems.append(_message(error))
         if self._restore_robot:
-            folder,before,digest = self._restore_robot
+            folder,before,digest,_,_ = self._restore_robot
             try:
                 data = self._context()
                 _check(self._role in ("solo","host") and data["folder"]==folder)
@@ -1135,17 +1136,34 @@ class Runtime:
                 problems.append("Ripristino di Deathtrap non confermato. Riavvia BL2.")
         self._emit(action," ".join(problems) or "Mod disattivate.",ok=not problems)
 
-    def _tune(self,data,choice):
+    def _tune(self,data,choice,*,automatic=False):
         state = live.inspect(data,deathtrap.inspect_game(data))[0]
+        if automatic:
+            self._robot = state.tuning
+            if state.tuning is None and state.detail==live.NO_GAIGE:
+                self._emit("robot","Deathtrap in attesa di Gaige.")
+                return
         _check(state.compatible and state.digest,state.detail)
         target = choice or deathtrap.DEFAULT
+        if automatic:
+            _check(state.tuning in (deathtrap.DEFAULT,target),
+                   "Deathtrap · mantengo la regolazione personalizzata.")
+            # A verified map change can replace the pawn without unloading the
+            # class. Renew only our own restore token, never adopt another mod.
+            if target==state.tuning and self._restore_robot:
+                folder,before,_,definition,applied = self._restore_robot
+                if (state.definition and definition==state.definition
+                        and folder==data["folder"] and applied==target):
+                    self._restore_robot = folder,before,state.digest,definition,applied
+                else:
+                    self._restore_robot = None
         if target!=state.tuning:
             original = state.tuning
             if self._restore_robot and self._restore_robot[2]==state.digest:
                 original = self._restore_robot[1]
             _check(not self._interrupt.is_set(),"Regolazione annullata.")
             state = live.apply_robot(data["folder"],target,state.digest)
-            self._restore_robot = ((data["folder"],original,state.digest)
+            self._restore_robot = ((data["folder"],original,state.digest,state.definition,target)
                                    if target!=original else None)
         if target==deathtrap.DEFAULT:
             self._restore_robot = None
@@ -1163,11 +1181,16 @@ class Runtime:
                    "Recupero sospeso. Verifica Host permanente.")
         party_stamp = None
         separate_host = action=="fifth" and isinstance(value,_ServerJob)
+        server_robot = action=="robot" and isinstance(value,_ServerJob)
         if isinstance(value,_ServerJob):
             stamp,ready = hosting._identity(data)
             _check(ready and stamp[:4]==value.identity and monotonic()-pressed<5.,
                    "Partita cambiata. Profilo del server sospeso.")
-            if action in _BOUND_OPTIONS or separate_host:
+            if server_robot:
+                _check(value.value==deathtrap.SERVER_TUNING and self._hosting
+                       and not self._hosting.waiting_until and self._hosting.identity==stamp,
+                       "Attendi la conferma dell’host per Deathtrap.")
+            elif action in _BOUND_OPTIONS or separate_host:
                 # Bind automatic options to the exact permanent host,
                 # including object slots. Never arm a replacement session.
                 _check(value.value is True and self._hosting and not self._hosting.waiting_until
@@ -1243,7 +1266,7 @@ class Runtime:
             self._emit(action,report.message,report=report,
                        ok=active==bool(value) and "Ripristino" not in report.message)
         elif action=="robot":
-            self._tune(data,value)
+            self._tune(data,value,automatic=server_robot)
         elif action in ("travel","quick_travel"):
             self._travel = c.travel.inspect(data)
             self._emit(action,self._travel.status,travel=self._travel)

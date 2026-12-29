@@ -58,7 +58,8 @@ _CATALOG = {
 # Apply the additive bonus only after the host is verified. Keep dialogue skipping manual.
 _STARTUP = (("hosting", "hosting"), ("commands_only", "chat"), ("voice_muted", "voice"),
             ("fifth", "lobby"), ("farm", "farm"), ("missions", "missions"),
-            ("party_tp", "party_tp"), ("rank50", "rank"), ("exit_key", "travel"))
+            ("party_tp", "party_tp"), ("rank50", "rank"), ("robot", "deathtrap"),
+            ("exit_key", "travel"))
 
 
 def server_plan(farm):

@@ -964,6 +964,64 @@ class RuntimeTest(unittest.TestCase):
         self.assertEqual(len(self.core.threads),1)
         self.assertNotIn(get_ident(),self.core.threads)
 
+    def robot_host(self):
+        self.app._next_tick = monotonic()+120.
+        stamp = (10,30,50,90,110,120)
+        self.enterContext(patch.object(rt.hosting,"_identity",return_value=(stamp,True)))
+        def enable(session=stamp[:4]):
+            self.assertTrue(self.app.request("robot",rt.deathtrap.SERVER_TUNING,server_session=session))
+            return self.wait("robot")
+        return enable
+
+    def test_server_robot_accepts_only_the_verified_host_preset(self):
+        enable = self.robot_host()
+        dt = rt.deathtrap
+        self.assertEqual(dt.SERVER_TUNING.values(),(20.,13.5,1560.))
+        for target in (None,True,dt.DEFAULT,dt.Tuning(100,100,10)):
+            self.assertFalse(self.app.request("robot",target,server_session=(10,30,50,90)))
+        self.assertFalse(enable().ok)
+        self.assertTrue(self.send("hosting",True).hosting)
+        self.assertFalse(enable((1,2,3,4)).ok)
+        self.apply.assert_not_called()
+        self.apply.return_value = dt.State(dt.SERVER_TUNING,"ok","b",(1,2,3,4))
+        self.assertEqual(enable().robot,dt.Tuning(2,3,13))
+        self.apply.assert_called_once_with("fixture",dt.SERVER_TUNING,"a")
+        self.robot.return_value = dt.State(dt.SERVER_TUNING,"ok","new",(1,2,3,4)),"",True
+        self.assertTrue(enable().ok)
+        self.assertEqual(self.apply.call_count,1)
+        self.apply.return_value = dt.State(dt.DEFAULT,"ok","c")
+        self.assertTrue(self.send("stop").ok)
+        self.apply.assert_called_with("fixture",dt.DEFAULT,"new")
+
+    def test_server_robot_does_not_adopt_a_replaced_class_on_travel(self):
+        enable = self.robot_host()
+        self.assertTrue(self.send("hosting",True).hosting)
+        dt = rt.deathtrap
+        self.apply.return_value = dt.State(dt.SERVER_TUNING,"ok","b",(1,2,3,4))
+        self.assertTrue(enable().ok)
+        self.robot.return_value = dt.State(dt.SERVER_TUNING,"ok","new",(1,2,5,6)),"",True
+        self.assertTrue(enable().ok)
+        self.assertTrue(self.send("stop").ok)
+        self.apply.assert_called_once_with("fixture",dt.SERVER_TUNING,"a")
+
+    def test_server_robot_waits_for_gaige_and_preserves_manual_tuning(self):
+        enable = self.robot_host()
+        self.assertTrue(self.send("hosting",True).hosting)
+        dt = rt.deathtrap
+        self.robot.return_value = dt.State(None,rt.live.NO_GAIGE),"",False
+        reply = enable()
+        self.assertTrue(reply.ok and reply.hosting)
+        self.assertIsNone(reply.robot)
+        self.robot.return_value = dt.State(None,"File incompatibile"),"",False
+        self.assertFalse(enable().ok)
+        custom = dt.Tuning(7,9,15)
+        self.robot.return_value = dt.State(custom,"ok","custom"),"",True
+        reply = enable()
+        self.assertEqual(reply.robot,custom)
+        self.assertFalse(reply.ok)
+        self.assertTrue(self.send("stop").ok)
+        self.apply.assert_not_called()
+
     def test_tuning_reset_and_verified_rollback_on_close(self):
         choice = rt.deathtrap.Tuning(100,50,12)
         default = rt.deathtrap.DEFAULT

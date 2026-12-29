@@ -241,6 +241,13 @@ class AlertTests(unittest.TestCase):
             self.assertFalse(self.poll(status, 8))
         self.assertFalse(self.poll(_SOLO, 240))
 
+    def test_deathtrap_failure_preserves_other_module_alerts(self):
+        message = "2 giocatori in partita. Controlla in F8 • Deathtrap, Quinto posto"
+        self.assertIn("Partita avviata", self.poll(message)[0])
+        notice = self.poll(message, 20)[0]
+        self.assertIn("Deathtrap", notice)
+        self.assertIn("Quinto posto", notice)
+
     def test_unavailable_party_teleport_is_identified(self):
         message = "Solo l’host in partita. Controlla in F8 • Teleport per tutti"
         self.assertIn("Partita avviata", self.poll(message)[0])

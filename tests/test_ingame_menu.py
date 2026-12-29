@@ -6,6 +6,7 @@ import unittest
 from unittest.mock import Mock,call,patch
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"app"))
+from deathtrap import Tuning
 from ingame import menu as ui
 from ingame.runtime import Reply
 from admin_console import SUGGESTIONS
@@ -301,7 +302,7 @@ class NativeMenuTests(unittest.TestCase):
         self.assertIn("dal blu in su",page.tips[0])
         self.assertIn("Bottino casuale extra",page.tips[0])
         self.assertEqual(page.buttons[:3],("Nemici e bottino ×2  ·  OFF","Raduno con un giocatore  ·  OFF",
-                                           "Deathtrap ×100  ·  OFF"))
+                                           "Deathtrap  ·  OFF"))
         self.click("Nemici e bottino")
         self.request.assert_called_once_with("farm",ui.FarmSettings(2,2,True,True,True))
         self.assertEqual(self.m.awaiting,"farm")
@@ -357,17 +358,17 @@ class NativeMenuTests(unittest.TestCase):
         self.request.assert_called_with("stop",None)
 
     def test_robot_switch_uses_actual_preset_and_returns_to_main(self):
-        for current in (None,ui.Tuning(),ui.Tuning(100,100,15)):
+        for current in (None,Tuning(),Tuning(100,100,15)):
             page = self.start(robot=current)
-            self.assertEqual(page.buttons[2],"Deathtrap ×100  ·  OFF")
+            self.assertEqual(page.buttons[2],"Deathtrap  ·  OFF")
             self.click("Deathtrap")
-            self.request.assert_called_once_with("robot",ui.Tuning(100,100,10))
-            page = self.display(self.answer("robot",robot=ui.Tuning(100,100,10)))
-            self.assertEqual(page.buttons[2],"Deathtrap ×100  ·  ON")
+            self.request.assert_called_once_with("robot",Tuning(2,3,13))
+            page = self.display(self.answer("robot",robot=Tuning(2,3,13)))
+            self.assertEqual(page.buttons[2],"Deathtrap  ·  ON")
             self.click("Deathtrap")
             self.request.assert_called_with("robot",None)
-            page = self.display(self.answer("robot",robot=ui.Tuning()))
-            self.assertEqual(page.buttons[2],"Deathtrap ×100  ·  OFF")
+            page = self.display(self.answer("robot",robot=Tuning()))
+            self.assertEqual(page.buttons[2],"Deathtrap  ·  OFF")
 
     def test_related_commands_share_movement_and_mission_pages(self):
         self.start()

@@ -246,8 +246,9 @@ class Server:
         label(right, "Host permanente · Nemici e bottino ×2 fissi · "
                      "Secondarie in dialogo · 4 ospiti + host separato",
               gap=10, width=400)
-        label(right, "Salta dialoghi OFF all’avvio · F8 → 5 → 5\n"
-                     "Grado Duro +100% ON all’avvio · F8 → 5 → 2 → 5\n"
+        label(right, "Deathtrap · danni ×3 · salute ×2 · volo ×1,3\n"
+                     "Salta dialoghi OFF · F8 → 5 → 5\n"
+                     "Grado Duro +100% ON · F8 → 5 → 2 → 5\n"
                      "Con ospiti si attivano Raduno e Viaggio con E.",
               gap=7, width=400)
         label(right, "Chat solo comandi · Voce silenziata · Aiuto !tp", 15, GOLD, True, 11, 400)

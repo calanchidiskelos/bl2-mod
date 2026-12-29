@@ -6,13 +6,16 @@ import unittest
 from unittest.mock import Mock, patch
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"app"))
+import deathtrap
 from ingame import runtime, server_mode as mode
 
 
 SAVE = "a"*64
 STAMP = (101,102,103,104)
-SOLO_PLAN = ("hosting","commands_only","voice_muted","fifth","farm","missions","party_tp","rank50")
+ROBOT = deathtrap.Tuning(2,3,13)
+SOLO_PLAN = ("hosting","commands_only","voice_muted","fifth","farm","missions","party_tp","rank50","robot")
 COOP_PLAN = (*SOLO_PLAN,"exit_key")
+PAYLOADS = {"farm":mode._FARM, "robot":ROBOT}
 
 
 class PerformanceContextTests(unittest.TestCase):
@@ -153,7 +156,8 @@ class SaveExitTests(unittest.TestCase):
         self.mode.expected = mode.server_frontend.character(self.pc)
         # A character paired in normal mode can be playing on TVHM.
         self.client.expected.return_value = self.mode.paired = mode.server_frontend._digest(self.save,7,0)
-        self.mode.last = runtime.Reply("tick",True,"",role="solo",**dict.fromkeys(SOLO_PLAN,True))
+        self.mode.last = runtime.Reply("tick",True,"",role="solo",
+                                       **{**dict.fromkeys(SOLO_PLAN,True),"robot":ROBOT})
         self.mode.todo = ["exit_key"]
         self.mode.front = Mock()
 
@@ -375,7 +379,7 @@ class HostPresetTests(unittest.TestCase):
         self.front.launch.assert_not_called()
         self.assertEqual(self.mode.problem,"Rete non confermata")
 
-    def coop(self):
+    def coop(self, robot=None, robot_ok=True):
         self.start()
         self.world.NetMode = 2
         self.world.Game.NumPlayers = 2
@@ -384,8 +388,8 @@ class HostPresetTests(unittest.TestCase):
         for action in COOP_PLAN:
             self.tick()
             self.assertEqual(self.mode.pending, action)
-            flags[action] = True
-            self.mode.reply(runtime.Reply(action, True, "", role="host", **flags))
+            flags[action] = robot if action == "robot" else True
+            self.mode.reply(runtime.Reply(action, action != "robot" or robot_ok, "", role="host", **flags))
         self.tick()
         self.runtime.request.reset_mock()
         return flags
@@ -587,7 +591,7 @@ class HostPresetTests(unittest.TestCase):
             rt.close(2.)
 
     def test_map_reset_while_hosting_restores_only_missing_toggles_in_order(self):
-        self.coop()
+        self.coop(robot=ROBOT)
         self.reset_tick()  # The worker may stop before the SDK sees travel.
         self.tick()
         self.world.PreparingLevelNames = ["Ash_P"]
@@ -604,9 +608,9 @@ class HostPresetTests(unittest.TestCase):
             if action == "fifth":
                 continue
             self.tick()
-            self.runtime.request.assert_called_with(action, mode._FARM if action=="farm" else True,
+            self.runtime.request.assert_called_with(action, PAYLOADS.get(action, True),
                                                     server_session=STAMP)
-            flags[action] = True
+            flags[action] = ROBOT if action == "robot" else True
             self.mode.reply(runtime.Reply(action, True, "", role="host", **flags))
         self.tick()
         self.assertTrue(self.client.publish.call_args.args[0].startswith("Mod ripristinate dopo il cambio mappa. "))
@@ -700,7 +704,7 @@ class HostPresetTests(unittest.TestCase):
         self.tick(3)
         self.assertFalse(self.mode.last.rank50)
         self.runtime.request.assert_not_called()
-        self.assertEqual(self.mode.enabled,set(COOP_PLAN)-{"rank50"})
+        self.assertEqual(self.mode.enabled,set(COOP_PLAN)-{"rank50","robot"})
         self.assertIn("Bonus Grado Duro +100%",self.client.publish.call_args.args[0])
         self.assertIn("rank50",mode.Session(self.runtime,Mock(),self.client).todo)
         flags["rank50"] = True
@@ -722,6 +726,105 @@ class HostPresetTests(unittest.TestCase):
         self.tick(10)
         self.runtime.request.assert_called_once()
 
+    def test_robot_rechecks_once_even_with_stale_target_in_cache_after_travel(self):
+        flags = self.coop(robot=ROBOT)
+        self.assertIn("robot",self.mode.enabled)
+        self.pc.Pawn = Obj(bDeleteMe=False, Class=Obj(Name="WillowPlayerPawn"))
+        self.tick(10)
+        self.change_zone()
+        self.tick()
+        self.tick(3,idle=False)
+        self.tick()
+        self.runtime.request.assert_not_called()
+        self.tick(2)
+        self.runtime.request.assert_called_once_with("robot",ROBOT,server_session=STAMP)
+        self.mode.reply(runtime.Reply("robot",True,"",role="host",**flags))
+        self.tick()
+        self.tick(20)
+        self.runtime.request.assert_called_once()
+
+    def test_robot_manual_tuning_and_disable_cancel_automatic_recovery(self):
+        flags = self.coop(robot=ROBOT)
+        for index,tuning in enumerate((deathtrap.Tuning(3,2,15),deathtrap.DEFAULT)):
+            flags["robot"] = tuning
+            self.mode.reply(runtime.Reply("robot",True,"",role="host",**flags))
+            self.change_zone("Map%d_P"%index)
+            self.tick()
+            self.tick(2)
+            self.assertNotIn("robot",self.mode.enabled)
+            self.assertIn("Deathtrap",self.client.publish.call_args.args[0])
+        self.runtime.request.assert_not_called()
+
+    def test_robot_failure_does_not_block_other_mods_but_stays_visible(self):
+        self.coop(robot_ok=False)
+        self.tick(5)
+        self.assertIn("Deathtrap",self.client.publish.call_args.args[0])
+        self.assertTrue(self.mode.last.exit_key)
+        self.assertNotIn("robot",self.mode.enabled)
+        self.assertFalse(self.mode.problem)
+        self.runtime.request.assert_not_called()
+
+    def guest_gaige(self):
+        self.members[0] = self.pc.PlayerReplicationInfo
+        self.members[0].bIsSaving = False
+        guest = self.members[1]
+        guest._get_address = lambda:207
+        guest.bSaveGameLoaded = True
+        guest.Owner = Obj(Class=Obj(Name="WillowPlayerController"),WorldInfo=self.world,
+                          PlayerReplicationInfo=guest,bDeleteMe=False,
+                          CharacterClass=Obj(Class=Obj(Name="PlayerClassDefinition"),
+                                             _path_name=lambda:mode.solo_bl2._GAIGE))
+        return guest
+
+    def test_without_gaige_wait_for_new_loaded_guest_and_recheck_only_once(self):
+        flags = self.coop()
+        self.assertTrue(self.mode.last.exit_key)
+        self.assertIn("Mod del gruppo attive",self.client.publish.call_args.args[0])
+        guest = self.guest_gaige()
+        for obj,key,bad in ((guest,"bSaveGameLoaded",False),(guest.Owner,"bDeleteMe",True),
+                            (guest.Owner,"WorldInfo",None),(guest.Owner,"PlayerReplicationInfo",None),
+                            (self.pc.PlayerReplicationInfo,"bGFxMenuOpen",True),
+                            (self.world.Game,"NumPendingPlayers",1)):
+            with self.subTest(key=key),patch.object(obj,key,bad,create=True):
+                self.tick(3)
+                self.runtime.request.assert_not_called()
+        self.tick(3)
+        self.runtime.request.assert_called_once_with("robot",ROBOT,server_session=STAMP)
+        # A disagreement with the worker must not cause a busy retry loop.
+        self.mode.reply(runtime.Reply("robot",True,"",role="host",**flags))
+        self.tick(3)
+        self.tick(10)
+        self.runtime.request.assert_called_once()
+        guest._get_address = lambda:208
+        # A status inspection may already carry the target. Revalidate this guest.
+        flags["robot"] = ROBOT
+        self.mode.reply(runtime.Reply("status",True,"",role="host",**flags))
+        self.tick(3)
+        self.assertEqual(self.runtime.request.call_count,2)
+        self.mode.reply(runtime.Reply("robot",True,"",role="host",**flags))
+        self.tick(3)
+        self.assertIn("robot",self.mode.enabled)
+        self.assertIn("Mod del gruppo attive",self.client.publish.call_args.args[0])
+
+    def test_manual_robot_off_while_waiting_prevents_later_guest_activation(self):
+        flags = self.coop()
+        flags["robot"] = deathtrap.DEFAULT
+        self.mode.reply(runtime.Reply("robot",True,"",role="host",**flags))
+        self.guest_gaige()
+        self.tick(3)
+        self.change_zone()
+        self.tick()
+        self.tick(2)
+        self.runtime.request.assert_not_called()
+
+    def test_late_gaige_cannot_bypass_monitor_pairing(self):
+        self.coop()
+        self.guest_gaige()
+        self.client.expected.return_value = "b"*64
+        self.tick(3)
+        self.assertEqual(self.mode.problem,mode._LOST)
+        self.runtime.request.assert_not_called()
+
     def test_missing_chat_does_not_block_guest_travel_or_loop_on_new_map(self):
         self.start()
         self.world.NetMode = 2
@@ -732,7 +835,7 @@ class HostPresetTests(unittest.TestCase):
             self.tick()
             self.assertEqual(self.mode.pending,action)
             ok = action not in ("party_tp","commands_only")
-            flags[action] = ok
+            flags[action] = None if action == "robot" else ok
             self.mode.reply(runtime.Reply(action,ok,"" if ok else "Chat di BL2 non disponibile.",
                                           role="host",**flags))
         self.tick()
@@ -1339,19 +1442,21 @@ class HostPresetTests(unittest.TestCase):
         self.tick()
         self.runtime.request.assert_called_once()
 
-    def test_default_preset_enables_rank50_leaves_robot_and_dialog_skip_off_and_delays_coop_travel(self):
+    def test_default_preset_enables_rank50_and_robot_leaves_dialog_skip_off_and_delays_coop_travel(self):
         self.start()
-        flags = {}
+        flags = {"robot":deathtrap.DEFAULT}
         for action in SOLO_PLAN:
             self.tick()
-            self.runtime.request.assert_called_with(action, mode._FARM if action=="farm" else True,
+            self.runtime.request.assert_called_with(action, PAYLOADS.get(action, True),
                                                     server_session=STAMP)
             self.tick()
-            flags[action] = True
+            flags[action] = ROBOT if action == "robot" else True
             self.mode.reply(runtime.Reply(action,True,"",role="solo",**flags))
         self.tick()
         self.assertEqual(self.runtime.request.call_count,len(SOLO_PLAN))
         self.assertTrue(self.mode.last.rank50)
+        self.assertEqual(self.mode.last.robot,ROBOT)
+        self.assertFalse(self.mode.last.dialog_skip)
         self.assertIn("Mod attive.", self.client.publish.call_args.args[0])
         self.world.NetMode = 2
         self.world.Game.NumPlayers = 5
@@ -1381,7 +1486,7 @@ class HostPresetTests(unittest.TestCase):
         flags = {}
         for action in SOLO_PLAN:
             self.tick()
-            flags[action] = True
+            flags[action] = ROBOT if action == "robot" else True
             self.mode.reply(runtime.Reply(action,True,"",role="solo",**flags))
         self.tick()
         self.runtime.request.reset_mock()

@@ -234,10 +234,11 @@ class _Session:
         tuning = Tuning(round(raw[0]/10),round(raw[1]/4.5),round(raw[2]/120))
         _require(tuning.values() == raw, "Valori inattesi. Nessuna modifica applicata.")
         token = sha256(struct.pack("<8I3f",self.pid,self.base,pc,pawn,world,gaige,dt,values,*raw)).hexdigest()
+        definition = self.pid,self.base,dt,values
         _require(authority(self) == (pc,pawn,world) and _gaige_owner(self,(pc,pawn,world)) == gaige,
                  "Squadra cambiata. Riapri il menu con F8.")
         if gaige != pc:
-            return State(tuning,"Host · Gaige nel gruppo. Valori per la prossima evocazione.",token), locations
+            return State(tuning,"Host · Gaige nel gruppo. Valori per la prossima evocazione.",token,definition), locations
         note = "Gaige collegata. Valori per la prossima evocazione."
         try:
             ability = self._uint(pawn+0xCB8)
@@ -251,7 +252,7 @@ class _Session:
                         note = f"Volo sul robot attivo {speed:.0f}. Modifiche dalla prossima evocazione."
         except PatchError:
             pass
-        return State(tuning,note,token), locations
+        return State(tuning,note,token,definition), locations
 
     def collision(self):
         player = authority(self)
@@ -372,6 +373,9 @@ def character(s,pc):
     return CHARACTERS.get(_character_path(s,pc),"")
 
 
+NO_GAIGE = "Serve Gaige in partita, sul tuo personaggio o nella squadra che ospiti."
+
+
 def _gaige_owner(s,player):
     """Look up class membership on the host. Never write to another player."""
     pc,_,world = player
@@ -394,7 +398,7 @@ def _gaige_owner(s,player):
                 _require(s._object(s._uint(klass+0x20))==klass and party_size(s,player)==count
                          and s._uint(owner+0x35C)==klass and s._uint(ref+0xA4)==owner)
                 return owner
-    raise PatchError("Serve Gaige in partita, sul tuo personaggio o nella squadra che ospiti.")
+    raise PatchError(NO_GAIGE)
 
 
 def inspect(steam, disk, want_robot=True):

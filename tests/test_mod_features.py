@@ -22,6 +22,7 @@ class FeatureTests(unittest.TestCase):
             ("missions", ("Missioni in dialogo", True)),
             ("party_tp", ("Teleport per tutti", True)),
             ("rank50", ("Bonus Grado Duro +100%", True)),
+            ("robot", ("Deathtrap", True)),
             ("exit_key", ("Viaggio con E", True)),
         ]
         self.assertEqual(list(server_mode._PLAN.items()), expected)

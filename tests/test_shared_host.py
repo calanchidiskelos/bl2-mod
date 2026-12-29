@@ -11,7 +11,7 @@ import bl2_sdk
 import party_gate
 import party_size
 import solo_bl2 as live
-from deathtrap import DEFAULT, PatchError, Tuning
+from deathtrap import DEFAULT, SERVER_TUNING, PatchError, Tuning
 
 
 HUNTERS = {
@@ -309,6 +309,31 @@ class SharedHostTests(unittest.TestCase):
                         {s.world+0x370:3},{s.gri+0x1C8:1}):
             with patch.dict(s.memory,changes),self.assertRaises(PatchError):
                 s.robot()
+
+    def test_four_gaige_guests_share_one_definition_without_compounding(self):
+        s = self.s
+        s.gaige()
+        gaige = s.memory[s.pc+0x35C]
+        s.memory.update({s.pc+0x35C:s.add("PlayerClassDefinition",HUNTERS["Maya"]),
+                         s.gri+0x1C8:5,s.gri+0x1CC:5})
+        peers = [s.guest]+[s.add("WillowPlayerReplicationInfo") for _ in range(3)]
+        for index,pri in enumerate(peers,1):
+            controller = s.add("WillowPlayerController")
+            s.memory.update({0x12000+4*index:pri,pri+0xE0:s.world,pri+0xA4:controller,
+                             controller+0x194:pri,controller+0xE0:s.world,controller+0x35C:gaige})
+        with patch.object(party_size,"_host",None):
+            party_size.authorize((s.pc,s.world,s.gri))
+            state,fields = s.robot()
+            self.assertEqual(state.tuning,DEFAULT)
+            current = s.set_robot(SERVER_TUNING,state.digest)
+            for _ in range(len(peers)):
+                peers.append(peers.pop(0))
+                s.memory.update({0x12004+4*i:p for i,p in enumerate(peers)})
+                state,shared = s.robot()
+                self.assertEqual((state.definition,shared),(current.definition,fields))
+                self.assertEqual(state.tuning.values(),(20.,13.5,1560.))
+                s.set_robot(SERVER_TUNING,state.digest)
+            self.assertEqual([c.args[0] for c in s._float_change.call_args_list],list(fields))
 
     def test_host_must_be_on_foot_with_gaige_in_team(self):
         s = self.s

@@ -1,11 +1,13 @@
 """Host preset, scoped to one monitored launch. All SDK reads are on the game thread."""
 from time import monotonic, monotonic_ns
 
+import deathtrap
 import mod_features
 import server_link
+import solo_bl2
 from . import container_loot, hosting, lobby, server_frontend
 from .menu import _FARM
-from .session_tools import active_guests
+from .session_tools import active_guests, connections_ready
 from .host_scene import HostScene
 from .minimal_render import MinimalRender
 
@@ -40,6 +42,34 @@ _RESTORE_MODULE = {
     "Ripristino del menu ": "Viaggio con E",
     "Ripristino di Deathtrap ": "Deathtrap",
 }
+
+
+def _active(result, key):
+    # DEFAULT and custom Deathtrap tunings are truthy too.
+    return result.robot == deathtrap.SERVER_TUNING if key == "robot" else getattr(result, key)
+
+
+def _gaige_guests(pc, members):
+    """A hint for one worker recheck, never authorization to tune the game."""
+    world = pc.WorldInfo
+    if (not connections_ready(world, members) or pc.IsLoadingMoviePlaying()
+            or pc.PlayerReplicationInfo.bGFxMenuOpen):
+        return None
+    guests = set()
+    for pri in members:
+        if pri == pc.PlayerReplicationInfo:
+            continue
+        owner = pri.Owner
+        if (not pri.bSaveGameLoaded or owner is None or owner.Class.Name != "WillowPlayerController"
+                or owner.bDeleteMe or owner.WorldInfo != world or owner.PlayerReplicationInfo != pri):
+            return None
+        path = server_frontend._class_path(owner.CharacterClass)
+        other = getattr(owner, "PlayerClass", None)
+        if other is not None and server_frontend._class_path(other) != path:
+            return None
+        if path == solo_bl2._GAIGE:
+            guests.add(pri._get_address())
+    return frozenset(guests)
 
 
 def _restore_problem(result):
@@ -295,6 +325,8 @@ class Session:
         self.todo = list(_PLAN)
         # A successful action, not an incidental worker snapshot, records intent.
         self.enabled = set()
+        self.waiting_gaige = None
+        self.next_gaige = 0.
         self.zone = self.candidate = None
         self.ready_at = self.reset_until = 0.
         self.recheck, self.recheck_until = set(), 0.
@@ -375,9 +407,17 @@ class Session:
             self.client.presence = None
             self.candidate = None
             return
-        if action == self.pending:
+        automatic = action == self.pending
+        if action == "robot":
+            if automatic and result.ok and result.robot is None:
+                # The host can run without Gaige. Retry only on a new arrival.
+                if self.waiting_gaige is None:
+                    self.waiting_gaige = frozenset()
+            else:
+                self.waiting_gaige = None
+        if automatic:
             self.pending = ""
-            if action in self.recovering and result.ok and getattr(result, action):
+            if action in self.recovering and result.ok and _active(result, action):
                 self.restored_until = monotonic() + 6.
             if action == "hosting" and (not result.ok or not result.hosting):
                 self.problem = "Host permanente non attivo. Controlla il backup e il registro in F8."
@@ -391,7 +431,8 @@ class Session:
             self.recovering.discard(action)
             self.recheck.discard(action)
             self.detected.discard(action)
-            if self.attempted and result.ok and getattr(result, action) and not (
+            if self.attempted and result.ok and _active(result, action) and not (
+                    action == "robot" and not automatic or
                     action == "fifth" and self.runtime.lobby.closing is True):
                 self.enabled.add(action)
             else:
@@ -399,7 +440,7 @@ class Session:
         # Remember a reset observed within the window even if F8 stays open.
         # Only _world, after checking the host and character again, may act.
         if self.recheck and monotonic() < self.recheck_until:
-            self.detected.update(key for key in self.recheck if not getattr(result, key))
+            self.detected.update(key for key in self.recheck if not _active(result, key))
 
     def _after_travel(self, zone, now):
         """Recover once per verified map change, never on a mere pawn replacement."""
@@ -422,7 +463,9 @@ class Session:
             self.healthy_since = None
         if self.recheck and (self.detected or now < self.recheck_until):
             eligible = self.recheck if now < self.recheck_until else self.detected
-            missing = {key for key in eligible if not getattr(self.last, key)}
+            # The worker's cached tuning can outlive the map's class definition.
+            # Reinspect it once on travel, even when it still looks active.
+            missing = {key for key in eligible if key == "robot" or not _active(self.last, key)}
             self.detected.clear()
             if missing:
                 self.recovering.update(missing)
@@ -603,6 +646,18 @@ class Session:
             return "Partita in transizione. Attendo la fine del salvataggio o del viaggio."
         if self.pending and now >= self.deadline:
             return _NO_REPLY
+        if (self.waiting_gaige is not None and self.zone == zone and idle and not self.pending
+                and not self.todo and self.last.hosting and now >= self.next_gaige):
+            self.next_gaige = now + 2.
+            try:
+                guests = _gaige_guests(pc, members)
+            except Exception:
+                # A partially loaded controller must not suspend the host.
+                guests = None
+            if guests is not None:
+                if guests - self.waiting_gaige:
+                    self.todo.append("robot")
+                self.waiting_gaige = guests
         if (self.zone != zone or (self.todo and (self.todo[0] != "exit_key" or count > 1))
                 or self.detected or (self.recheck and now < self.recheck_until)):
             if self._quick:
@@ -627,11 +682,13 @@ class Session:
             return waiting
         if self.todo and not self.pending and idle:
             action = self.todo[0]
-            if self.last and getattr(self.last, action):
+            if self.last and _active(self.last, action) and not (
+                    action == "robot" and (action in self.recovering or self.waiting_gaige is not None)):
                 self.recovering.discard(action)
                 self.todo.pop(0)
             elif action != "exit_key" or count > 1:
-                if self.runtime.request(action, _PLAN[action][1], server_session=stamp):
+                value = deathtrap.SERVER_TUNING if action == "robot" else _PLAN[action][1]
+                if self.runtime.request(action, value, server_session=stamp):
                     self.pending = self.todo.pop(0)
                     self.deadline = now+45
         if self.pending == "repair_farm":
@@ -644,7 +701,8 @@ class Session:
             return _LOST
         self._partial_farm(pc, members, previous, idle, now)
         off = [name for key, (name, _) in _PLAN.items()
-               if (key != "exit_key" or count > 1) and not getattr(self.last, key)]
+               if (key != "exit_key" or count > 1)
+               and (key != "robot" or self.waiting_gaige is None) and not _active(self.last, key)]
         if self.backup_failed:
             off.insert(0, hosting.BACKUP_FAILURE)
         if count > 1 and not self.last.gate:

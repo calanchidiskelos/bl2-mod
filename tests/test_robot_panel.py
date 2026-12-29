@@ -24,7 +24,7 @@ class ProposalTests(unittest.TestCase):
             panel.update_robot(State(DEFAULT, ""))
         for mode in ("live", "file"):
             panel.robot_mode = mode
-            self.assertEqual(panel.tuning, Tuning(100, 100, 10))
+            self.assertEqual(panel.tuning, Tuning(2, 3, 13))
             self.assertEqual(panel._current(), DEFAULT)
         panel.request_tuning.assert_not_called()
 
@@ -38,7 +38,7 @@ class ProposalTests(unittest.TestCase):
         self.assertEqual(panel.tuning, Tuning(50, 20, 13))
         panel._choose_mode("file")
         panel.update_robot(State(DEFAULT, ""))
-        self.assertEqual(panel.tuning, Tuning(100, 100, 10))
+        self.assertEqual(panel.tuning, Tuning(2, 3, 13))
         panel.request_tuning.assert_not_called()
 
     def test_discard_stays_at_stock(self):

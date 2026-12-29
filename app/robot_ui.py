@@ -24,7 +24,7 @@ class RobotPanel:
         self.robot_file = self.robot_live = None
         self.confirming = False
         # This is an editable proposal only. The original game's values stay at ×1.
-        self._drafts = dict.fromkeys(("live", "file"), deathtrap.Tuning(100, 100, 10))
+        self._drafts = dict.fromkeys(("live", "file"), deathtrap.SERVER_TUNING)
         self._first_read = set(self._drafts)
         self._edited = set()
         self._rails = {}
