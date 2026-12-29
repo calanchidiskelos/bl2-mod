@@ -631,6 +631,42 @@ def _restore_scale(s,change):
     change.switch(s,True)
 
 
+def _vendor_candidates(s,world,level):
+    """Optional hints from Guard.scan's existing snapshot, never permission to edit a shop."""
+    kind = "WillowVendingMachine"
+    if (not world or not level or not getattr(s,"_bl2_rows",None)
+            or kind not in (getattr(s,"_bl2_types",None) or {})):
+        return ()
+    found = []
+    try:
+        if (s._uint(world+0x420)!=level or s._uint(world+0x418)
+                or s._class(level)!="Level" or s._object(s._uint(level+0x20))!=level):
+            return ()
+        name = objects.path(s,level)
+        if name.startswith("Loader.") or not re.fullmatch(r"[A-Za-z0-9_]+\.TheWorld\.PersistentLevel",name):
+            return ()
+        prefix = name.replace(".TheWorld.",".TheWorld:")+"."+kind+"_"
+        for ptr in objects.instances(s,kind):
+            try:
+                if (not 0x10000<=ptr<=0xFFFFFFFF or ptr%4 or s._uint(ptr+0x28)!=level
+                        or s._uint(ptr+0xE0)!=world or s._uint(ptr+0xB8)&0x10):
+                    continue
+                path = objects.path(s,ptr)
+                if (not path.startswith(prefix) or not path[len(prefix):].isdigit()
+                        or any(ptr==p or path==n for p,n in found)):
+                    continue
+                found.append((ptr,path))
+                if len(found)==64:
+                    break
+            except standard_money._ERRORS:
+                continue
+        if s._uint(world+0x420)!=level or s._uint(world+0x418):
+            return ()
+    except standard_money._ERRORS:
+        return ()
+    return tuple(found)
+
+
 class GearPools:
     def __init__(self, *, fixed=False):
         self._fixed = fixed
@@ -641,6 +677,7 @@ class GearPools:
     def _clear(self):
         self._owner = self._folder = self._player = None
         self._guard = None
+        self._vendor_candidates = ()
         self._changed = []
         self._mix = []
         self._launchers = []
@@ -782,6 +819,7 @@ class GearPools:
                     owner, player = _process(s), live.authority(s)
                     lockers = {}
                     guard = mission_loot.Guard.scan(s,player[2])
+                    vendors = _vendor_candidates(s,player[2],guard.level) if blue else ()
                     changes = plan(s, quantity, blue, lockers,guard)
                     launchers = _launcher_changes(s,lockers,guard,fixed=self._fixed) if blue else ()
                     # The verified enemy lists also feed the per-kill resource
@@ -834,7 +872,9 @@ class GearPools:
                         self._apply_money(s,money,player,ammo=ammo,big=big)
                     self._verify_links(s)
                     _check(live.authority(s) == player and live.party_size(s,player) == count)
-                    return self._report(s)
+                    report = self._report(s)
+                self._vendor_candidates = vendors
+                return report
             except (KeyError, *live._ERRORS) as exc:
                 if self.active and self.stop() == _RESTART:
                     return _RESTART
@@ -905,6 +945,8 @@ class GearPools:
                     pools = {c.pool.ptr:c.pool for c in self._changed}
                     verified = self._guard.verify(s,self._player[2])
                     _check(not self._fixed or verified is self._guard)
+                    if verified is not self._guard:
+                        self._vendor_candidates = ()
                     self._guard = verified
                     _check(self._guard.blocked.isdisjoint(pools))
                     self._verify_links(s)
@@ -920,6 +962,7 @@ class GearPools:
                         return self._report(s, current)
                 return self._resize(count,target)
             except (KeyError, *live._ERRORS):
+                self._vendor_candidates = ()
                 if self._travel_started(steam):
                     return "Caricamento della mappa · Bottino in attesa di verifica."
                 return self.stop()

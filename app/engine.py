@@ -136,19 +136,28 @@ class Engine:
             return (*session[2],zone[0])
         return None
 
-    def _loot_rules(self, *, vendor):
-        """Verify the same character, map and mission exclusions for both consumers."""
+    def _loot_context(self):
+        """Only expose loot data for the verified character and committed map."""
         session,zone,choice = self._farm_session,self._zone,self._choice
         loot = self._mods["loot"]
         if (session and zone and self._load_until is None and choice and choice.randomize
                 and loot.active and loot._player==session[2] and loot._guard
-                and loot._guard.level==zone[0] and (vendor or loot._money)):
+                and loot._guard.level==zone[0]):
+            return (*session[2],zone[0]),loot
+        return None
+
+    def _loot_rules(self, *, vendor):
+        context = self._loot_context()
+        if not context:
+            return None
+        identity,loot = context
+        if vendor or loot._money:
             guard = loot._guard
             blocked = guard.blocked.union(row[0] for row in guard.sources)
             names = (frozenset() if vendor else
                      frozenset(source.name for source in loot._money if source.table not in blocked))
             if vendor or names:
-                return (*session[2],zone[0]),loot._quantity,names,blocked
+                return identity,loot._quantity,names,blocked
         return None
 
     @property
@@ -160,6 +169,12 @@ class Engine:
     def vendor_rules(self):
         """Shop stock is independent of the map's enemy resource lists."""
         return self._loot_rules(vendor=True)
+
+    @property
+    def vendor_candidates(self):
+        """Address and path hints only. Each actor still needs live validation."""
+        context = self._loot_context()
+        return getattr(context[1],"_vendor_candidates",()) if context else ()
 
     @property
     def active(self):

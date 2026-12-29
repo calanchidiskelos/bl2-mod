@@ -1,18 +1,24 @@
-# BL2 Mod Server 0.10.9
+# BL2 Mod Server 0.10.10
 
 Il Monitor avvia una partita pubblica o riservata agli amici su **Borderlands 2 per Steam, Windows x64, build 9218157**. L’host occupa un posto separato e può accogliere fino a quattro ospiti. Gli ospiti entrano con il gioco normale e possono usare i comandi `!tp` in chat.
 
 ## Download per il PC host
 
-| File della [release 0.10.9](https://github.com/calanchidiskelos/bl2-mod/releases/tag/server-v0.10.9) | A cosa serve |
+| File della [release 0.10.10](https://github.com/calanchidiskelos/bl2-mod/releases/tag/server-v0.10.10) | A cosa serve |
 | --- | --- |
-| [BL2-Mod-Server-0.10.9.exe](https://github.com/calanchidiskelos/bl2-mod/releases/download/server-v0.10.9/BL2-Mod-Server-0.10.9.exe) | Installa la mod, avvia BL2 tramite Steam e monitora la partita. |
-| [Updater-Server.exe](https://github.com/calanchidiskelos/bl2-mod/releases/download/server-v0.10.9/Updater-Server.exe) | Verifica gli aggiornamenti e scarica il Monitor nella stessa cartella. |
-| [BL2-Indipendente-0.3.0.zip](https://github.com/calanchidiskelos/bl2-mod/releases/download/server-v0.10.9/BL2-Indipendente-0.3.0.zip) | Componente facoltativo con il driver nativo compatibile e la console di verifica. |
+| [BL2-Mod-Server-0.10.10.exe](https://github.com/calanchidiskelos/bl2-mod/releases/download/server-v0.10.10/BL2-Mod-Server-0.10.10.exe) | Installa la mod, avvia BL2 tramite Steam e monitora la partita. |
+| [Updater-Server.exe](https://github.com/calanchidiskelos/bl2-mod/releases/download/server-v0.10.10/Updater-Server.exe) | Verifica gli aggiornamenti e scarica il Monitor nella stessa cartella. |
+| [BL2-Indipendente-0.3.0.zip](https://github.com/calanchidiskelos/bl2-mod/releases/download/server-v0.10.10/BL2-Indipendente-0.3.0.zip) | Componente facoltativo con il driver nativo compatibile e la console di verifica. |
 
 Tieni i due EXE nella stessa cartella con i nomi originali. Se hai già un personaggio abbinato, segui la [procedura di aggiornamento](#aggiornare-il-monitor-da-github). Per una nuova installazione crea prima un salvataggio in BL2 e poi segui il [primo avvio](#primo-avvio-e-abbinamento).
 
 **Distributori** — il profilo controlla anche il primo assortimento dei tre negozi standard. Cerca armi, scudi, mod di classe e mod granata dal blu in su e un’offerta leggendaria. Se il negozio è già in uso o le tabelle non sono verificabili, conserva la merce del gioco. Le cure e le munizioni restano disponibili.
+
+## Novità della 0.10.10
+
+- **Distributori.** Al cambio mappa il Monitor recupera i negozi standard già individuati durante il caricamento del bottino. Se le tabelle tardano ad arrivare, riprova prima che qualcuno apra il negozio. Conserva gli acquisti, i riacquisti, le cure e le munizioni.
+- **Teleport.** Puoi raggiungere un compagno in movimento, in un menu o in Lotta per la vita. Il server verifica la posizione attuale al momento del salto. Cerca anche arrivi laterali sicuri quando una destinazione di mappa è occupata.
+- **Grado Duro.** Il server controlla il bonus di ricarica al cambio dell’arma principale e all’avvio della ricarica. Il controllo mantiene i bonus personali e non modifica le munizioni.
 
 ## Novità della 0.10.9
 
@@ -117,7 +123,7 @@ Se il monitor sospende il profilo dopo un ripristino incerto, controlla **F8 →
 
 ### Aggiornare il monitor da GitHub
 
-1. Scarica [Updater-Server.exe](https://github.com/calanchidiskelos/bl2-mod/releases/download/server-v0.10.9/Updater-Server.exe) una volta sul PC host. Tienilo nella stessa cartella di **BL2-Mod-Server-0.10.9.exe** e conserva i nomi originali. Se manca il monitor, puoi scaricarlo anche da una cartella vuota con il solo updater.
+1. Scarica [Updater-Server.exe](https://github.com/calanchidiskelos/bl2-mod/releases/download/server-v0.10.10/Updater-Server.exe) una volta sul PC host. Tienilo nella stessa cartella di **BL2-Mod-Server-0.10.10.exe** e conserva i nomi originali. Se manca il monitor, puoi scaricarlo anche da una cartella vuota con il solo updater.
 2. Apri **Updater-Server.exe**. Il controllo usa il profilo GitHub CLI del PC host con accesso al repository privato. Per accedere, apri un nuovo terminale sul server e usa [gh auth login](https://cli.github.com/manual/gh_auth_login) con `gh auth login --hostname github.com --web`. In alternativa seleziona **Usa token temporaneo** e inserisci sul server un token GitHub fine-grained limitato a `calanchidiskelos/bl2-mod`, con **Contents** in sola lettura. Premi **Verifica**. L’updater tiene il token in memoria per questa operazione. Evita di condividere il token o di salvarlo nella cartella del programma.
 3. Confronta la versione locale con quella disponibile. **Aggiorna** scarica il nuovo monitor accanto al precedente, verifica dimensioni e SHA-256 e conserva gli altri file. Questo passaggio si può fare anche durante una partita. Il controllo parte solo quando apri l’updater o premi **Verifica**.
 4. Premi **Apri monitor** quando l’host è solo. Se stai passando da una versione precedente, prima usa **Salva ed esci** in BL2, chiudi il gioco e il vecchio Monitor. Se necessario, conferma **Aggiorna BL2 Mod** per aggiornare anche i file della mod in Steam. Il personaggio rimane abbinato. Quando compare **BL2 Mod verificato**, premi **Avvia host**.
@@ -253,7 +259,7 @@ I tiri dipendono dalle tabelle già caricate e convalidate. Sono possibili alter
 
 **Distributori.** Con Host permanente e Nemici e bottino attivi, la mod riconosce i distributori standard in denaro di armi, munizioni e cure. Durante il rinnovo di BL2 richiede equipaggiamento dal blu in su e un oggetto del giorno leggendario della categoria del negozio. Il selettore ordinario preferisce il ramo blu nel 65% delle scelte e il viola nel 35%, se disponibili. Il colore effettivo dipende dalla generazione del gioco. Il distributore di cure può offrire scudi o mod di classe, quello di munizioni mod granata. La mod conserva quantità e formule dei prezzi del gioco. Lascia intatti munizioni, cure, potenziamenti, riacquisti, vendite già concluse e negozi a valuta speciale.
 
-La mod cambia temporaneamente le tabelle del singolo distributore durante la generazione. Quando BL2 prepara la merce prima del profilo Server, la mod controlla un distributore alla volta dopo il caricamento e verifica anche la prima apertura. Se trova equipaggiamento sotto il blu o un’offerta fuori dal catalogo leggendario, può chiedere un solo rinnovo correttivo a BL2 per quell’assortimento. Dopo il primo accesso lo stesso assortimento resta invariato fino al rinnovo del gioco. Se mancano tabelle verificate, la merce è incompleta o un giocatore sta già usando il negozio, BL2 può mantenere la merce originaria. Il registro `unrealsdk.log` riporta il numero di articoli dal blu in su e il controllo dell’offerta, separatamente per categoria.
+La mod cambia temporaneamente le tabelle del singolo distributore durante la generazione. Al cambio mappa la mod riutilizza l’indice del bottino per ritrovare anche i distributori del livello principale che BL2 ha già inizializzato. Verifica un distributore alla volta e ricontrolla alla prima apertura. Se le tabelle sono incomplete può riprovare fino a quattro volte sullo stesso assortimento intatto. Se trova equipaggiamento sotto il blu o un’offerta fuori dal catalogo leggendario, può chiedere un solo rinnovo correttivo a BL2 per quell’assortimento. Dopo il primo accesso lo stesso assortimento resta invariato fino al rinnovo del gioco. Se mancano tabelle verificate, la merce è incompleta o un giocatore sta già usando il negozio, BL2 può mantenere la merce originaria. Il registro `unrealsdk.log` riporta il numero di articoli dal blu in su e il controllo dell’offerta, separatamente per categoria.
 
 Il bottino casuale segue le tabelle disponibili per ciascuna fonte. Un oggetto di un DLC può comparire se il gioco lo prevede in una tabella condivisa. La mod non importa rarità assenti o ricompense esclusive da altre mappe. Due tabelle generali compatibili danno più peso alle mod di classe e alle reliquie. Per queste ultime usano il gruppo di reliquie blu già previsto dal gioco. Restano validi i requisiti di progressione. Il peso di un’estrazione non garantisce il rilascio.
 
@@ -282,7 +288,7 @@ Il bonus temporaneo si somma ai coefficienti che BL2 ha calcolato per le 14 cate
 
 Con i bonus personali disabilitati, la mod prova ad applicare solo il bonus temporaneo senza cambiare la preferenza del giocatore. La spesa di gettoni richiede un nuovo calcolo di BL2 per il personaggio interessato. La mod attende il completamento del caricamento o del salvataggio e usa i nuovi valori personali senza accumulare più volte il +100%. Quando si disattiva, BL2 ricalcola gli effetti dal profilo corrente.
 
-Cerca **Grado Duro** in `Binaries/Win32/Plugins/unrealsdk.log` sull’host. Il primo conteggio indica quanti giocatori hanno tutti gli effetti confermati. I conteggi di danno e ricarica indicano quante armi principali hanno il rispettivo modificatore del giocatore collegato una sola volta, sul totale delle armi verificabili per quella voce. Sono separati i casi senza arma in mano e i dati temporaneamente illeggibili. Un cambiamento persistente di questi soli conteggi compare dopo almeno due secondi. La diagnosi non forza il ricalcolo dei bonus quando cambi arma. Il registro non misura i danni sul bersaglio. La mod non scrive nei profili, non cambia la schermata Grado Duro degli ospiti e non invia loro percentuali in chat.
+Cerca **Grado Duro** in `Binaries/Win32/Plugins/unrealsdk.log` sull’host. Il primo conteggio indica quanti giocatori hanno tutti gli effetti confermati. I conteggi di danno e ricarica indicano quante armi principali hanno il rispettivo modificatore del giocatore collegato una sola volta, sul totale delle armi verificabili per quella voce. Sono separati i casi senza arma in mano e i dati temporaneamente illeggibili. Un cambiamento persistente di questi soli conteggi compare dopo almeno due secondi. Al cambio arma e alla ricarica il server controlla il collegamento della ricarica e può chiedere a BL2 di aggiornare l’effetto. Il controllo lato host non misura la durata dell’animazione sul PC ospite. Il registro non misura i danni sul bersaglio. La mod non scrive nei profili, non cambia la schermata Grado Duro degli ospiti e non invia loro percentuali in chat.
 
 ### Chat della partita
 
@@ -316,7 +322,7 @@ Fermati a piedi e scrivi nella chat normale di BL2. Ogni comando riguarda solo c
 | `!tp exit` | Mostra solo le uscite a piedi. |
 | `!tp fast` | Mostra solo le stazioni di viaggio rapido. |
 | `!tp ride` | Mostra solo i terminali dei veicoli. |
-| `!tp team` | Mostra gli altri compagni in una sola risposta. Chi è occupato appare con `(busy now)` senza numero. L’host separato è escluso. |
+| `!tp team` | Mostra gli altri compagni in una sola risposta. I compagni raggiungibili hanno un numero. Per gli altri compare il motivo dell’indisponibilità. L’host separato è escluso. |
 | `!tp 92` | Cerca terreno libero accanto al compagno indicato nell’ultimo elenco. Usa il numero che leggi accanto al nome. |
 | `!tp next` o `!tp prev` | Scorre le pagine mantenendo il filtro corrente. |
 | `!tp list 2` | Mostra la seconda pagina. Puoi indicare la pagina anche dopo un filtro, per esempio `!tp echo 2` o `!tp team 2`. |
@@ -328,7 +334,7 @@ In **!tp quest** il simbolo **~** indica un rombo senza un punto di arrivo già 
 
 Resta fermo durante il controllo. Dopo un cambio di mappa la mod distingue gli indicatori rimasti attivi da un filmato ancora in corso. La risposta indica se BL2 segnala un menu, un duello, un caricamento o un blocco dei comandi.
 
-Per raggiungere un alleato attendi che sia fermo fuori dai menu sulla stessa mappa. Se si muove richiedi di nuovo l’elenco. Per una meta di mappa rifiutata da BL2, la mod può provare una sola alternativa vicina dopo aver verificato terreno e ingombro. Tieni un’arma equipaggiata per raggiungere gli alleati o cercare un arrivo alternativo. La mod usa la funzione di prova della traiettoria per controllare il terreno senza sparare.
+Puoi chiedere `!tp team` anche mentre cammini. Per saltare, fermati a piedi e scrivi `!tp 92` se il compagno ha il numero 92. Il compagno può muoversi, fare acquisti, scambiare oggetti o essere a terra. Deve trovarsi sulla stessa mappa, a piedi e con spazio libero vicino. Il salto sposta solo te. Per una meta di mappa rifiutata da BL2, la mod può provare una sola alternativa vicina dopo aver verificato terreno e ingombro. Tieni un’arma equipaggiata per raggiungere gli alleati o cercare un arrivo alternativo. La mod usa la funzione di prova della traiettoria per controllare il terreno senza sparare.
 
 Il server usa il comando di teletrasporto del controller dell’ospite e verifica la posizione del personaggio sull’host. Nei due secondi successivi confronta anche gli aggiornamenti di movimento ricevuti dal PC ospite. Dopo almeno mezzo secondo, se due campioni recenti indicano ancora la partenza e il server vede il personaggio a più di 640 unità, può reinviare una sola volta la posizione attuale del server. Il controllo richiede lo stesso personaggio a piedi e libero vicino all’arrivo. Non ripete il salto. Senza campioni validi non può confermare cosa vede l’ospite. Il registro `Binaries/Win32/Plugins/unrealsdk.log` riporta l’esito sotto `Teleport ospiti`, senza coordinate o nomi dei giocatori.
 

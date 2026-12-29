@@ -437,3 +437,123 @@ class VendorTests(unittest.TestCase):
             self.service()
             self.assertFalse(self.guard.pending(99.))
             self.vm.ResetInventory.assert_not_called()
+
+    def test_map_snapshot_recovers_all_three_even_without_a_native_event(self):
+        with patch.object(vendors,"monotonic",return_value=1.) as clock:
+            for kind in range(3):
+                self.loaded(kind)
+                vm = self.vm
+                vm.path = f"Cove_P.TheWorld:PersistentLevel.WillowVendingMachine_{kind}"
+                self.sdk.find_object = Mock(return_value=vm)
+                index = self.rules[0],((id(vm),vm.path),)
+                self.guard.observe(index)
+                clock.return_value += 1
+                self.assertIn("leggendaria",self.service())
+                self.sdk.find_object.assert_called_once_with("WillowGame.WillowVendingMachine",vm.path)
+                self.guard.observe(index)
+                self.assertFalse(self.guard.pending(1000.))
+                self.open_shop()
+                vm.ResetInventory.assert_called_once()
+                self.assertEqual(vendors._inventory(vm,kind)[1:],(0,9))
+                self.original()
+
+    def test_warmup_retries_missing_pools_without_consuming_or_repeating_a_refresh(self):
+        for kind in range(3):
+            with self.subTest(kind=kind),patch.object(vendors,"monotonic",return_value=1.) as clock:
+                self.guard = vendors.Vendors()
+                self.loaded(kind)
+                with patch.object(self.choose,"side_effect",lambda *args,**kwargs:None):
+                    self.begin()
+                    self.guard.end()
+                    self.assertTrue(self.guard.pending(1.))
+                    self.service()
+                    self.original()
+                    self.vm.ResetInventory.assert_not_called()
+                    self.assertNotIn(id(self.vm),self.guard._visited)
+                clock.return_value += 1
+                self.service()
+                self.open_shop()
+                self.vm.ResetInventory.assert_called_once()
+                self.assertFalse(self.guard.pending(10.))
+                self.original()
+
+    def test_pending_stock_cannot_be_rerolled_after_purchase_open_or_replacement(self):
+        for change in ("purchase","sold_last","opening","changed"):
+            with self.subTest(change=change),patch.object(vendors,"monotonic",return_value=1.) as clock:
+                self.guard = vendors.Vendors()
+                self.loaded()
+                self.early()
+                with patch.object(self.choose,"side_effect",lambda *args,**kwargs:None):
+                    self.service()
+                    if change=="opening":
+                        self.open_shop()
+                    if change=="changed":
+                        self.vm.ShopInventory[0] = Actor("WillowShield",RarityLevel=1)
+                    if change=="sold_last":
+                        self.vm.ShopInventory[6:8] = [None,None]
+                    if change=="purchase":
+                        self.guard.purchased(self.vm,self.sdk)
+                clock.return_value += 1
+                self.service()
+                self.open_shop()
+                self.vm.ResetInventory.assert_not_called()
+
+    def test_late_tables_stop_after_bounded_retries_and_still_allow_first_use(self):
+        self.loaded()
+        with patch.object(vendors,"monotonic",return_value=1.) as clock:
+            self.early()
+            with patch.object(self.sdk,"construct_object",side_effect=RuntimeError) as failed:
+                for _ in range(12):
+                    self.service()
+                    clock.return_value += 1
+            self.assertEqual(failed.call_count,5)
+            self.assertFalse(self.guard.pending(100.))
+            self.vm.ResetInventory.assert_not_called()
+            self.open_shop()
+            self.vm.ResetInventory.assert_called_once()
+
+    def test_unrelated_menu_is_not_a_purchase_and_active_shop_is_protected(self):
+        self.loaded()
+        self.early()
+        pri = self.pc.PlayerReplicationInfo
+        pri.bGFxMenuOpen = 1
+        self.pc.bIsShopping = self.pc.bUsingVendingMachine = False
+        self.pc.ActiveShop = self.vm
+        self.service()
+        self.vm.ResetInventory.assert_not_called()
+        self.pc.ActiveShop = None
+        user = self.user.Controller
+        self.guard.opening(self.vm,user,lambda:self.pc,self.sdk,self.rules)
+        self.vm.ResetInventory.assert_called_once()
+
+    def test_ref_reuse_and_map_change_do_not_hide_first_check(self):
+        self.loaded()
+        self.early()
+        old = self.vm
+        self.loaded()
+        self.vm._get_address = old._get_address
+        self.early()
+        self.assertIn("7/7",self.service())
+        old.ResetInventory.assert_not_called()
+        self.vm.ResetInventory.assert_called_once()
+        self.loaded()
+        self.world.CommittedPersistentLevel = Actor()
+        self.rules = ((*self.rules[0][:3],id(self.world.CommittedPersistentLevel)),*self.rules[1:])
+        self.assertIn("7/7",self.open_shop())
+
+    def test_index_cannot_authorize_a_stale_path_address_or_purchase(self):
+        for failure in ("path","address","purchase","world"):
+            with self.subTest(failure=failure):
+                self.guard = vendors.Vendors()
+                self.loaded()
+                vm = self.vm
+                vm.path = "Cove_P.TheWorld:PersistentLevel.WillowVendingMachine_0"
+                self.sdk.find_object = Mock(return_value=vm)
+                if failure=="purchase":
+                    self.guard.purchased(vm,self.sdk)
+                if failure=="world":
+                    vm.WorldInfo = Actor()
+                key = id(vm)+int(failure=="address")
+                self.guard.observe((self.rules[0],((key,vm.path+("1" if failure=="path" else "")),)))
+                self.service()
+                vm.ResetInventory.assert_not_called()

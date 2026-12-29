@@ -88,10 +88,10 @@ class DriverInventoryTests(unittest.TestCase):
         rows = diagnostic.inventory()
         self.assertIsInstance(rows, tuple)
         self.assertEqual(rows, diagnostic.inventory())
-        self.assertEqual(len(rows), 64)
-        self.assertEqual(len(set(rows)), 64)
-        self.assertEqual(len({name for name, _, _ in rows}), 54)
-        self.assertEqual(Counter(p for _, p, _ in rows), {"PRE": 37, "POST": 17, "POST_UNCONDITIONAL": 10})
+        self.assertEqual(len(rows), 68)
+        self.assertEqual(len(set(rows)), 68)
+        self.assertEqual(len({name for name, _, _ in rows}), 58)
+        self.assertEqual(Counter(p for _, p, _ in rows), {"PRE": 40, "POST": 18, "POST_UNCONDITIONAL": 10})
         self.assertTrue(all(type(name) is str and ":" in name and ident.startswith("bl2_mod.")
                             for name, _, ident in rows))
         self.assertEqual({(n, p) for n, p, _ in rows if n.startswith((_LIST, _TITLE))}, {
@@ -126,7 +126,7 @@ class DriverInventoryTests(unittest.TestCase):
             "WillowGame.StatusMenuExGFxMovie": "HandleMapInputKey",
             "WillowGame.FastTravelStationGFxMovie": "extActivate",
             "Engine.PlayerController": "PlayerTick ServerSay ServerTeamSay ServerMove DualServerMove",
-            "WillowGame.WillowVendingMachine": "GenerateInventory ResetInventory",
+            "WillowGame.WillowVendingMachine": "GenerateInventory ResetInventory PlayerBuyItem",
             "WillowGame.WillowInteractiveObject": "UseObject SetGameStage",
             "Engine.GameInfo": "Broadcast BroadcastTeam",
             "Engine.BroadcastHandler": "BroadcastText",
@@ -134,8 +134,9 @@ class DriverInventoryTests(unittest.TestCase):
                 "HandleBadassSkillActivation SetBadassSkillDisabled ServerSetBadassSkillDisabled "
                 "SetBadassRewardsEarned ServerSetBadassRewardsEarned ServerAwardBadassReward "
                 "ServerUnpackBadassRewardsEarned TeamMessage ServerInitClientFlags "
-                "PickupPickupable CloneAndGiveToCoopPawns GetCoopPawns ShortServerMove"),
-            "WillowGame.WillowPlayerPawn": "SetupPlayerInjuredState SetInjuredState ClearPlayerInjuredState KilledEnemy",
+                "PickupPickupable CloneAndGiveToCoopPawns GetCoopPawns ShortServerMove ServerPerformReload"),
+            "WillowGame.WillowPlayerPawn": "SetupPlayerInjuredState SetInjuredState ClearPlayerInjuredState KilledEnemy WeaponChanged",
+            "WillowGame.WillowWeapon": "TimeWeaponReload",
             "WillowGame.TextChatGFxMovie": "AddChatMessage",
             "WillowGame.WillowAIPawn": "PostBeginPlay Died TakeDamage",
             "WillowGame.WillowGameInfo": "CheckMapChangeConditions InitiateTravel TravelCountdown Killed",
@@ -147,8 +148,8 @@ class DriverInventoryTests(unittest.TestCase):
 
     def test_driver_registers_manifest_exercises_all_phases_and_releases_everything(self):
         result = diagnostic.driver_test(self.driver)
-        self.assertEqual(json.loads(json.dumps(result)), dict(handlers=64, events=54, commands=1,
-                                                               pre=37, post=17, post_unconditional=10))
+        self.assertEqual(json.loads(json.dumps(result)), dict(handlers=68, events=58, commands=1,
+                                                               pre=40, post=18, post_unconditional=10))
         self.assertEqual(tuple((n, p.name, i) for n, p, i in self.driver.watched), diagnostic.inventory())
         self.assertEqual(self.driver.invoked, [("bl2", "bl2 stato", 3)])
         self.assertEqual(self.driver.released, ["bl2"])
@@ -162,7 +163,7 @@ class DriverInventoryTests(unittest.TestCase):
 
     def test_legacy_replay_keeps_its_original_scope(self):
         result = diagnostic.self_test()
-        self.assertEqual(result["handlers"], 58)
+        self.assertEqual(result["handlers"], 62)
         self.assertEqual(result["simulated"], ["ServerSay", "ServerTeamSay", "F8", "PostBeginPlay", "TakeDamage"])
         self.assertEqual(result["preset"], list(diagnostic._PLAN))
 

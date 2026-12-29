@@ -1,6 +1,6 @@
 # Nemici e bottino
 
-Il Monitor 0.10.9 attiva la mod con il profilo dell’host. Per gestirla a mano, entra in partita in singolo o da host con uno qualsiasi dei sei personaggi e usa **F8 → Nemici e bottino ×2**. Lo stesso interruttore disattiva la mod. Gli ospiti possono giocare senza installarla.
+Il Monitor 0.10.10 attiva la mod con il profilo dell’host. Per gestirla a mano, entra in partita in singolo o da host con uno qualsiasi dei sei personaggi e usa **F8 → Nemici e bottino ×2**. Lo stesso interruttore disattiva la mod. Gli ospiti possono giocare senza installarla.
 
 ## Come funziona il moltiplicatore
 
@@ -35,7 +35,7 @@ Dopo 15 nemici resistenti senza una leggendaria extra confermata, il recupero au
 
 **Distributori.** Con Host permanente e Nemici e bottino attivi, la mod riconosce i distributori standard in denaro di armi, munizioni e cure. Durante il rinnovo di BL2 richiede equipaggiamento dal blu in su e un oggetto del giorno leggendario della categoria del negozio. Il selettore ordinario preferisce il ramo blu nel 65% delle scelte e il viola nel 35%, se disponibili. Il colore effettivo dipende dalla generazione del gioco. Il distributore di cure può offrire scudi o mod di classe, quello di munizioni mod granata. La mod conserva quantità e formule dei prezzi del gioco. Lascia intatti munizioni, cure, potenziamenti, riacquisti, vendite già concluse e negozi a valuta speciale.
 
-La mod cambia temporaneamente le tabelle del singolo distributore durante la generazione. Quando BL2 prepara la merce prima del profilo Server, la mod controlla un distributore alla volta dopo il caricamento e verifica anche la prima apertura. Se trova equipaggiamento sotto il blu o un’offerta fuori dal catalogo leggendario, può chiedere un solo rinnovo correttivo a BL2 per quell’assortimento. Dopo il primo accesso lo stesso assortimento resta invariato fino al rinnovo del gioco. Se mancano tabelle verificate, la merce è incompleta o un giocatore sta già usando il negozio, BL2 può mantenere la merce originaria. Il registro `unrealsdk.log` riporta il numero di articoli dal blu in su e il controllo dell’offerta, separatamente per categoria.
+La mod cambia temporaneamente le tabelle del singolo distributore durante la generazione. Al cambio mappa la mod riutilizza l’indice del bottino per ritrovare anche i distributori del livello principale che BL2 ha già inizializzato. Verifica un distributore alla volta e ricontrolla alla prima apertura. Se le tabelle sono incomplete può riprovare fino a quattro volte sullo stesso assortimento intatto. Se trova equipaggiamento sotto il blu o un’offerta fuori dal catalogo leggendario, può chiedere un solo rinnovo correttivo a BL2 per quell’assortimento. Dopo il primo accesso lo stesso assortimento resta invariato fino al rinnovo del gioco. Se mancano tabelle verificate, la merce è incompleta o un giocatore sta già usando il negozio, BL2 può mantenere la merce originaria. Il registro `unrealsdk.log` riporta il numero di articoli dal blu in su e il controllo dell’offerta, separatamente per categoria.
 
 ## Risorse e raccolta automatica
 

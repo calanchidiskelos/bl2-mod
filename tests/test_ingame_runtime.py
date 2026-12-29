@@ -126,8 +126,10 @@ class RuntimeTest(unittest.TestCase):
     def test_vendor_snapshot_is_replaced_on_map_change_and_revoked_for_guest(self):
         self.host()
         self.core.farm_active = True
+        self.core.vendor_candidates = ((10,"Map.TheWorld:PersistentLevel.WillowVendingMachine_0"),)
         self.core.enemy_drop_rules = ((1,2,3,4),2,frozenset({"money"}),frozenset({5}))
         self.send("status")
+        self.assertEqual(self.app.vendor_index,((1,2,3,4),self.core.vendor_candidates))
         with patch.object(self.app,"_hosting",SimpleNamespace(waiting_until=0)):
             self.assertIs(self.app.vendor_rules(),self.core.enemy_drop_rules)
         self.core.enemy_drop_rules = None
@@ -139,6 +141,7 @@ class RuntimeTest(unittest.TestCase):
         self.info.return_value = ("guest","Maya")
         self.send("status")
         self.assertIsNone(self.app._vendor_rules)
+        self.assertIsNone(self.app.vendor_index)
 
     def test_monitor_diagnostics_order_and_inactive_enemies(self):
         self.assertEqual(self.app.diagnostics(),(0,)*6)
@@ -660,8 +663,15 @@ class RuntimeTest(unittest.TestCase):
         self.addCleanup(self.app.close,2)
         self.assertTrue(self.send("party_tp",True).party_tp)
 
-    def guest_scan(self):
-        self.assertTrue(self.app.guest_command(self.get_pc,self.sender,"!tp list"))
+    def test_team_roster_is_independent_of_map_scan(self):
+        self.guest_chat()
+        job,points = self.guest_scan("! tp team")
+        self.assertEqual(job.action,"team")
+        self.assertEqual(points,())
+        self.scan.assert_not_called()
+
+    def guest_scan(self,text="!tp list"):
+        self.assertTrue(self.app.guest_command(self.get_pc,self.sender,text))
         until = monotonic()+2
         while monotonic()<until:
             with self.app._lock:

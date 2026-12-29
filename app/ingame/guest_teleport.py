@@ -159,7 +159,12 @@ class _Blocked(Exception):
 
 @dataclass(frozen=True)
 class _Ally:
+    """A chat choice identifies a person, never a saved destination."""
     identity: tuple
+
+
+@dataclass(frozen=True)
+class _AllyLocation(_Ally):
     position: tuple
     size: tuple
 
@@ -207,6 +212,8 @@ def _parse(text):
     if (type(text) is str and len(text)<=32 and text.isascii()
             and text.replace("\t"," ").isprintable()):
         token = " ".join(text.split()).lower()
+        if token.startswith("! tp"):
+            token = "!"+token[2:]
         if token.startswith("!") and token[1:] in _LOCAL+_INFO:
             return token[1:]
         match = _COMMAND.fullmatch(token)
@@ -240,9 +247,10 @@ def _check(pc,owner,session,*,info=False):
         raise _Blocked("saving")
     if pri.InjuredState or pri.InjuredDeadState:
         raise _Blocked("injured")
-    if owner.TradeManager is not None:
+    if owner.TradeManager is not None or getattr(owner,"bIsTrading",False):
         raise _Blocked("trade")
-    if pri.bGFxMenuOpen:
+    if (pri.bGFxMenuOpen or getattr(owner,"bIsShopping",False)
+            or getattr(owner,"bUsingVendingMachine",False) or getattr(owner,"ActiveShop",None) is not None):
         raise _Blocked("menu")
     if owner.Pawn is not None and owner.Pawn.Class.Name!="WillowPlayerPawn":
         raise _Blocked("foot")
@@ -329,29 +337,46 @@ def _walking(pawn):
 
 
 def _ally(pc,owner,pri):
-    """No SDK objects, player names or list indexes survive as authorization."""
+    """Read the current anchor. Only the sender needs to stand still with controls free."""
     try:
         target = pri.Owner
         if (pri==owner.PlayerReplicationInfo or target==owner or pri.Class.Name!="WillowPlayerReplicationInfo"
-                or not pri.bSaveGameLoaded or pri.bIsSaving or pri.bGFxMenuOpen
-                or pri.InjuredState or pri.InjuredDeadState or target.bReturningToMenu
-                or target.TradeManager is not None or target.PlayerReplicationInfo!=pri
+                or not pri.bSaveGameLoaded or target.bReturningToMenu or target.PlayerReplicationInfo!=pri
                 or target.Class.Name!="WillowPlayerController" or target.WorldInfo!=pc.WorldInfo
                 or target.bDeleteMe or (target==pc)!=(pri==pc.PlayerReplicationInfo)):
-            return
+            return None,"unavailable"
+        if pri.bIsSaving:
+            return None,"saving"
+        # The target's UI and transactions are untouched. Only the sender
+        # must leave their own trade or vending machine before a jump.
         pawn = target.Pawn
         if (pawn is None or pawn==owner.Pawn or pawn.Class.Name!="WillowPlayerPawn" or pawn.bDeleteMe
                 or pawn.Controller!=target or pawn.PlayerReplicationInfo!=pri
-                or pawn.WorldInfo!=pc.WorldInfo or pawn.InjuredState or respawning(target,pawn)
-                or not pawn.GetHealth()>0):
-            return
+                or pawn.WorldInfo!=pc.WorldInfo):
+            return None,"no position"
+        # respawning() also covers live downed players and a possibly stale
+        # PRI.InjuredState. Neither moves with us. Never anchor on a dead body.
+        if (pri.InjuredDeadState or getattr(pawn,"InjuredDeadState",0)
+                or getattr(target,"bIsInHolding",False) or getattr(pawn,"bAwaitingInjuredRespawn",False)
+                or getattr(pawn,"bAwaitingRespawn",False) or getattr(pawn,"bIsAwaitingRespawn",False)):
+            return None,"respawning"
+        health = pawn.GetHealth()
+        if (pawn.InjuredState not in (0,1,2) or not 0<=health<float("inf")
+                or health==0 and pawn.InjuredState==0):
+            return None,"unavailable"
+        physics = pawn.Physics
+        physics = getattr(physics,"value",physics)
+        if isinstance(physics,bool) or physics!=1 or getattr(pawn,"DrivenVehicle",None) is not None:
+            return None,"not on foot"
         identity = tuple(map(lobby._addr,(pri,target,pawn)))
-        position,size = _xyz(pawn.Location),_walking(pawn)
-        if all(identity) and size and teleport._vector(position):
-            return _Ally(identity,position,size)
+        position = _xyz(pawn.Location)
+        height,radius = pawn.GetCollisionHeight(),pawn.GetCollisionRadius()
+        if all(identity) and 35<=height<=140 and 20<=radius<=70 and teleport._vector(position):
+            return _AllyLocation(identity,position,(height,radius)),None
+        return None,"no position"
     except Exception:
-        # A departing or partially loaded teammate must not hide map destinations.
-        return
+        # A departing or partially loaded teammate must not hide other players.
+        return None,"unavailable"
 
 
 def _separate_host(pc,pri):
@@ -368,18 +393,20 @@ def _allies(pc,owner):
         host = pri==pc.PlayerReplicationInfo
         if not host:
             number += 1
-        token = _ally(pc,owner,pri)
+        live,reason = _ally(pc,owner,pri)
         name = getattr(pri,"PlayerName","")
         clean = "".join(c for c in name[:64] if c.isalnum() or c in " ._-").strip()[:16] if type(name) is str else ""
-        yield (91 if host else number), ("Host "+clean if host else clean or "Teammate").strip(), token
+        label = ("Host "+clean if host else clean or "Teammate").strip()
+        if reason:
+            label += f" ({reason})"
+        yield (91 if host else number), label, _Ally(live.identity) if live else None
 
 
 def _resolve(pc,owner,selected):
     for pri in lobby._members(pc):
         if lobby._addr(pri)==selected.identity[0] and not _separate_host(pc,pri):
-            live = _ally(pc,owner,pri)
-            if (live and live.identity==selected.identity and live.size==selected.size
-                    and dist(live.position,selected.position)<16):
+            live,_ = _ally(pc,owner,pri)
+            if live and live.identity==selected.identity:
                 return live
 
 
@@ -498,6 +525,9 @@ def _recovery_spot(pc,pawn,route,anchor,size,action):
                 if not (teleport._vector(terminal) and 100<=dist(pos,terminal)<=700
                         and abs(pos[2]-terminal[2])<=300):
                     continue
+            elif route.category in ("ride","echo") or route.turnin_actor:
+                if dist(pos,route.position)>1600 or abs(pos[2]-route.position[2])>300:
+                    continue
         if dx or dy:
             # Keep the short step on the same side of walls, gaps and triggers.
             middle = copy(spot)
@@ -603,6 +633,11 @@ def _at_marker(pc,pawn,point,size):
     return None,reason
 
 
+def _bystanders(pc,pawn,target):
+    # The anchor's exact collision radius is already included in the gap.
+    return tuple(body for body in _bodies(pc,pawn) if body[0]!=target.identity[2])
+
+
 def _beside(pc,pawn,target,size):
     """Find one walkable berth beside the ally. Never attempt speculative moves."""
     height,radius = size
@@ -613,6 +648,7 @@ def _beside(pc,pawn,target,size):
     extent.X,extent.Y,extent.Z = radius,radius,height
     gap = radius+wide+44.
     floor = center.Z-tall
+    others = _bystanders(pc,pawn,target)
     for dx,dy in _DIRECTIONS:
         probe = copy(center)
         probe.X,probe.Y,probe.Z = center.X+dx*gap,center.Y+dy*gap,floor+height+32
@@ -632,9 +668,7 @@ def _beside(pc,pawn,target,size):
                 or not _clear(pawn,spot,center,target)):
             continue
         # Avoid other party members even if FindSpot only checks world geometry.
-        bodies = (getattr(pri.Owner,"Pawn",None) for pri in lobby._members(pc)
-                  if lobby._addr(pri)!=target.identity[0])
-        if any(p is not None and p!=pawn and dist(_xyz(p.Location)[:2],pos[:2])<radius+76 for p in bodies):
+        if _occupied(others,pos,size):
             continue
         # Check the footprint as well as the center to avoid ledges and drops.
         if _supported(pawn,spot,height,radius):
@@ -676,9 +710,17 @@ def _nearby(pawn,point):
         if point.category in ("fast","exit"):
             if not (100<=dist(pos,point.position)<=700 and abs(pos[2]-point.position[2])<=300):
                 continue
+            if (pos[:2]!=native[:2] and (not point.alternate
+                    or _crosses(point,native,pos,height,radius))):
+                continue
+        elif point.category in ("ride","echo") or point.turnin_actor:
+            if (pos[:2]!=native[:2] or pos[2]<native[2] or dist(pos,point.position)>1600
+                    or abs(pos[2]-point.position[2])>300):
+                continue
         elif pos[:2]!=native[:2] or pos[2]<native[2]:
             continue
         if (dist(pos,native)>min(120,2*radius+20) or abs(pos[2]-native[2])>48
+                or _crosses(point,_xyz(pawn.Location),pos,height,radius)
                 or (point.radius and dist(pos,point.position)>point.radius)
                 or not _clear(pawn,spot,anchor)):
             continue
@@ -1003,7 +1045,7 @@ class Guests:
                         if not self.tell(pc,owner,line):
                             break
                 return True
-            snapshot = _check(pc,owner,session,info=action in _INFO)
+            snapshot = _check(pc,owner,session,info=action in _INFO or action.startswith("team"))
             if not snapshot:
                 self._reply(pc,owner,"blocked")
                 return True
@@ -1082,10 +1124,11 @@ class Guests:
             owner = pawn.Controller
             if not 0<=monotonic()-job.when<6.:
                 return self._reply(pc,owner,"expired")
-            snapshot = _check(pc,owner,job.session)
+            listing = job.action.startswith("team")
+            snapshot = _check(pc,owner,job.session,info=listing)
             if not snapshot or snapshot[:2]!=(job.host,job.guest):
                 return self._reply(pc,owner,"blocked")
-            if dist(snapshot[2],job.origin)>=100:
+            if not listing and dist(snapshot[2],job.origin)>=100:
                 return self._reply(pc,owner,"moving")
             if points is None:
                 return self._reply(pc,owner,"scan")
@@ -1140,7 +1183,8 @@ class Guests:
                     return self._reply(pc,owner,"error")
                 # Even a vertical retry at a transition can leave the exit's
                 # height range. Use the same guarded search as a busy exit.
-                if ready[0].station_actor:
+                if ready[0].station_actor or (size and ready[0].alternate and
+                        (ready[0].category in ("fast","exit","ride","echo") or ready[0].turnin_actor)):
                     success = self._recover(pc,owner,pawn,job,snapshot,ready[0],"alternate")
                     return
                 if getattr(pawn,"Weapon",None) is None:
@@ -1260,6 +1304,8 @@ class Guests:
             return self._reply(pc,owner,"blocked")
         if _resolve(pc,owner,job.selected)!=target:
             return self._reply(pc,owner,"stale")
+        if _occupied(_bystanders(pc,pawn,target),_xyz(spot),size):
+            return self._reply(pc,owner,"occupied")
         return self._move_to_spot(pc,owner,pawn,job,snapshot,spot,"joined")
 
     def _move_to_spot(self,pc,owner,pawn,job,snapshot,spot,reply):
@@ -1323,7 +1369,7 @@ class Guests:
             return
         options = {}
         for number,label,token in rows[start:start+size]:
-            text = f"{number} - {label}" if token is not None else f"{label} (busy now)"
+            text = f"{number} - {label}" if token is not None else label
             if not self.tell(pc,owner,text):
                 return
             if token is not None:

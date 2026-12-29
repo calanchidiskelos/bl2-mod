@@ -169,11 +169,201 @@ class Rank50Tests(unittest.TestCase):
     def equip(self,pc):
         effects = {row.EffectData.AttributeToModify._path_name():row.Modifier
                    for row in self.skill(pc).SkillEffects}
-        gun = Actor("WillowWeapon",
+        gun = Actor("WillowWeapon",WorldInfo=pc.WorldInfo,Instigator=pc.Pawn,
                     InstantHitDamageModifierStack=[effects["D_Attributes.Weapon.WeaponDamage"]],
                     ReloadTimeModifierStack=[effects["D_Attributes.Weapon.WeaponReloadSpeed"]])
         pc.Pawn.Weapon = gun
         return gun
+
+    def test_swap_with_missing_reload_link_requests_one_native_refresh_on_first_safe_frame(self):
+        guest = self.add(202,12.)
+        self.equip(self.host)
+        self.equip(guest)
+        self.settle()
+        old = self.skill(guest).SkillEffects
+        profile = guest.profile.copy()
+        gun = self.equip(guest)
+        gun.AmmoInClip = 3
+        reload_mod = gun.ReloadTimeModifierStack.pop()
+        self.mod.weapon_event(self.get_pc,guest.Pawn)
+        self.assertFalse(self.skill(guest).bForceRefreshModifiersNextTick)
+        with patch(f"{__name__}.refresh",wraps=refresh) as native:
+            self.assertIsNone(self.tick(elapsed=.016))
+            native.assert_called_once_with(self.skill(guest))
+            # The engine has not rebound the modifier yet. The two reload
+            # callbacks must not cause another refresh or erase the failure.
+            self.mod.weapon_event(self.get_pc,guest)
+            self.mod.weapon_event(self.get_pc,gun)
+            note = self.tick(elapsed=.016)
+            self.assertIn("Grado Duro · Ricarica",note)
+            self.assertEqual(gun.ReloadTimeModifierStack,[])
+            gun.ReloadTimeModifierStack.append(reload_mod)
+            for _ in range(20):
+                self.assertIsNone(self.tick(elapsed=.04))
+            native.assert_called_once_with(self.skill(guest))
+        self.assertEqual(gun.AmmoInClip,3)
+        self.assertIs(self.skill(guest).SkillEffects,old)
+        self.assertEqual(guest.profile,profile)
+        self.check(self.host,109.)
+        self.check(guest,112.)
+        self.settle(False)
+        self.check(guest,12.)
+
+    def test_pre_reload_observation_survives_recovery_before_next_frame_without_false_refresh(self):
+        gun = self.equip(self.host)
+        self.settle()
+        for obj in (self.host,gun):
+            with self.subTest(source=obj.Class.Name):
+                self.clock.return_value += 30.
+                self.tick(elapsed=0.)
+                mod = gun.ReloadTimeModifierStack.pop()
+                self.mod.weapon_event(self.get_pc,obj)
+                gun.ReloadTimeModifierStack.append(mod)
+                with patch(f"{__name__}.refresh") as native:
+                    self.assertIn("Grado Duro · Ricarica",self.tick(elapsed=.016))
+                    native.assert_not_called()
+
+    def test_missing_link_on_swap_escalates_once_if_it_persists_without_reload(self):
+        gun = self.equip(self.host)
+        self.settle()
+        gun.ReloadTimeModifierStack.clear()
+        notes = []
+        with patch(f"{__name__}.refresh",wraps=refresh) as native:
+            for _ in range(50):
+                self.mod.weapon_event(self.get_pc,self.host.Pawn)
+                note = self.tick(elapsed=.016)
+                if note:
+                    notes.append(note)
+            native.assert_called_once_with(self.skill(self.host))
+        self.assertEqual(len(notes),1)
+        self.assertIn("Grado Duro · Ricarica",notes[0])
+        self.assertEqual(gun.ReloadTimeModifierStack,[])
+
+    def test_one_reload_repair_never_replaces_original_skill_or_foreign_link(self):
+        gun = self.equip(self.host)
+        self.settle()
+        effects = self.skill(self.host).SkillEffects
+        mod = gun.ReloadTimeModifierStack[0]
+        other = Actor("AttributeModifier",Value=.4,Type=0)
+        gun.ReloadTimeModifierStack.append(other)
+        mod.Value = -.09
+        self.mod.weapon_event(self.get_pc,gun)
+        self.assertAlmostEqual(mod.Value,-.09)
+        self.tick(elapsed=.016)
+        self.assertAlmostEqual(mod.Value,-1.09,places=5)
+        self.assertEqual(other.Value,.4)
+        self.assertIs(self.skill(self.host).SkillEffects,effects)
+        self.assertEqual(gun.ReloadTimeModifierStack,[mod,other])
+
+    def test_weapon_callbacks_never_touch_unknown_duplicate_or_invalid_links(self):
+        self.settle()
+        with patch(f"{__name__}.refresh") as native:
+            for issue in ("missing property","duplicate","foreign skill","invalid target","other gun","other world","gone"):
+                with self.subTest(issue=issue):
+                    gun = self.equip(self.host)
+                    mod = gun.ReloadTimeModifierStack[0]
+                    if issue=="missing property":
+                        del gun.ReloadTimeModifierStack
+                    elif issue=="duplicate":
+                        gun.ReloadTimeModifierStack.append(mod)
+                    else:
+                        gun.ReloadTimeModifierStack.clear()
+                    if issue=="other gun":
+                        self.equip(self.host)
+                    if issue=="other world":
+                        gun.WorldInfo = object()
+                    if issue=="gone":
+                        gun.bDeleteMe = True
+                    effect = next(row for row in self.skill(self.host).SkillEffects if row.Modifier is mod)
+                    old = effect.EffectData.BaseModifierValue.BaseValueConstant
+                    if issue=="invalid target":
+                        effect.EffectData.BaseModifierValue.BaseValueConstant = -.77
+                    if issue=="foreign skill":
+                        effect.Modifier = copy(mod)
+                    self.mod.weapon_event(self.get_pc,gun)
+                    self.tick(elapsed=.05)
+                    effect.EffectData.BaseModifierValue.BaseValueConstant = old
+                    effect.Modifier = mod
+                    native.assert_not_called()
+
+    def test_swap_waits_for_a_stable_roster_and_rechecks_only_the_current_gun(self):
+        guest = self.add(202,12.)
+        self.equip(guest)
+        self.settle()
+        with patch(f"{__name__}.refresh",wraps=refresh) as native:
+            for obj,field,unsafe in ((self.manager,"bUpdatingSkills",True),
+                                     (guest.PlayerReplicationInfo,"bIsSaving",True),
+                                     (self.world,"PreparingLevelNames",["new"]),
+                                     (self.world.Game,"TravelPostCountdownTime",1.)):
+                with self.subTest(field=field):
+                    self.equip(guest).ReloadTimeModifierStack.clear()
+                    self.mod.weapon_event(self.get_pc,guest.Pawn)
+                    with patch.object(obj,field,unsafe,create=True):
+                        self.tick(elapsed=.016)
+                        native.assert_not_called()
+                    self.tick(elapsed=.06)
+                    native.assert_called_once_with(self.skill(guest))
+                    native.reset_mock()
+            self.equip(guest).ReloadTimeModifierStack.clear()
+            self.mod.weapon_event(self.get_pc,guest.Pawn)
+            self.equip(guest).ReloadTimeModifierStack.clear()
+            self.tick(elapsed=.06)
+            native.assert_not_called()
+
+    def test_holster_then_partial_clip_and_duplicate_events_do_not_repeat_refreshes(self):
+        self.equip(self.host)
+        self.settle()
+        self.host.Pawn.Weapon = None
+        self.mod.weapon_event(self.get_pc,self.host.Pawn)
+        self.tick(elapsed=.016)
+        gun = self.equip(self.host)
+        gun.ReloadTimeModifierStack.clear()
+        with patch(f"{__name__}.refresh",wraps=refresh) as native:
+            self.tick(elapsed=.06)
+            native.assert_called_once_with(self.skill(self.host))
+            self.get_pc.reset_mock()
+            for _ in range(20):
+                self.mod.weapon_event(self.get_pc,gun)
+                self.mod.weapon_event(self.get_pc,self.host)
+                self.tick(elapsed=.001)
+            self.assertEqual(self.get_pc.call_count,1)
+            native.assert_called_once_with(self.skill(self.host))
+
+    def test_swap_never_resamples_a_pending_token_or_interferes_with_disable(self):
+        self.equip(self.host)
+        self.settle()
+        self.host.profile.update(dict.fromkeys(self.host.profile,18.))
+        self.equip(self.host).ReloadTimeModifierStack.clear()
+        self.mod.weapon_event(self.get_pc,self.host.Pawn)
+        self.mod.dirty(self.host)
+        self.tick(elapsed=.016)
+        self.check(self.host,109.)
+        self.settle()
+        self.check(self.host,118.)
+        self.mod.weapon_event(self.get_pc,self.host)
+        self.tick(False,elapsed=.016)
+        self.settle(False)
+        self.assertEqual(self.mod._status,rank50._OFF)
+        self.check(self.host,18.)
+        with patch(f"{__name__}.refresh") as native:
+            self.mod.weapon_event(self.get_pc,self.host)
+            self.tick(False)
+            native.assert_not_called()
+
+    def test_fast_swaps_with_correct_links_do_not_trigger_full_scans_or_skill_writes(self):
+        guest = self.add(202,12.)
+        self.settle()
+        self.sdk.find_object.reset_mock()
+        with patch(f"{__name__}.refresh") as native:
+            for _ in range(8):
+                for player in (self.host,guest):
+                    self.equip(player)
+                    self.mod.weapon_event(self.get_pc,player.Pawn)
+                self.get_pc.reset_mock()
+                self.assertIsNone(self.tick(elapsed=.06))
+                self.get_pc.assert_called_once_with()
+            self.sdk.find_object.assert_not_called()
+            native.assert_not_called()
 
     def test_damage_and_reload_each_require_the_exact_primary_modifier_once(self):
         gun = self.equip(self.host)

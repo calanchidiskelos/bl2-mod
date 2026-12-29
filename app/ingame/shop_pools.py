@@ -165,9 +165,10 @@ def choose(sdk,kind,featured,*,family=None):
     for tier in tiers:
         candidates = _POOLS[kind][tier]
         options = list(candidates) if family is None else [candidates[_FAMILY[family]]]
-        # No enumeration or package loads. Normally one lookup. Limit failures
-        # during a map change even when many elementary shields are missing.
-        for _ in range(min(6,len(options))):
+        # The daily offer has just one tier. Check all known candidates (up
+        # to seven for shields). Stock keeps its six probes per tier because
+        # it is drawn repeatedly and has a second tier to fall back on.
+        for _ in range(min(7 if featured else 6,len(options))):
             draw = random()*sum(opt.weight for opt in options)
             for i,spec in enumerate(options):
                 draw -= spec.weight

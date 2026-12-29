@@ -258,6 +258,7 @@ class Runtime:
         self._enemy_drops = EnemyDrops(base=_FARM.loot,fixed=True)
         self._drop_rules = None
         self._vendor_rules = None
+        self.vendor_index = None
         self._entry = None
         self._collect_for = None
         self._counter = 0
@@ -400,8 +401,14 @@ class Runtime:
                 if (steam.get("status")=="running" and steam.get("pid")==os.getpid()
                         and bl2_sdk.role(steam)=="host"):
                     steam["role"] = "host"
-                    options = {"local":True} if getattr(job,"action",None) in ("back","stuck") else {}
-                    points = teleport.guest_points(steam,job.host,job.guest,job.origin,**options)
+                    action = getattr(job,"action","")
+                    if action.startswith("team"):
+                        # Only a roster page. Resolve it on PlayerTick, independently of
+                        # ECHO, navigation and journal availability. Selections still scan.
+                        points = ()
+                    else:
+                        options = {"local":True} if action in ("back","stuck") else {}
+                        points = teleport.guest_points(steam,job.host,job.guest,job.origin,**options)
         except Exception:
             points = None
         self._guest_result = job,points
@@ -849,6 +856,9 @@ class Runtime:
         # Reuse the verified identity and exclusion set when already available.
         # A map with no usable enemy lists can still have ordinary vendors.
         self._vendor_rules = (self._drop_rules or getattr(c,"vendor_rules",None)) if ready else None
+        # Immutable hints from the worker. Never carry engine objects into PlayerTick.
+        self.vendor_index = ((self._vendor_rules[0],getattr(c,"vendor_candidates",()))
+                             if self._vendor_rules else None)
         report = report or c.report()
         m = c.mission_status
         hosting_note = self._hosting.note if self._hosting else ""

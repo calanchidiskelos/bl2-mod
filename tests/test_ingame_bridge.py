@@ -325,6 +325,29 @@ class BridgeTests(unittest.TestCase):
             self.runtime.guest_tp.observe_move.assert_called_with(self.pc,args)
         self.assertEqual(self.runtime.guest_tp.observe_move.call_count,3)
 
+    def test_equipment_and_reload_do_not_recalculate_the_players_tokens(self):
+        self.ui.rank50 = Mock()
+        obj = object()
+        for event,phase in (("WillowGame.WillowPlayerPawn:WeaponChanged",self.phase.POST),
+                            ("WillowGame.WillowPlayerController:ServerPerformReload",self.phase.PRE),
+                            ("WillowGame.WillowWeapon:TimeWeaponReload",self.phase.PRE)):
+            with self.subTest(event=event):
+                self.ui.rank50.reset_mock()
+                self.assertIn((event,phase),[(name,p) for (name,p,_,_),_ in self.driver.watch.call_args_list])
+                self.runtime.rank50 = False
+                self.assertIsNone(self.events[event](obj,None))
+                self.ui.rank50.weapon_event.assert_not_called()
+                self.runtime.rank50 = True
+                self.assertIsNone(self.events[event](obj,None))
+                self.ui.rank50.weapon_event.assert_called_once_with(self.ui._pc,obj)
+                self.ui.rank50.dirty.assert_not_called()
+
+    def test_native_purchase_seals_vendor_without_blocking_bl2(self):
+        self.ui.vendors = Mock()
+        obj = object()
+        self.assertIsNone(self.events["WillowGame.WillowVendingMachine:PlayerBuyItem"](obj,None))
+        self.ui.vendors.purchased.assert_called_once_with(obj,self.sdk)
+
     def test_vendor_refill_only_installs_with_unconditional_cleanup(self):
         self.ui.vendors = Mock()
         self.ui.vendors.begin.return_value = self.ui.vendors.end.return_value = None

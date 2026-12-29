@@ -380,6 +380,8 @@ class GuestTravelTests(unittest.TestCase):
             with self.subTest(action=action):
                 self.assertTrue(tp.Guests.is_command(("!tp "+action).rstrip()))
         self.assertTrue(self.tp.is_command(" \t!TP  QueSt\t2 "))
+        self.assertTrue(self.tp.is_command("! tp team"))
+        self.assertFalse(self.tp.is_command("! tp team | say"))
         for invalid in (None,42,"!tp;","!tp\n","!tp\t1\n","!tp\x00","!tp\u00a0list","!tp １２",
                         "!tp ſast","!tp quest now","!tp help 1","!tp go 2","!tp team 4","!tp 1000",
                         "!tp list 0","!tp 01","!tp next 2","!tp 1 x","!tp list"+" "*25,"!tp 1|say a",
@@ -578,12 +580,38 @@ class GuestTravelTests(unittest.TestCase):
         guest.SetCinematicMode.assert_not_called()
         guest.ClientSetLocation.assert_not_called()
 
+    def test_team_listing_while_running_does_not_itself_permit_a_moving_jump(self):
+        pawn = self.walking_party()
+        pawn.Velocity.X = 430
+        self.send("! tp team")
+        pawn.Location.X += 350
+        self.finish()
+        self.assertIn("92 - Ally_",self.last_text())
+        self.send("!tp 92")
+        self.assertIn("Stand still",self.last_text())
+        self.guest.TeleportPlayer.assert_not_called()
+
+    def test_other_destinations_use_a_guarded_side_step_near_an_occupied_landing(self):
+        for category in ("ride","echo","exit","fast","objective"):
+            with self.subTest(category=category):
+                pawn = self.walking_party()
+                self.host.Pawn.Location = Record(X=800.,Y=10.,Z=80.)
+                row = replace(point(800,category),position=(500.,10.,80.),landing=(800.,10.,80.),
+                              alternate=True,turnin_actor=999 if category=="objective" else 0)
+                self.send("!tp list")
+                self.finish(row)
+                self.send("!tp 1")
+                self.finish(row)
+                self.assertLess(tp.dist(tp._xyz(pawn.Location),row.landing),165.)
+                self.assertGreater(tp.dist(tp._xyz(pawn.Location),row.landing),115.)
+                self.host.TeleportPlayer.assert_not_called()
+
     def test_team_shows_respawning_target_without_authorizing_a_jump(self):
         self.walking_party()
         self.other.Pawn.bIsAwaitingRespawn = True
         self.send("!tp team")
         self.finish()
-        self.assertIn("Ally_ (busy now)",self.last_text())
+        self.assertIn("Ally_ (respawning)",self.last_text())
         self.other.Pawn.bIsAwaitingRespawn = False
         self.send("!tp 92")
         self.assertFalse(self.queue)
@@ -1455,8 +1483,11 @@ class GuestTravelTests(unittest.TestCase):
 
     def test_station_native_berth_permitted_only_for_selected_pedestrian_exit(self):
         pawn = self.rejected()
-        station = replace(point(800,"exit"),position=(600,10,20))
+        station = replace(point(800,"exit"),position=(600,10,20),alternate=True)
         pawn.FindSpot.side_effect = lambda *_:(True,Record(X=890,Y=10,Z=20))
+        self.assertIsNone(tp._nearby(pawn,replace(station,alternate=False)))
+        wall = (((830,10,20),(2,2,2)),)
+        self.assertIsNone(tp._nearby(pawn,replace(station,barriers=wall)))
         self.send("!tp list")
         self.finish(station)
         self.send("!tp 1")
@@ -1895,8 +1926,8 @@ class GuestTravelTests(unittest.TestCase):
             self.assertIn("!tp N",lines[0])
             self.assertNotIn("HostName",str(lines))
             self.assertNotIn("Sender",str(lines))
-            self.assertIn("Ally_ (busy now)",lines[1])
-            self.assertIn("Saving (busy now)",lines[2])
+            self.assertIn("92 - Ally_",lines[1])
+            self.assertIn("Saving (saving)",lines[2])
             self.assertIn("94 - Ready",lines[3])
             self.world.GRI.PRIArray.reverse()
         self.other.Pawn.Velocity.X = 0.
@@ -1918,13 +1949,13 @@ class GuestTravelTests(unittest.TestCase):
         self.assertIn(tp._REPLIES["stale"],self.last_text())
         self.guest.TeleportPlayer.assert_not_called()
 
-    def test_busy_only_team_has_no_choices_and_departure_cannot_retarget_old_number(self):
+    def test_guest_in_menu_is_numbered_but_departure_cannot_retarget_old_number(self):
         self.walking_party()
         self.host.PlayerReplicationInfo.Team = Record(TeamIndex=2)
         self.other.PlayerReplicationInfo.bGFxMenuOpen = 1
         self.send("!tp team")
         self.finish()
-        self.assertIn("Ally_ (busy now)",self.last_text())
+        self.assertIn("92 - Ally_",self.last_text())
         self.send("!tp 91")
         self.assertFalse(self.queue)
         self.other.PlayerReplicationInfo.bGFxMenuOpen = 0
@@ -1939,41 +1970,106 @@ class GuestTravelTests(unittest.TestCase):
         self.assertIn(tp._REPLIES["stale"],self.last_text())
         self.guest.TeleportPlayer.assert_not_called()
 
-    def test_stationary_target_required_at_list_and_again_on_selection(self):
+    def test_team_uses_live_position_and_size_even_after_a_long_run_and_crouch(self):
         pawn = self.walking_party()
+        target = self.other.Pawn
+        target.Velocity.X = 620.
+        self.send("!tp team")
+        self.finish()
+        self.assertIn("92 - Ally_",self.last_text())
+        target.Location.X += 750.
+        self.send("!tp 92")
+        target.Location.X += 500.
+        target.GetCollisionHeight = lambda:44.
+        target.GetCollisionRadius = lambda:32.
+        target.Location.Z = 44.
+        self.finish()
+        self.assertIn(tp._REPLIES["joined"],self.last_text())
+        self.assertEqual(tp._xyz(pawn.Location),(target.Location.X+116,1.,90.))
+        self.guest.TeleportPlayer.assert_called_once()
+        self.other.TeleportPlayer.assert_not_called()
+
+    def test_team_can_reach_a_menu_user_or_injured_or_recovered_ally_without_changing_them(self):
+        for state in ("menu","shop","trade","down","reviving","stale pri","injured during selection"):
+            with self.subTest(state=state):
+                pawn = self.walking_party()
+                target,pri = self.other.Pawn,self.other.PlayerReplicationInfo
+                self.guest.TeleportPlayer.reset_mock()
+                pri.bGFxMenuOpen = int(state=="menu")
+                self.other.bIsShopping = self.other.bUsingVendingMachine = state=="shop"
+                self.other.TradeManager = object() if state=="trade" else None
+                self.other.bViewingThirdPersonMenu = target.bViewingThirdPersonMenu = state=="menu"
+                target.bBeingRevived = state=="reviving"
+                pri.InjuredState = 2 if state in ("down","reviving","stale pri") else 0
+                target.InjuredState = 2 if state in ("down","reviving") else 0
+                target.GetHealth = lambda:0 if target.InjuredState else 100.
+                self.send("!tp team")
+                self.finish()
+                self.assertIn("92 - Ally_",self.last_text())
+                self.send("!tp 92")
+                if state=="injured during selection":
+                    target.InjuredState = pri.InjuredState = 1
+                before = (target.InjuredState,pri.InjuredState,pri.bGFxMenuOpen,tp._xyz(target.Location))
+                self.finish()
+                self.assertEqual(before,(target.InjuredState,pri.InjuredState,pri.bGFxMenuOpen,tp._xyz(target.Location)))
+                self.assertEqual(tp._xyz(pawn.Location),(3324.,1.,90.))
+                self.guest.TeleportPlayer.assert_called_once()
+                self.other.TeleportPlayer.assert_not_called()
+                self.other.ClientSetLocation.assert_not_called()
+                self.other.SetCinematicMode.assert_not_called()
+
+    def test_unreliable_target_rejected_at_list_and_again_on_selection(self):
+        self.walking_party()
         target = self.other
         body,pri = target.Pawn,target.PlayerReplicationInfo
         for obj,key,value in ((body,"Physics",2),(body,"DrivenVehicle",object()),
-                              (body,"InjuredState",1),(body,"WorldInfo",object()),
-                              (body,"GetHealth",lambda:0),(body.Velocity,"X",9),
+                              (body,"WorldInfo",object()),(body,"GetHealth",lambda:0),
+                              (body,"bAwaitingInjuredRespawn",True),(body,"bAwaitingRespawn",True),
+                              (body,"Location",Record(X=0,Y=0,Z=0)),(body.Location,"X",float("nan")),
+                              (body,"GetCollisionHeight",lambda:0),(body,"GetCollisionRadius",lambda:200),
+                              (pri,"InjuredDeadState",1),(target,"bIsInHolding",True),
                               (pri,"bSaveGameLoaded",False),(pri,"bIsSaving",True),
-                              (pri,"bGFxMenuOpen",1),(target,"TradeManager",object()),
+                              (target,"Pawn",None),(body,"InjuredDeadState",1),
                               (target,"bReturningToMenu",True)):
             with self.subTest(key=key):
-                with patch.object(obj,key,value):
+                with patch.object(obj,key,value,create=True):
                     self.send("!tp team")
                     self.finish()
                     self.assertNotIn("92 -",self.last_text())
-                    self.assertIn("Ally_ (busy now)",self.last_text())
+                    self.assertIn("Ally_ (",self.last_text())
                 self.send("!tp team")
                 self.finish()
                 self.send("!tp 92")
-                with patch.object(obj,key,value):
+                with patch.object(obj,key,value,create=True):
                     self.finish()
                     self.assertIn("moved or left",self.last_text())
         self.guest.TeleportPlayer.assert_not_called()
 
-    def test_never_follow_moved_replaced_or_departing_target(self):
+    def test_stale_pri_cannot_authorize_zero_health_or_respawning_pawn(self):
+        self.walking_party()
+        self.other.PlayerReplicationInfo.InjuredState = 2
+        self.other.Pawn.GetHealth = lambda:0
+        self.send("!tp team")
+        self.finish()
+        self.assertNotIn("92 -",self.last_text())
+        self.other.Pawn.InjuredState = 2
+        self.other.Pawn.bAwaitingRespawn = True
+        self.send("!tp team")
+        self.finish()
+        self.assertIn("Ally_ (respawning)",self.last_text())
+        self.guest.TeleportPlayer.assert_not_called()
+
+    def test_never_follow_replaced_departing_or_changed_during_probe_target(self):
         pawn = self.walking_party()
-        for mode in ("moved","changed","duel","scan","during"):
+        for mode in ("changed","controller","duel","scan","during"):
             with self.subTest(mode=mode):
                 self.send("!tp team")
                 self.finish()
                 self.send("!tp 92")
-                if mode=="moved":
-                    self.other.Pawn.Location.X += 1000
                 if mode=="changed":
                     self.other.Pawn.id += 100
+                if mode=="controller":
+                    self.other.id += 100
                 if mode=="duel":
                     self.world.GRI.ActiveDuels = [True]
                 if mode=="during":
@@ -1997,6 +2093,21 @@ class GuestTravelTests(unittest.TestCase):
         self.assertEqual(tp._xyz(pawn.Location),(1800,125.,90.))
         self.assertEqual(pawn.FindSpot.call_count,3)
         self.guest.TeleportPlayer.assert_called_once()
+
+    def test_team_checks_for_a_late_occupant_after_probing_the_floor(self):
+        pawn = self.walking_party()
+        def floor(start):
+            if pawn.Weapon.ground.call_count==6:
+                self.host.Pawn.Location.X = self.other.Pawn.Location.X+124.
+            return impact(self.world,start,0.)
+        pawn.Weapon.ground.side_effect = floor
+        self.send("!tp team")
+        self.finish()
+        self.send("!tp 92")
+        self.finish()
+        self.assertIn(tp._REPLIES["occupied"],self.last_text())
+        self.guest.TeleportPlayer.assert_not_called()
+        self.guest.ClientSetLocation.assert_not_called()
 
     def test_no_ally_move_over_ledge_wall_unsafe_floor_or_failed_probe(self):
         for reason in ("wall","drop","steep","edge","occupied","mismatch","near"):

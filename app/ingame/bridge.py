@@ -228,6 +228,7 @@ class Bridge:
         self.fifth_damage = FifthDamage()
         self.onslaught = Onslaught()
         self.vendors = Vendors()
+        self._index_shops = False
         self.damage_available = False
 
     def _bind(self,name,call,*,post=False,required=True,ident=None):
@@ -274,6 +275,12 @@ class Bridge:
                       "ServerUnpackBadassRewardsEarned"):
             self._bind("WillowGame.WillowPlayerController:"+event,self._rank_changed,
                        post=True,required=False)
+        # Do not invalidate a player's native token snapshot on an equipment swap.
+        self._bind("WillowGame.WillowPlayerPawn:WeaponChanged",self._weapon_event,
+                   post=True,required=False)
+        for event in ("WillowGame.WillowPlayerController:ServerPerformReload",
+                      "WillowGame.WillowWeapon:TimeWeaponReload"):
+            self._bind(event,self._weapon_event,required=False)
         self._bind("WillowGame.WillowPlayerPawn:SetupPlayerInjuredState",
                    self._injured,post=True,required=False)
         self._bind("WillowGame.WillowPlayerPawn:SetInjuredState",
@@ -311,7 +318,9 @@ class Bridge:
             self._travel_hooks(event)
         for event in _REFILL:
             self._vendor_hooks(event)
-        self._bind("WillowGame.WillowInteractiveObject:UseObject",self._vendor_open,required=False)
+        opened = self._bind("WillowGame.WillowInteractiveObject:UseObject",self._vendor_open,required=False)
+        buying = self._bind("WillowGame.WillowVendingMachine:PlayerBuyItem",self._vendor_buy,required=False)
+        self._index_shops = opened and buying
         early = self._bind("WillowGame.WillowPlayerController:ServerInitClientFlags",
                            self._joined,required=False)
         late = self._bind("WillowGame.WillowCoopGameInfo:PostLogin",
@@ -359,6 +368,9 @@ class Bridge:
                 self.log.info("BL2 Mod | "+note)
         if self._bind(event,finish,post=True,required=False,ident="shop_end"):
             paired = self._bind(event,begin,required=False,ident="shop_begin")
+
+    def _vendor_buy(self,vm,args):
+        self.vendors.purchased(vm,self.sdk)
 
     def _vendor_open(self,vm,args):
         if vm.Class.Name=="WillowVendingMachine":
@@ -438,6 +450,10 @@ class Bridge:
 
     def _rank_changed(self,obj,args):
         self.rank50.dirty(obj)
+
+    def _weapon_event(self,obj,args):
+        if self.runtime.rank50 is True:
+            self.rank50.weapon_event(self._pc,obj)
 
     def _login(self,obj,args):
         self._joined(getattr(args,"NewPlayer",None),args)
@@ -1138,6 +1154,8 @@ class Bridge:
         if not (self.controls.opened or self.menu.visible or self.target or self.pending):
             call("dialog",self.runtime.service_dialog_skip,self._pc)
             mark = self._frames.section(mark,"dialoghi")
+            if self._index_shops:
+                self.vendors.observe(getattr(self.runtime,"vendor_index",None))
             if self.vendors.pending(now):
                 note = call("vendors",self.vendors.service,self._pc,self.sdk,self.runtime.vendor_rules())
                 if note:

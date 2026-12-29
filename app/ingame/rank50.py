@@ -36,6 +36,7 @@ _STATS = {
 _WAIT = "Grado Duro · attendo una sessione host valida."
 _OFF = "Grado Duro · ripristinato il calcolo di BL2."
 _RETRY = "Grado Duro · ripristino in attesa."
+_RELOAD = "D_Attributes.Weapon.WeaponReloadSpeed"
 
 
 def _require(condition):
@@ -95,6 +96,18 @@ class _Instance:
     disabled: bool
     targets: dict | None = None
     recalculate: bool = False
+    reload_slot: tuple = ()
+
+
+@dataclass
+class _WeaponCheck:
+    pawn: int
+    gun: int
+    started: float
+    due: float
+    sampled: float = -1.
+    requested: bool = False
+    reported: bool = False
 
 
 def _target(personal, bonus):
@@ -106,15 +119,51 @@ def _target(personal, bonus):
     return target
 
 
-def _weapon_link(gun,field,modifier):
+def _link_count(gun,field,modifier):
     """Read one stack. An unavailable stack cannot establish a missing link."""
     try:
         stack = getattr(gun,field)
         if len(stack)<=128:
-            return sum(item==modifier for item in stack)==1
+            return sum(item==modifier for item in stack)
     except Exception:
         pass
     return None
+
+
+def _weapon_link(gun,field,modifier):
+    count = _link_count(gun,field,modifier)
+    return None if count is None else count==1
+
+
+def _reload_link(pc,state,watch):
+    # Revalidate the exact, previously confirmed instance and its fixed BAR
+    # entry. A transient native effect must never become our personal baseline.
+    pawn,skill = pc.Pawn,state.ref()
+    _require(skill is not None and skill.SkillInstigator==pc and skill.Definition._path_name()==_PATH
+             and skill.SkillState==1 and not skill.bWantsToDeactivate
+             and not state.recalculate and state.targets and state.disabled==bool(pc.bAwesomeSkillDisabled)
+             and pawn.Class.Name=="WillowPlayerPawn" and pawn._get_address()==watch.pawn
+             and pawn.Controller==pc and pawn.PlayerReplicationInfo==pc.PlayerReplicationInfo and not pawn.bDeleteMe
+             and pawn.WorldInfo==pc.WorldInfo and pc.PlayerReplicationInfo.bSaveGameLoaded
+             and not pc.PlayerReplicationInfo.bIsSaving and not pc.bReturningToMenu
+             and not getattr(pc.WorldInfo.Game,"TravelPostCountdownTime",0))
+    gun = pawn.Weapon
+    _require(gun.Class.Name=="WillowWeapon" and not gun.bDeleteMe and gun.WorldInfo==pc.WorldInfo
+             and gun.Instigator==pawn and (not watch.gun or gun._get_address()==watch.gun))
+    index,address = state.reload_slot
+    entry = skill.SkillEffects[index]
+    data,mod = entry.EffectData,entry.Modifier
+    base = data.BaseModifierValue
+    target = state.targets[_RELOAD]
+    _require(data.AttributeToModify._path_name()==_RELOAD and mod._get_address()==address
+             and mod.Class.Name=="AttributeModifier" and data.ModifierType==mod.Type==0
+             and data.EffectTarget==1 and data.TargetCriteria==0
+             and base.InitializationDefinition is None and base.BaseValueAttribute is None
+             and base.BaseValueScaleConstant==1. and base.BaseValueConstant==target)
+    count = _link_count(gun,"ReloadTimeModifierStack",mod)
+    _require(pc.Pawn==pawn and pawn.Weapon==gun and not gun.bDeleteMe and not state.recalculate)
+    watch.gun = gun._get_address()
+    return skill,count,mod.Value==target
 
 
 def _weapon_checks(pc,damage,reload):
@@ -174,8 +223,9 @@ def _apply(skill,layout,enable,state,disabled,checks):
                  and mod.Class.Name=="AttributeModifier")
         if path=="D_Attributes.Weapon.WeaponDamage":
             damage = mod
-        elif path=="D_Attributes.Weapon.WeaponReloadSpeed":
+        elif path==_RELOAD:
             reload = mod
+            reload_slot = i,mod._get_address()
         seen.add(path)
         base = data.BaseModifierValue
         stock = original.BaseModifierValue
@@ -197,12 +247,14 @@ def _apply(skill,layout,enable,state,disabled,checks):
             if not confirmed:
                 skill.bForceRefreshModifiersNextTick = True
             else:
+                state.reload_slot = reload_slot
                 checks.append(_weapon_checks(skill.SkillInstigator,damage,reload))
             return confirmed
         # A partially rebuilt native skill can still contain stale Modifier
         # values. Return all owned entries before the next sample.
         changes = fixed
         targets = None
+        state.reload_slot = ()
     elif enable and state.recalculate:
         # Another token was spent after our previous native refresh. Sample
         # only after this last transaction has been applied by the manager.
@@ -246,6 +298,89 @@ class Rank50:
         self._missing = {}
         self._status = self._summary = self._pending = None
         self._announce = 0.
+        self._weapons = {}
+        self._delays = 0
+        self._report_after = 0.
+
+    def _late(self,watch):
+        if not watch.reported:
+            watch.reported = True
+            self._delays += 1
+
+    def weapon_event(self,get_pc,obj):
+        """Observe a swap or a reload. No writes or skill manager calls in a weapon hook."""
+        if not self._enabled or not self._owned:
+            return
+        try:
+            kind = obj.Class.Name
+            if kind=="WillowWeapon":
+                pawn = obj.Instigator
+                if pawn is None or pawn.Weapon!=obj:
+                    return  # AI, secondary hand, holstered weapon or inventory preview.
+            elif kind=="WillowPlayerPawn":
+                pawn = obj
+            elif kind=="WillowPlayerController":
+                pawn = obj.Pawn
+            else:
+                return
+            pc = pawn.Controller
+            key = pc._get_address()
+            state = self._owned.get(key)
+            if (not state or not state.reload_slot or state.recalculate or pc.Pawn!=pawn
+                    or kind=="WillowPlayerController" and pc!=obj):
+                return
+            now = monotonic()
+            body = pawn._get_address()
+            gun = pawn.Weapon._get_address() if pawn.Weapon is not None else 0
+            watch = self._weapons.get(key)
+            if not watch or (watch.pawn,watch.gun)!=(body,gun) or now-watch.started>=1.:
+                if not body or pc.WorldInfo!=get_pc().WorldInfo:
+                    return
+                watch = self._weapons[key] = _WeaponCheck(body,gun,now,now)
+            if kind!="WillowPlayerPawn" and now-watch.sampled>=.04:
+                # Capture a late link even if BL2 repairs it before the next tick.
+                watch.sampled = now
+                watch.due = now
+                _,links,correct = _reload_link(pc,state,watch)
+                if links==1 and correct:
+                    watch.due = float("inf")
+                elif links is not None:
+                    self._late(watch)
+        except Exception:
+            return  # Not all callers have a live player or an equipped weapon.
+
+    def _service_weapons(self,get_pc,now):
+        roster = None
+        for key,watch in tuple(self._weapons.items()):
+            age = now-watch.started
+            if age>=1. or key not in self._owned:
+                self._weapons.pop(key,None)
+                continue
+            if now<watch.due:
+                continue
+            watch.due = now+.05 if age<.3 else now+.2
+            try:
+                if roster is None:
+                    roster = _roster(get_pc())
+                manager,owners = roster
+                pc = owners[key]
+                skill,links,correct = _reload_link(pc,self._owned[key],watch)
+                if links is None:
+                    continue
+                if links==1 and correct:
+                    watch.due = float("inf")
+                    continue
+                if age>=.15:
+                    self._late(watch)
+                # One native refresh, never append, remove or copy a stack entry.
+                if (not watch.requested and links<=1 and not skill.bForceRefreshModifiersNextTick
+                        and skill.GetGrade()==1
+                        and manager.GetActiveSkillForInstigatorByDefinition(pc,skill.Definition)==skill
+                        and not manager.bUpdatingSkills):
+                    watch.requested = True
+                    skill.bForceRefreshModifiersNextTick = True
+            except Exception:
+                continue  # A swap can cross a holster, save, or native skill update.
 
     def dirty(self,owner=None):
         # Post hooks merely schedule work. Never alter a skill inside a native
@@ -330,6 +465,21 @@ class Rank50:
     def update(self,get_pc,sdk,enabled):
         enabled = enabled is True
         now = monotonic()
+        if not enabled:
+            self._weapons.clear()
+            self._delays = 0
+        note = self._update(get_pc,sdk,enabled,now)
+        if self._weapons:
+            self._service_weapons(get_pc,now)
+        if self._delays and now>=self._report_after:
+            delay = ("Grado Duro · Ricarica · collegamento non confermato alla richiesta "
+                     f"o dopo 150 ms dal cambio arma · casi {self._delays}.")
+            self._report_after = now+10.
+            self._delays = 0
+            return f"{note} {delay}" if note else delay
+        return note
+
+    def _update(self,get_pc,sdk,enabled,now):
         if self._enabled==enabled and (now<self._next or (not enabled and not self._owned)):
             return
         self._enabled,self._last,self._next = enabled,now,now+1.

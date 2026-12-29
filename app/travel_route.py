@@ -230,27 +230,50 @@ def review(s,identity,origin,points,triggers,size,*,alternates=False):
                          and p.kind!="Passaggio di Tannis" and (not p.station_actor or p.key in transitions)
                          else p for p in points)
         return points
-    if not (candidates or probes or transitions):
+    # The ordinary map rows have neither a waypoint objective nor the
+    # station_actor carried by a transition diamond. They still need the
+    # whole stage's barriers before a guest can try a lateral landing.
+    local,turnins = set(),set()
+    if alternates and len(triggers)<1024:
+        for p in points:
+            if (not p.allowed or not p.landing or p.notice or p.probe or p.station_actor
+                    or p.objective or p.kind=="Passaggio di Tannis"):
+                continue
+            if p.category in ("fast","exit","ride","echo") and not p.turnin_actor:
+                local.add(p.key)
+            elif p.category=="objective" and p.turnin_actor and p.kind=="Consegna":
+                turnins.add(p.key)
+    if not (candidates or probes or transitions or local or turnins):
         return points
     try:
         tracker = s._uint(gri+0x354)
+        if not _is(s,tracker,"MissionTracker"):
+            raise PatchError(_STALE)
         mission = s._uint(tracker+0x1DC)
-        if not _is(s,tracker,"MissionTracker") or not _is(s,mission,"MissionDefinition"):
+        if type(mission) is not int or (mission and not _is(s,mission,"MissionDefinition")):
             raise PatchError(_STALE)
     except _ERRORS:
         return tuple(replace(p,probe=False) if p.probe else p for p in points)
     try:
-        stage = current_stage(s,tracker,mission)
+        status,stage = journal_state(s,tracker,mission) if mission else (0,0)
+        if not stage:
+            # As in the local return route, only a verified empty tracker
+            # or a confirmed turn-in has no pending active stage. Never
+            # treat an unreadable journal as either condition.
+            eligible = local | turnins if status==3 else local
+            return tuple(replace(p,probe=False) if p.probe else
+                         replace(p,alternate=True) if p.key in eligible else p for p in points)
         active = set(stations._pointers(s,stage+0x3C,512))
     except _ERRORS:
         stage,active = None,set()
     candidates.intersection_update(active)
-    # Check the whole active stage for a station, without changing how a
+    # Check the whole active stage once, without changing how a
     # normal objective's approach is selected or scanning the triggers twice.
     guarded = set()
-    if transitions and len(triggers)<1024 and 0<len(active)<=32:
+    if (transitions or local) and len(triggers)<1024 and 0<len(active)<=32:
         try:
-            if active<=set(stations._pointers(s,mission+0xE0,512)) and 0 not in active:
+            if (active<=set(stations._pointers(s,mission+0xE0,512))
+                    and all(_is(s,obj,"MissionObjectiveDefinition") for obj in active)):
                 guarded = active
         except _ERRORS:
             pass
@@ -262,7 +285,8 @@ def review(s,identity,origin,points,triggers,size,*,alternates=False):
     if guarded and not uncertain.intersection(guarded):
         bounds = tuple(sorted({bounds for ref,_,_,_,bounds in events if ref in guarded}))
         if len(bounds)<=64:
-            points = tuple(replace(p,alternate=True,barriers=bounds) if p.key in transitions else p
+            eligible = transitions | local
+            points = tuple(replace(p,alternate=True,barriers=bounds) if p.key in eligible else p
                            for p in points)
     if alternates and len(triggers)<1024:
         # An ordinary landing may later be occupied. A sideways alternative

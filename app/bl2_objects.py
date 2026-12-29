@@ -20,7 +20,7 @@ def path(s, obj):
 
 
 _TYPES = {"PopulationOpportunityDen", "ItemPoolDefinition", "MissionDefinition", "ItemPoolListDefinition",
-          "WillowGlobals", "SeqAct_AllPlayersInVolume",
+          "WillowGlobals", "SeqAct_AllPlayersInVolume", "WillowVendingMachine",
           "AttributeDefinition",
           "PopulationOpportunity", "PopulationPoint", "WillowPopulationPoint", "PopulationFactory",
           "PopulationFactoryWillowAIPawn", "AIPawnBalanceDefinition", "PawnAllegiance", "Pawn",

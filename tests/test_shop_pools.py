@@ -144,6 +144,17 @@ class ShopPoolTests(unittest.TestCase):
         rows[-1].InvBalanceDefinition.path = _SHIELD_ITEM+"Nova_Explosive_DeadlyBloom"
         self.assertIsNone(shop.choose(self.sdk,"shield",True))
 
+    def test_daily_shield_finds_the_only_resident_pool_on_the_seventh_draw(self):
+        # A high draw takes the last remaining candidate, leaving Standard last.
+        self.draw.return_value = .999
+        standard = self.put(pool(_SHIELD+"Standard_06_Legendary",
+                                 [row(_SHIELD_ITEM+"Standard_05_Legendary")],True))
+        self.assertIs(shop.choose(self.sdk,"shield",True),standard)
+        names = [c.args[1] for c in self.sdk.find_object.call_args_list]
+        self.assertEqual(len(names),7)
+        self.assertEqual(names[-1],standard.path)
+        self.assertTrue(all(name.startswith(_SHIELD) and name.endswith("_06_Legendary") for name in names))
+
     def test_named_class_mod_balances_and_weights(self):
         merc = row("GD_ItemGrades.ClassMods.BalDef_ClassMod_Mercenary_03_Rare",
                    "ClassModBalanceDefinition","GD_Balance.Weighting.Weight_4_Rare")
@@ -171,10 +182,13 @@ class ShopPoolTests(unittest.TestCase):
 
     def test_missing_or_stale_objects_never_trigger_global_search_or_unbounded_reads(self):
         self.sdk.find_object.side_effect = ReferenceError
-        for kind in ("weapon","shield","grenade","classmod"):
+        for kind,daily_count in (("weapon",6),("shield",7),("grenade",1),("classmod",6)):
             for featured in (False,True):
                 self.sdk.find_object.reset_mock()
                 self.assertIsNone(shop.choose(self.sdk,kind,featured))
                 names = [c.args[1] for c in self.sdk.find_object.call_args_list]
                 self.assertEqual(len(names),len(set(names)))
-                self.assertLessEqual(len(names),6 if featured else 12)
+                if featured:
+                    self.assertEqual(len(names),daily_count)
+                else:
+                    self.assertLessEqual(len(names),12)

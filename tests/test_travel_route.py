@@ -1,6 +1,7 @@
 """Synthetic mission journal, loaded actors and touch sequences through Navigator."""
 import struct
 import unittest
+from dataclasses import replace
 from unittest.mock import patch
 
 from test_teleport import Fixture, PatchError, tp
@@ -113,6 +114,97 @@ class MissionRouteTests(unittest.TestCase):
         s.pointers(s.mission+0xE0,s.other)
         self.assertFalse(review().alternate)
         self.approaches.assert_not_called()
+        self.assertFalse(s.writes)
+
+    def map_row(self,category):
+        s = self.s
+        turnin = category=="objective"
+        return tp.Point(category,s.target,category,"Consegna" if turnin else "Terminale",
+                        5000,True,"",s.direct,category,turnin_actor=s.actor if turnin else 0)
+
+    def review_map(self,points,*,alternates=True,count=1):
+        s = self.s
+        identity,_ = tp._world(s,preview=True,shared=True)
+        return tp.travel_route.review(s,identity,s.origin,points,[(s.level,s.volume)]*count,
+                                      tp._size,alternates=alternates)
+
+    def test_unlinked_map_rows_share_all_active_stage_barriers_in_a_single_pass(self):
+        s = self.s
+        rows = tuple(map(self.map_row,("fast","exit","ride","echo")))
+        s.pointers(s.mission+0xE0,s.objective,s.other)
+        s.pointers(s.stage+0x3C,s.other,s.objective)
+        route = tp.travel_route
+        with patch.object(route,"_crossings",wraps=route._crossings) as scan:
+            result = self.review_map(rows)
+            scan.assert_called_once()
+        bounds = (((3400.,100.,200.),(180.,260.,260.)),)
+        self.assertEqual(result,tuple(replace(p,alternate=True,barriers=bounds) for p in rows))
+        self.assertEqual(self.review_map(rows,alternates=False),rows)
+        self.assertEqual(self.review_map(rows,count=1024),rows)
+        for addr,value in ((s.brush+0x6C,(180.,float("nan"),260.)),(s.tracker+0x194,(s.journal,2,1)),
+                           (s.stage+0x3C,(s.active,0,1)),(s.mission+0xE0,(s.active,1,1))):
+            with self.subTest(addr=addr),patch.dict(s.mem,{addr:value}):
+                self.assertEqual(self.review_map(rows),rows)
+        self.approaches.assert_not_called()
+        self.assertFalse(s.writes)
+
+    def test_full_scan_adds_barriers_only_to_guest_rows_and_keeps_the_mission_detour(self):
+        s = self.s
+        identity,_ = tp._world(s,preview=True,shared=True)
+        def station(kind):
+            return tp.travel_stations.Station((s.world,s.level,kind),(5000.,100.,200.),
+                                              "Stop",kind,s.direct)
+        def stations(*args,triggers):
+            triggers.append((s.level,s.volume))
+            return tuple(map(station,("fast","exit","ride")))
+        with patch.object(tp.travel_stations,"stations",side_effect=stations),patch.object(
+                tp.travel_echo,"recordings",return_value=(station("echo"),)):
+            guests = tp._points(s,identity,s.origin,[])
+            host = tp._points(s,identity,s.origin)
+        self.assertEqual(guests[0].notice,"Passaggio di missione")
+        self.assertEqual(guests[0].landing,s.entry)
+        self.assertEqual([p.category for p in guests[1:]],["fast","exit","ride","echo"])
+        for row,original in zip(guests[1:],host[1:]):
+            self.assertFalse(original.alternate or original.barriers)
+            self.assertEqual(row,replace(original,alternate=True,
+                                         barriers=(((3400.,100.,200.),(180.,260.,260.)),)))
+        self.assertFalse(s.writes)
+
+    def test_map_alternatives_reject_incomplete_or_unreviewed_points_and_oversized_scans(self):
+        s = self.s
+        point = self.map_row("fast")
+        rejected = tuple(replace(point,key=str(i),**fields) for i,fields in enumerate((
+            {"allowed":False},{"landing":()},{"notice":"Passaggio di missione"},
+            {"kind":"Passaggio di Tannis"},{"category":"unknown"},{"station_actor":s.actor})))
+        self.assertEqual(self.review_map(rejected),rejected)
+        events = [(s.objective,s.volume,s.event,2,((float(i),20.,30.),(10.,10.,10.)))
+                  for i in range(65)]
+        with patch.object(tp.travel_route,"_crossings",return_value=events):
+            self.assertEqual(self.review_map((point,)),(point,))
+        active = tuple(s.obj("MissionObjectiveDefinition",s.mission) for _ in range(33))
+        s.pointers(s.mission+0xE0,*active)
+        s.pointers(s.stage+0x3C,*active)
+        with patch.object(tp.travel_route,"_crossings") as scan:
+            self.assertEqual(self.review_map((point,)),(point,))
+            scan.assert_not_called()
+
+    def test_empty_tracker_turn_in_and_invalid_journal_are_distinct(self):
+        s = self.s
+        stop,turnin = self.map_row("ride"),self.map_row("objective")
+        transition = replace(stop,key="station",station_actor=s.actor,station_position=s.target)
+        rows = stop,turnin,transition
+        with patch.dict(s.mem,{s.tracker+0x1DC:0}):
+            self.assertEqual(self.review_map(rows),(replace(stop,alternate=True),turnin,transition))
+        for address,value in ((s.gri+0x354,0),(s.tracker+0x1DC,None)):
+            with patch.dict(s.mem,{address:value}):
+                self.assertEqual(self.review_map(rows),rows)
+        self.assertFalse(self.review_map(rows)[1].alternate)
+        s.mem[s.journal] = struct.pack("<IB15xI16x",s.mission,3,s.stage)
+        self.assertEqual(self.review_map(rows),
+                         (replace(stop,alternate=True),replace(turnin,alternate=True),transition))
+        self.assertEqual(self.review_map(rows,count=1024),rows)
+        s.mem[s.journal] = struct.pack("<IB15xI16x",s.mission,4,s.stage)
+        self.assertEqual(self.review_map(rows),rows)
         self.assertFalse(s.writes)
 
     def test_live_probe_carries_only_the_matching_trigger_bounds_and_cannot_move_host(self):
